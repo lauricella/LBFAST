@@ -89,6 +89,6 @@
 #define INTERFACE_INCOMP
 #endif
 
-#if !defined(TWOCOMPONENT) && !defined(INTERNAL_OBSTACLES) && !defined(MULTIHIT) && !defined(ELASTIC_FORCE)
+#if !defined(TWOCOMPONENT) && !defined(INTERNAL_OBSTACLES) && !defined(MULTIHIT)
 #define FUSED_MOMENTS
 #endif

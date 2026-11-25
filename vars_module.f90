@@ -830,10 +830,6 @@ module vars
 #ifdef MULTIHIT
    real(kind=db), allocatable, dimension(:,:,:) ::ABCx,ABCy,ABCz
 #endif
-#ifdef ELASTIC_FORCE
-   real(kind=db), allocatable, dimension(:,:,:) :: u_ref,v_ref,w_ref
-   real(kind=db) :: lambda_rel,k_elastic
-#endif 
 #ifdef MONOD
 	real(kind=db) :: mu_max,Ks
 #endif

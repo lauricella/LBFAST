@@ -74,9 +74,6 @@ contains
 	  allocate(ABCx(1:nx,1:ny,1:nz),ABCy(1:nx,1:ny,1:nz),ABCz(1:nx,1:ny,1:nz))
 #endif
 
-#ifdef ELASTIC_FORCE
-	 allocate(u_ref(1:nx,1:ny,1:nz),v_ref(1:nx,1:ny,1:nz),w_ref(1:nx,1:ny,1:nz))
-#endif
       !allocate(isfluid(0:nx+1,0:ny+1,0:nz+1))
       ! isfluid has nbuff halo layers (3 with REPULSIVE_FLUX, else 1): 1 = fluid, 0 = solid,
       ! -1 = fluid node next to a non-fluid node.
