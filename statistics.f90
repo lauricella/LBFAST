@@ -988,7 +988,13 @@ contains
               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
                 
-              mytemp=real(hfields_flip(ii,jj,kk,4,myblock),kind=db)
+              ! the newest state: flop after an odd number of steps of this run (a time-limit exit
+              ! in the FLIP half), flip otherwise
+              if(mod(step-step0,2)==0)then
+                mytemp=real(hfields_flip(ii,jj,kk,4,myblock),kind=db)
+              else
+                mytemp=real(hfields_flop(ii,jj,kk,4,myblock),kind=db)
+              endif
               if(isfluid(i,j,k)==0)mytemp=ZERO
               gi = nx*coords(1) + i  
               w_num(gi)=w_num(gi) + mytemp
@@ -1085,7 +1091,12 @@ contains
                 jj=j-yblock*TILE_DIMy+2*TILE_DIMy
                 kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
                 
-               mytemp=real(hfields_flip(ii,jj,kk,4,myblock),kind=db)
+               ! the newest state: flop after an odd number of steps of this run, flip otherwise
+               if(mod(step-step0,2)==0)then
+                 mytemp=real(hfields_flip(ii,jj,kk,4,myblock),kind=db)
+               else
+                 mytemp=real(hfields_flop(ii,jj,kk,4,myblock),kind=db)
+               endif
                if(isfluid(i,j,k)==0)mytemp=ZERO
                gi = nx*coords(1) + i  
                w_num(gi)=w_num(gi) + mytemp
