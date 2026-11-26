@@ -124,15 +124,23 @@ CASES = (
 
 # Restart split checks (docs/RESTART.md): for these cases the run also writes its restart file,
 # and two more runs with the same binary, LEG1 (n1 steps) and LEG2 (a copy of LEG1's directory
-# that restarts from it, n2 steps), must end with the same restart file and the same diagnostic
-# file, byte for byte. Every split is even, so the newest state of LEG2 is in the same buffer as
-# in the uninterrupted run (plot_poiseuille.dat is written from that buffer). The Taylor-Green
-# case also checks a refusal: LEG2 with another grid must stop with a nonzero status and the
-# grid message, before it changes any file.
+# that restarts from it, n2 steps), must end with the same restart file and the same .dat files
+# (all of them but time.dat, which holds timings), byte for byte; the file named here must be
+# among them. Every split is even, so the newest state of LEG2 is in the same buffer as in the
+# uninterrupted run (plot_poiseuille.dat is written from that buffer). The Taylor-Green case
+# also checks a refusal: LEG2 with another grid must stop with a nonzero status and the grid
+# message, and leave every file of its directory unchanged.
 SPLITS = {"taylor_green": (14, 16, "taylorgreen.dat"),
           "lamb_oscillation": (8, 12, "lamb.dat"),
           "laplace_csf": (12, 8, "laplace.dat"),
           "poiseuille_force": (46, 54, "plot_poiseuille.dat")}
+
+
+def checksums(directory):
+    """md5 of every file below directory (relative paths)."""
+    import hashlib
+    return {str(path.relative_to(directory)): hashlib.md5(path.read_bytes()).hexdigest()
+            for path in sorted(directory.rglob("*")) if path.is_file()}
 
 
 def set_input(text, **values):
@@ -167,20 +175,28 @@ def check_restart_split(name, case_dir, binary, input_name):
     reference = (case_dir / "output" / "restart.raw").read_bytes()
     if (case_dir / "restart_leg2" / "output" / "restart.raw").read_bytes() != reference:
         raise RuntimeError("restart split: the restart file of LEG2 differs from the reference")
-    if (case_dir / "restart_leg2" / data_name).read_bytes() != (case_dir / data_name).read_bytes():
-        raise RuntimeError("restart split: {} of LEG2 differs from the reference".format(data_name))
-    detail = "restart split {}+{} identical".format(n1, n2)
+    names = sorted(path.name for path in case_dir.glob("*.dat") if path.name != "time.dat")
+    if data_name not in names:
+        raise RuntimeError("restart split: the reference wrote no " + data_name)
+    for name_dat in names:
+        other = case_dir / "restart_leg2" / name_dat
+        if not other.exists() or other.read_bytes() != (case_dir / name_dat).read_bytes():
+            raise RuntimeError("restart split: {} of LEG2 differs from the reference".format(name_dat))
+    detail = "restart split {}+{} identical ({})".format(n1, n2, " ".join(names))
     if name == "taylor_green":
         directory = case_dir / "restart_refusal"
         if directory.exists():
             shutil.rmtree(str(directory))
         shutil.copytree(str(case_dir / "restart_leg1"), str(directory))
         (directory / input_name).write_text(set_input(text, nsteps=n2, lrestart=".true.", lx=40))
+        before = checksums(directory)
         code = command([str(binary), input_name], directory, case_dir / "restart_refusal.log")
         log = (case_dir / "restart_refusal.log").read_text(errors="replace")
-        if code == 0 or "grid 32 32 32 differs from the input grid 40 32 32" not in log:
-            raise RuntimeError("restart refusal: status {}, grid message {}".format(
-                code, "grid 32 32 32 differs" in log))
+        line = ("RESTART ERROR: output/restart.raw: grid 32 32 32 differs from the input grid "
+                "40 32 32")
+        if code == 0 or line not in log.splitlines() or checksums(directory) != before:
+            raise RuntimeError("restart refusal: status {}, grid message {}, files unchanged {}".format(
+                code, line in log.splitlines(), checksums(directory) == before))
         detail += ", refusal on another grid"
     return detail
 
