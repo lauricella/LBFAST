@@ -274,7 +274,8 @@ program threadsafeLB
    ! check the face inputs (openbc) and echo the open faces
    call setup_face_conditions
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
-   ! wetting faces of the phase field (facewall_bits): the non-periodic faces with openbc = 0
+   ! wetting faces of the phase field (facewall_bits: the non-periodic faces with openbc = 0) and,
+   ! in the planar channel, the checks and constants of the face-wall closure
    call set_face_wetting
 #endif
      

@@ -8,7 +8,10 @@
 !   bcs_mesoscopic_phifields sets phi on the solid nodes (contact angle, open faces) and, with
 !                            BCPHIFLUX, accumulates the inflow of phi through the non-periodic faces;
 !   phase_mass_seed,         target, diagnostics (phase_mass.dat) and, with llagrange, correction
-!   phase_mass_correction    of the total amount of phi (ASTER-LB phase-mass projection).
+!   phase_mass_correction    of the total amount of phi (ASTER-LB phase-mass projection);
+!   face_wall_phi_ghost,     face-wall closure of the phase field in the planar channel: phi, n and
+!   face_wall_aux_ghost      theta ghosts of the wall nodes (ASTER-LB wetting law), rewritten from
+!                            the current field before the stencils of every half step.
 ! The face loops are OpenACC loops (kernels or parallel loop) executed only by the rank whose
 ! sub-domain contains the face plane: the plane gi lies on the rank with coords(1) = (gi-1)/nx.
 ! Tile layout and index arithmetic (xblock, ii, myblock) as in lb_cuda_auxfields_module.f90.
@@ -19,7 +22,7 @@ module bcs3D
     sum_world_float,sum_world_int,doerror,sum_world_real64,minmax_world_real64, &
     exchange_phifields_sendrecv,exchange_phifields_intpbc,exchange_phifields_wait
    use lb_cuda_driver, only: PHI_int_boundary_cuda,LB_int_boundary_cuda, &
-    apply_lagrangian_phi_cuda
+    apply_lagrangian_phi_cuda,face_wall_phi_ghost_cuda,face_wall_aux_ghost_cuda
 !   !$if _OPENACC
 !   use openacc
 !   !$endif
@@ -97,8 +100,18 @@ contains
       ! openbc = 0; with openbc = 1 the non-periodic faces are open and keep the zero-gradient copy
       ! of phi (bcs_mesoscopic_phifields). Called once by the main program after
       ! setup_face_conditions, on every rank, with TWOCOMPONENT and INTERNAL_OBSTACLES.
+      ! The face-wall closure (face_wall_phi_ghost, face_wall_aux_ghost) is qualified for the
+      ! planar channel only: exactly one non-periodic axis, walls on both faces, the tangential
+      ! axes periodic (docs/PHASE_WALLS.md). There wetclosure_bits = facewall_bits, the contact
+      ! angle must satisfy 0 < wettab_r < 180 and |cot(wettab_r)| < 1 (the characteristic donor
+      ! must stay within the one-node halo, ASTER-LB wall_wetting_m), and the constants of the
+      ! closure are set. With two or three non-periodic axes (edges, corners) the closure is not
+      ! applied: every wall keeps the gradient ghost of PHI_int_boundary_kernel, and a warning is
+      ! printed.
       implicit none
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      integer :: nwax
+      real(kind=db) :: th
       facewall_bits=0
       if(openbc==0)then
         if(pbc_x==0)facewall_bits=ior(facewall_bits,3)      ! faces 1 x-rear, 2 x-front
@@ -107,6 +120,35 @@ contains
       endif
       if(myrank==0 .and. facewall_bits/=0)write(6,'(a,b6.6)') &
        'face walls (bits z+ z- y+ y- x+ x-): ',facewall_bits
+      nwax=0
+      if(pbc_x==0)nwax=nwax+1
+      if(pbc_y==0)nwax=nwax+1
+      if(pbc_z==0)nwax=nwax+1
+      wetclosure_bits=0
+      if(facewall_bits/=0 .and. nwax==1)wetclosure_bits=facewall_bits
+      if(facewall_bits/=0 .and. nwax>1 .and. myrank==0)write(6,'(a)') &
+       'WARNING: face-wall wetting closure not applied: more than one non-periodic axis (edges, '// &
+       'corners) is outside the qualified planar channel; every wall keeps the v1.1.2 gradient '// &
+       'ghost (docs/PHASE_WALLS.md)'
+      if(wetclosure_bits/=0)then
+        if(wettab_r<=ZERO .or. wettab_r>=180.0_db)call doerror(6, &
+         'ERROR: wetting face walls need 0 < wettab_r < 180 degrees')
+        th=wettab_r*pi_greek/180.0_db
+        wet_sin=sin(th)
+        wet_cos=cos(th)
+        wet_cot=wet_cos/wet_sin
+        ! LBFAST's neutral tolerance (the old gate of the correction); at 90 degrees the ghost is
+        ! the exact donor copy, as on ASTER-LB's planar path
+        iwet_neutral=0
+        if(abs(wettab_r-90.0_db)<=1.0e-6_db)iwet_neutral=1
+        if(iwet_neutral==0 .and. .not.(abs(wet_cot)*(ONE+64.0_db*epsilon(ONE)) < ONE)) &
+         call doerror(6,'ERROR: wetting face walls need |cot(wettab_r)| < 1 (45 < wettab_r < 135):'// &
+         ' the characteristic donor must stay in the one-node halo')
+        wet_cflux=ZERO
+        if(sharp_c>ZERO)wet_cflux=TWO*tau_diff/sharp_c
+        if(myrank==0)write(6,'(a,f10.4,a,i0)')'face-wall wetting: wettab_r = ',wettab_r, &
+         '  neutral copy = ',iwet_neutral
+      endif
 #endif
    end subroutine set_face_wetting
 
@@ -240,6 +282,8 @@ contains
          ', other face-plane nodes ',nfpl,', obstacle nodes ',nobst
         if(doth+eoth>0)write(6,'(a)')'WARNING: boundary solid nodes outside the face walls '// &
          'with a degenerate normal or no fluid donor keep the phi value they have'
+        if(nobst>0)write(6,'(a)')'WARNING: wetting at internal obstacles keeps the v1.1.2 gradient '// &
+         'ghost, without wall-flux closure (not qualified: docs/PHASE_WALLS.md)'
         call flush(6)
       endif
       if(dface+eface>0)call doerror(6,'ERROR: face-wall geometry: degenerate wall normal '// &
@@ -2159,6 +2203,41 @@ contains
 
    endsubroutine bcs_mesoscopic_phifields
    
+
+   subroutine face_wall_phi_ghost(phifields_s)
+      ! Phi ghost of the face-wall nodes (planar-channel closure, wetclosure_bits) from the current
+      ! phifields_s, then the phi halo exchange, so that compute_norm and the other stencils of
+      ! the half step, on every rank, read the new wall values (ASTER-LB order: ghost, then halo).
+      ! The fail-closed counter of the kernel is rank-local: doerror aborts every rank.
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      integer :: ninv
+      character(len=200) :: msg
+      if(wetclosure_bits==0)return
+      call face_wall_phi_ghost_cuda(phifields_s,ninv)
+      if(ninv>0)then
+        write(msg,'(a,i0,a,i0,a)')'ERROR: rank ',myrank,': ',ninv,' face-wall nodes violate '// &
+         'the donor/topology contract of the wetting ghost (empty fluid support or donor beyond '// &
+         'the one-node halo)'
+        call doerror(6,trim(msg))
+      endif
+      call exchange_phifields_sendrecv(phifields_s)
+      call exchange_phifields_intpbc(phifields_s)
+      call exchange_phifields_wait(phifields_s)
+#endif
+   end subroutine face_wall_phi_ghost
+
+   subroutine face_wall_aux_ghost(phifields_s)
+      ! n and theta ghosts of the face-wall nodes (planar-channel closure), written after the
+      ! compute_norm kernels that cover the face tiles and before the auxfields halo exchange.
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      if(wetclosure_bits==0)return
+      call face_wall_aux_ghost_cuda(phifields_s)
+#endif
+   end subroutine face_wall_aux_ghost
 
    subroutine phase_sums(phifields_s,msum,wsum,nsum,pmin,pmax)
       ! Global real64 sums over the fluid nodes (|isfluid| = 1) of phifields_s: msum = sum phi,

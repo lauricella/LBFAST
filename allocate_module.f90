@@ -53,8 +53,9 @@ contains
 #endif      
       ntotauxfields=TILE_DIMx*TILE_DIMy*TILE_DIMz*nauxfields*nblocks
       allocate(auxfields(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks))
-      ! defined values everywhere: n, |grad phi| and theta are written on the fluid nodes only, so
-      ! the solid nodes (and the halo beyond a non-periodic face) read 0
+      ! defined values everywhere: n, |grad phi| and theta are written on the fluid nodes (n and
+      ! theta also on the face-wall nodes of the planar-channel closure), so the other solid nodes
+      ! (and the halo beyond a non-periodic face) read 0
       auxfields=ZEROSTR
       
       ntotlocauxfields=TILE_DIMx*TILE_DIMy*TILE_DIMz*nlocauxfields*nblocks

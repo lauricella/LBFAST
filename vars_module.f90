@@ -858,6 +858,15 @@ module vars
    ! 2 x-front, 3 y-rear, 4 y-front, 5 z-rear, 6 z-front) when that face is a non-periodic wall
    ! (openbc = 0)
    integer :: facewall_bits=0
+   ! face-wall closure of the phase field (bcs3D set_face_wetting; ASTER-LB wetting law), active
+   ! only in the planar channel, i.e. exactly one non-periodic axis with walls on both faces:
+   ! wetclosure_bits = facewall_bits there, 0 otherwise (two or three non-periodic axes keep the
+   ! gradient ghost of PHI_int_boundary_kernel on every wall). wet_cot, wet_sin, wet_cos: of
+   ! wettab_r; wet_cflux = 2 tau_diff/sharp_c (= width/2); iwet_neutral = 1 at 90 degrees
+   ! (exact donor copy of phi)
+   integer :: wetclosure_bits=0
+   real(kind=db) :: wet_cot=ZERO,wet_sin=ONE,wet_cos=ZERO,wet_cflux=ZERO
+   integer :: iwet_neutral=1
    real(kind=db) :: mymemory,totmemory
    real(kind=db) :: uwall
    real(kind=db) :: rrx,rry,rrz

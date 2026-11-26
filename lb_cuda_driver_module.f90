@@ -69,6 +69,9 @@ module lb_cuda_driver
 #endif
    use lb_cuda_boundary, only: LB_int_boundary_kernel,PHI_int_boundary_kernel, &
     apply_lagrangian_phi_kernel
+#ifdef TWOCOMPONENT
+   use lb_cuda_boundary, only: face_wall_phi_ghost_kernel,face_wall_aux_ghost_kernel
+#endif
 
    implicit none
    
@@ -2134,7 +2137,7 @@ contains
 	   ,mu_max,Ks &
 #endif      
        ,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
-	   ,hfields_s,phifields_s,auxfields,locauxfields,forces)
+	   ,hfields_s,phifields_s,auxfields,locauxfields,forces,wetclosure_bits,lx,ly,lz)
 !$acc end host_data
       
       istat = cudaGetLastError()
@@ -2150,6 +2153,67 @@ contains
       return
       
    endsubroutine PHI_int_boundary_cuda 
+
+   ! face_wall_phi_ghost_cuda: launches face_wall_phi_ghost_kernel on phifields_s (the phi ghost
+   ! of the face-wall nodes of the planar-channel closure, wetclosure_bits) and returns in
+   ! ninvalid_h the number of face-wall nodes of this rank that violated the donor/topology
+   ! contract (device counter). The by-value scalars are host variables.
+   subroutine face_wall_phi_ghost_cuda(phifields_s,ninvalid_h)
+
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+      integer, intent(out) :: ninvalid_h
+#ifdef TWOCOMPONENT
+      integer, device :: ninvalid_d
+
+      ninvalid_d=0
+      !$acc wait
+      istat = cudaDeviceSynchronize
+!$acc host_data use_device(nx,ny,nz,coords,isfluid,phifields_s)
+      call face_wall_phi_ghost_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
+       phifields_s,wetclosure_bits,lx,ly,lz,iwet_neutral,wet_cot,ninvalid_d)
+!$acc end host_data
+      istat = cudaGetLastError()
+      if (istat/= cudaSuccess) then
+        if(myrank==0)write(6,*) 'status after at ', __LINE__ ,' of file ', __FILE__ ,' :'
+        if(myrank==0)write(6,*) cudaGetErrorString(istat)
+        call doerror(6,'ERROR in face_wall_phi_ghost_cuda')
+      endif
+      istat = cudaDeviceSynchronize
+      if (istat/= cudaSuccess) call doerror(6,'ERROR in face_wall_phi_ghost_cuda (execution)')
+      ninvalid_h=ninvalid_d
+      !$acc wait
+#else
+      ninvalid_h=0
+#endif
+      return
+   endsubroutine face_wall_phi_ghost_cuda
+
+   ! face_wall_aux_ghost_cuda: launches face_wall_aux_ghost_kernel (n and theta ghosts of the
+   ! face-wall nodes, from the donor values of auxfields and the phi of phifields_s).
+   subroutine face_wall_aux_ghost_cuda(phifields_s)
+
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#ifdef TWOCOMPONENT
+      !$acc wait
+      istat = cudaDeviceSynchronize
+!$acc host_data use_device(nx,ny,nz,coords,isfluid,phifields_s,auxfields)
+      call face_wall_aux_ghost_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
+       phifields_s,auxfields,wetclosure_bits,lx,ly,lz,wet_sin,wet_cos,wet_cflux)
+!$acc end host_data
+      istat = cudaGetLastError()
+      if (istat/= cudaSuccess) then
+        if(myrank==0)write(6,*) 'status after at ', __LINE__ ,' of file ', __FILE__ ,' :'
+        if(myrank==0)write(6,*) cudaGetErrorString(istat)
+        call doerror(6,'ERROR in face_wall_aux_ghost_cuda')
+      endif
+      istat = cudaDeviceSynchronize
+      if (istat/= cudaSuccess) call doerror(6,'ERROR in face_wall_aux_ghost_cuda (execution)')
+      !$acc wait
+#endif
+      return
+   endsubroutine face_wall_aux_ghost_cuda
    
    ! apply_lagrangian_phi_cuda: launches apply_lagrangian_phi_kernel, phi <- phi + lambda
    ! max(0, phi(1-phi)) on the fluid nodes of phifields_s, with the multiplier lambda computed by

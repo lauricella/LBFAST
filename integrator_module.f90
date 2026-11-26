@@ -39,7 +39,7 @@ module integrator_module
 #endif
    use vars
    use bcs3D, only : bcs_mesoscopic_hfields,bcs_mesoscopic_phifields,phase_mass_seed, &
-    phase_mass_correction
+    phase_mass_correction,face_wall_phi_ghost,face_wall_aux_ghost
 #if defined(_OPENACC)        
    use lb_cuda_driver, only : moments_LB_cuda,fused_lb_cuda,test_LB_cuda, &
     compute_norm_interface_cuda,thinfilm_scan_mark_cuda,repulsive_flux_normal_cuda, &
@@ -311,9 +311,11 @@ contains
       ! Sequence of one time step (FLIP half: 'in' = flip buffers, 'out' = flop buffers):
       !  0. TWOCOMPONENT and INTERNAL_OBSTACLES: every lagrange_every steps, phase-mass diagnostics
       !     (phase_mass.dat) and, with llagrange, correction of phi 'in' and of its halo
-      !     (phase_mass_correction).
+      !     (phase_mass_correction); then, in the planar channel, the phi ghost of the face-wall
+      !     nodes and its halo (face_wall_phi_ghost).
       !  1. TWOCOMPONENT: unit normal, |grad phi|, phi (1-phi) n and Laplacian of phi
-      !     (compute_norm_interface) and halo exchange of auxfields; boundary conditions on phi
+      !     (compute_norm_interface), the n and theta ghosts of the face-wall nodes
+      !     (face_wall_aux_ghost) and halo exchange of auxfields; boundary conditions on phi
       !     (bcs_mesoscopic_phifields); div(phi (1-phi) n) (compute_div_theta_n); with CSF the
       !     surface-tension force (compute_csf_force); with REPULSIVE_FLUX the repulsive flux.
       !  2. Unless FUSED_MOMENTS is defined: moments_LB_cuda computes the force on every fluid node,
@@ -363,6 +365,10 @@ contains
          if(ldiagnostic)call start_timing2("LB","phase_mass")
          call phase_mass_correction(phifields_flip)
          if(ldiagnostic)call end_timing2("LB","phase_mass")
+         ! face-wall phi ghost from the (corrected) field, then its halo
+         if(ldiagnostic)call start_timing2("LB","face_ghost_phi")
+         call face_wall_phi_ghost(phifields_flip)
+         if(ldiagnostic)call end_timing2("LB","face_ghost_phi")
 #endif
 
          ! Step 1 (TWOCOMPONENT): interface geometry, halo exchange of auxfields, capillary terms.
@@ -371,6 +377,12 @@ contains
          if(ldiagnostic)call start_timing2("LB","compute_norm_ext")
          call compute_norm_interface_cuda_ext(phifields_flip)
          if(ldiagnostic)call end_timing2("LB","compute_norm_ext")
+#if defined(INTERNAL_OBSTACLES)
+         ! face-wall n and theta ghosts (the donors lie in the face tiles done by the _ext kernels)
+         if(ldiagnostic)call start_timing2("LB","face_ghost_aux")
+         call face_wall_aux_ghost(phifields_flip)
+         if(ldiagnostic)call end_timing2("LB","face_ghost_aux")
+#endif
          if(ldiagnostic)call start_timing2("LB","ex_auxfields_sendrecv")
 		 call exchange_auxfields_sendrecv
 		 if(ldiagnostic)call end_timing2("LB","ex_auxfields_sendrecv")
@@ -388,6 +400,12 @@ contains
          if(ldiagnostic)call start_timing2("LB","compute_norm")
          call compute_norm_interface_cuda(phifields_flip)
          if(ldiagnostic)call end_timing2("LB","compute_norm")
+#if defined(INTERNAL_OBSTACLES)
+         ! face-wall n and theta ghosts, before the auxfields halo exchange
+         if(ldiagnostic)call start_timing2("LB","face_ghost_aux")
+         call face_wall_aux_ghost(phifields_flip)
+         if(ldiagnostic)call end_timing2("LB","face_ghost_aux")
+#endif
          !***********************************exchange normx normy normz************************
          if(ldiagnostic)call start_timing2("LB","ex_auxfields_sendrecv")
 		 call exchange_auxfields_sendrecv
@@ -687,6 +705,10 @@ contains
          if(ldiagnostic)call start_timing2("LB","phase_mass")
          call phase_mass_correction(phifields_flop)
          if(ldiagnostic)call end_timing2("LB","phase_mass")
+         ! face-wall phi ghost from the (corrected) field, then its halo
+         if(ldiagnostic)call start_timing2("LB","face_ghost_phi")
+         call face_wall_phi_ghost(phifields_flop)
+         if(ldiagnostic)call end_timing2("LB","face_ghost_phi")
 #endif
          
 #ifdef TWOCOMPONENT	 
@@ -694,6 +716,12 @@ contains
          if(ldiagnostic)call start_timing2("LB","compute_norm_ext")
          call compute_norm_interface_cuda_ext(phifields_flop)
          if(ldiagnostic)call end_timing2("LB","compute_norm_ext")
+#if defined(INTERNAL_OBSTACLES)
+         ! face-wall n and theta ghosts (the donors lie in the face tiles done by the _ext kernels)
+         if(ldiagnostic)call start_timing2("LB","face_ghost_aux")
+         call face_wall_aux_ghost(phifields_flop)
+         if(ldiagnostic)call end_timing2("LB","face_ghost_aux")
+#endif
          if(ldiagnostic)call start_timing2("LB","ex_auxfields_sendrecv")
 		 call exchange_auxfields_sendrecv
 		 if(ldiagnostic)call end_timing2("LB","ex_auxfields_sendrecv")
@@ -711,6 +739,12 @@ contains
          if(ldiagnostic)call start_timing2("LB","compute_norm")
          call compute_norm_interface_cuda(phifields_flop)
          if(ldiagnostic)call end_timing2("LB","compute_norm")
+#if defined(INTERNAL_OBSTACLES)
+         ! face-wall n and theta ghosts, before the auxfields halo exchange
+         if(ldiagnostic)call start_timing2("LB","face_ghost_aux")
+         call face_wall_aux_ghost(phifields_flop)
+         if(ldiagnostic)call end_timing2("LB","face_ghost_aux")
+#endif
          !***********************************exchange normx normy normz************************
          if(ldiagnostic)call start_timing2("LB","ex_auxfields_sendrecv")
 		 call exchange_auxfields_sendrecv
