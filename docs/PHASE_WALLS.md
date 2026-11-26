@@ -13,10 +13,10 @@ and its phase-mass projection. Section 8 lists the ASTER-LB sources.
 
 | geometry | wall treatment of `phi` | status |
 |---|---|---|
-| planar channel: exactly one non-periodic axis, walls on both of its faces (`openbc = 0`), the other two axes periodic | face-wall closure (section 3): wetting ghost of `phi`, closure of the diffusive and sharpening wall flux, CSF normal ghost | qualified (sections 5 and 6) |
+| planar channel: exactly one non-periodic axis (x, y or z), walls on both of its faces (`openbc = 0`), the other two axes periodic | face-wall closure (section 3): wetting ghost of `phi`, closure of the diffusive and sharpening wall flux, CSF normal ghost | qualified as verified in section 5 (tested at 60, 90 and 120 degrees) |
 | two or three non-periodic axes (`openbc = 0`): boxes with edges and corners | face-wall closure on the wall nodes of a single face; the edge and corner nodes keep the gradient ghost of `v1.1.2` (`PHI_int_boundary_kernel`) without flux closure; start-up warning | measured only (section 7) |
 | internal obstacles (`lreadisfluid`, `KARMANN`) | gradient ghost of `v1.1.2`; start-up warning | measured only (section 7) |
-| non-periodic faces with `openbc = 1` | zero-gradient copy of `phi` (unchanged) | unchanged |
+| non-periodic faces with `openbc = 1` | zero-gradient copy of `phi`; the halo stays fluid | unchanged: bitwise identical to `v1.1.2` on a two-component test deck |
 
 The gradient ghost of `v1.1.2` never reached the face walls in `v1.1.2` (section 2); with the
 solid halo it now acts on the edge and corner nodes of boxes with two or three non-periodic axes.
@@ -117,7 +117,8 @@ The correction follows ASTER-LB's phase-mass projection (its D3Q19 phase path):
 - for a tanh profile `dphi/dd = (4/W) phi (1 - phi)`, so to first order in `lambda` the
   correction translates the interface by `lambda W/4` along its normal (the second-order term
   changes the shape);
-- stops: a correction before the target exists, and `S <= tiny`.
+- stops: `S <= tiny` with the correction on; a correction before the target exists (a guard
+  that the order of the calls makes unreachable).
 
 ASTER-LB does not correct its finite-difference phase field: there every term of the update,
 the advection included, is a flux through shared faces, so the total is conserved by
@@ -138,32 +139,39 @@ correction off:
 | 9 | `lambda`; with the correction off, the multiplier that would be applied (the drift measure) |
 | 10, 11 | minimum and maximum of `phi` over the fluid nodes, before the correction |
 
-## 5. Admission limits
+## 5. Qualification and admission limits
 
-- The face-wall closure acts on the faces with `openbc = 0`; there `45 < wettab_r < 135` is
-  required (start-up stop otherwise), also in boxes with two or three non-periodic axes. Faces
-  with `openbc = 1` keep the zero-gradient copy, and the correction then also compensates the
-  outflow.
-- z walls follow ASTER-LB, which has z walls only; x and y walls of a planar channel use the same
-  code with the axes exchanged (`twopoiseuille.inp` is an x channel).
-- Not qualified (start-up warning): boxes with two or three non-periodic axes, where the
-  single-face wall nodes get the closure and the edge and corner nodes keep the gradient ghost of
-  `v1.1.2` without flux closure; and internal obstacles (gradient ghost). Section 7 gives the
-  measured behaviour.
+What is qualified, and exactly what was verified (FP64 unless stated):
+
+| item | verified | not verified or not qualified |
+|---|---|---|
+| geometry | planar channel with z walls (ASTER-LB's W1 deck, `64 x 64 x 48`) and with x walls and y walls (the same deck rotated); at 60 and 120 degrees the angle after 2000 steps is the same on x, y and z walls to `1e-4` degree, and the wall flux with `sigma = 0` is `1.6e-14` on all three | boxes with two or three non-periodic axes and internal obstacles: measured only (section 7) |
+| contact angle | admitted `45 < wettab_r < 135` wherever the closure acts; tested at 60, 90 and 120 degrees (z walls; x and y walls at 60 and 120); 40, 140, 0 and 180 degrees are refused (tested) | other angles inside the range |
+| density ratio | `rho_r = rho_b` (ASTER-LB's deck) and `rho_r = 4` (LBFAST only, no ASTER-LB reference) at 60, 90, 120 degrees | |
+| precision | `PRC 8`, `STRPRC 8`; `MIXEDPRC` with `STRPRC 4`: one corrected run of 200 steps, residual after a correction `5.4e-10` | `PRC 4`, `LATTICE 19`, `REPULSIVE_FLUX`, `BCPHIFLUX`: compiled only; `LATTICE 15`: not built; `STRPRC 2`: `llagrange = .true.` is refused at start-up (tested), without the correction a run starts (2 steps tested), not qualified |
+| ranks and builds | 1 rank, 2 ranks (`1x1x2`, `2x1x1`, one rank per GPU), with and without `ASYNCMPI`, serial build | more than 2 ranks |
+| phase-mass correction | face-wall decks, `lreadinit` decks, a restart from a `v1.1.2` file (target adopted), edge and obstacle decks; residual after a correction `<= 4.1e-16` (FP64) | `openbc = 1` and `BCPHIFLUX` with the correction: never run |
+| open faces (`openbc = 1`) | halo kept fluid as in `v1.1.2`; a two-component `openbc = 1` deck is bitwise identical to `v1.1.2` | |
+
+Stops (`doerror`, `MPI_Abort`, exit status 6, serial and MPI; the 2-rank cases tested with the
+failing condition on one rank only where it is rank-local): angle outside `(0, 180)`; `|cot| >= 1`;
+degenerate normal or missing donor on a face-wall node (tested by compiling out the solid halo);
+zero interface weight with the correction on; the contract counter of the phi ghost (tested by a
+mutation that turns every renormalised fallback into an empty support); `llagrange` with
+`STRPRC 2`. The guard "correction before the target is seeded" is unreachable by construction
+(the integrator seeds the target before any call) and is not counted as a tested refusal.
+
+Warnings: boxes with two or three non-periodic axes, internal obstacles (both printed in the
+tests). The warning for a degenerate normal or a missing donor on a node that is not a face-wall
+node was never exercised: no test deck has such nodes.
+
+Other limits:
 - Multi-rank corrected runs differ from one-rank runs in the last bits (global sums,
   `<= 1.3e-15` measured); runs without correction are bitwise independent of the layout.
-- Storage in single precision (`MIXEDPRC`, `STRPRC 4`): the residual after a correction is about
-  `5e-10` of the target (measured) instead of `<= 2.5e-16`. `STRPRC 2` is not admitted for the
-  correction (not tested; the half-precision ulp near `phi = 1` is about `1e-3`).
-- `PRC 4`, `LATTICE 19` and `15`, `REPULSIVE_FLUX` and `BCPHIFLUX` are compiled only. With
-  `BCPHIFLUX` the target of a correction at step `n` contains the inflow up to step `n - 1`.
-- `DENSRATIO` with `rho_r /= rho_b` and different viscosities have no ASTER-LB reference: the
-  `r4` results below are LBFAST-only evidence.
-- Restart: `phase_mass.dat` is appended after a comment line that marks the restart, and the
-  step counter restarts at 0, so the step values of the appended rows repeat (the global step
-  will be restored by the separate restart item, which will also store the target).
+- With `BCPHIFLUX` the target of a correction at step `n` contains the inflow up to step `n - 1`.
 - Restart: the target is not yet stored in the restart file (separate restart item); a restart
-  adopts the mass of the loaded field and restarts the step counter at 0.
+  adopts the mass of the loaded field; `phase_mass.dat` is appended after a comment line that
+  marks the restart, and the step counter restarts at 0, so its step values repeat.
 - Pre-existing, unchanged: the initial `phi` of solid nodes without a fluid neighbour (inside
   thick obstacles, wall nodes under an obstacle) is `0/0 = NaN`, and the moments of all obstacle
   nodes become `NaN`; no fluid node reads them, but outputs and dumps show `NaN` on those solid
@@ -171,35 +179,36 @@ correction off:
 
 ## 6. Verification and results
 
-All runs on one NVIDIA A30 (two for the layout tests), FP64, D3Q27 high order, `DENSRATIO`,
-`CSF`, `ASYNCMPI`, 8x8x8 tiles. The physics deck is ASTER-LB's W1 sessile drop
-(`cases/contact_angle_sessile_drop`): `64 x 64 x 48`, x and y periodic, z walls, cap of radius
-`22` on the lower wall, `width = 4`, `tau_diff = 0.05` (ASTER-LB's mobility), `sigma = 0.001`,
-`visc1 = visc2 = 0.05`, `rho_r = rho_b = 1` (`r1`) or `rho_r = 4`, `visc2 = 0.025` (`r4`). The
-angle is measured as ASTER-LB does (`contact_angle_diagnostics_m`): `phi = 0.5` crossings on the
-x-z plane through the drop axis, least-squares circle on the levels at least `max(1.5, W/2)`
-above the reference plane, `theta = acos(-z_c/R)`. The reference plane is `z_w = 1.5` in node
-units, half-way between the wall node `gk = 1` and the first fluid node `gk = 2`; moving it by
-half a node changes the angle by about 1.5 degrees, so every result gives `z_w` and the
-sensitivity at `z_w = 1.0` and `2.0`.
+All runs on NVIDIA A30 GPUs, FP64, D3Q27 high order, `DENSRATIO`, `CSF`, `ASYNCMPI`, 8x8x8
+tiles. The physics deck is ASTER-LB's W1 sessile drop (`cases/contact_angle_sessile_drop`):
+`64 x 64 x 48`, x and y periodic, z walls, cap of radius `22` on the lower wall, `width = 4`,
+`tau_diff = 0.05` (ASTER-LB's mobility), `sigma = 0.001`, `visc1 = visc2 = 0.05`,
+`rho_r = rho_b = 1` (`r1`) or `rho_r = 4`, `visc2 = 0.025` (`r4`). The angle is measured as
+ASTER-LB does (`contact_angle_diagnostics_m`): `phi = 0.5` crossings on the plane through the
+drop axis, least-squares circle on the levels at least `max(1.5, W/2)` above the reference plane,
+`theta = acos(-z_c/R)`. The reference plane is `z_w = 1.5` in node units, half-way between the
+wall node and the first fluid node; moving it by half a node changes the angle by about 1.5
+degrees, so every result gives `z_w` and the sensitivity at `z_w = 1.0` and `2.0`.
 
 Checks of the implementation:
 
 | check | result |
 |---|---|
-| wall flux, `sigma = 0` (u = 0), 1000 steps, relative change of `sum(phi)` | `1.6e-14` at 60, 90 and 120 degrees (the same run without the closure: `1.2e-2`, `2.3e-3`, `5.6e-3`) |
-| ghosts against an independent numpy re-implementation (dump after step 1) | `phi`: `<= 3.3e-16`; `n`, `theta`: `<= 8.9e-16`; exact donor copy at 90 degrees; renormalised fallback (obstacle on the wall) `2.2e-16` |
-| per-node independence of the diffusive and sharpening wall-link terms from the wall `phi` (fluid `phi` and `theta` held, wall values replaced by random numbers in `[-1, 2]`) | change `<= 2e-15` of the cancelled wall terms with the closure; `80-170 x max|rate|` without it |
+| wall flux, `sigma = 0` (u = 0), 1000 steps, relative change of `sum(phi)` | `1.6e-14` at 60, 90 and 120 degrees on z walls and at 60 and 120 degrees on x and y walls (the same run with the previous wall treatment: `1.2e-2`, `2.3e-3`, `5.6e-3`) |
+| ghosts against an independent numpy re-implementation (dump after step 1) | `phi`: `<= 3.3e-16`; `n`, `theta`: `<= 8.9e-16`; exact donor copy at 90 degrees; the renormalised fallback on 68 face-wall nodes next to the edges of the edge box and on 18 nodes next to an obstacle on a wall, within `2.2e-16` |
+| per-node independence of the diffusive and sharpening wall-link terms from the wall `phi` (fluid `phi` and `theta` held, wall values replaced by random numbers in `[-1, 2]`) | change `<= 2e-15` of the cancelled wall terms with the closure; `27-170 x max|rate|` without it |
 | layouts 1x1x1, 2x1x1, 1x1x2 | without correction bitwise identical (wall nodes included); corrected `<= 1.3e-15` |
 | serial build, build without `ASYNCMPI`, repeated run | bitwise identical |
-| residual after a correction (column 6) | `<= 2.5e-16` (`STRPRC 8`); `5.4e-10` (`STRPRC 4`) |
+| residual after a correction (column 6) | `<= 4.1e-16` (`STRPRC 8`); `5.4e-10` (`STRPRC 4`, one run) |
 | `POISEUILLE`, `LAPLACE` against `v1.1.2` | bitwise identical |
-| `TWOPOISEUILLE`, `llagrange = .false.`, against `v1.1.2` | round-off only (`phi` `2.2e-16` on the wall planes, moments `<= 8.7e-18`): the bulk `phi` next to the walls is `1 - 2.2e-16`, which `v1.1.2` rounded to `1` on the wall nodes; benchmark profile unchanged |
+| `TWOPOISEUILLE`, `llagrange = .false.`, against `v1.1.2` | bitwise identical up to step 216; the first difference, at step 218 (comparison of the fields after every even number of steps), is `phi` on the first fluid plane next to the x-front wall, by `5.6e-235` on values of `1e-231`. The initial `phi` next to the walls is exactly 1 and 0; when round-off of the update first moves the fluid value next to a wall away from it, `v1.1.2` keeps the initial wall value (it never rewrites the face-wall `phi`, M1) while this version copies the donor (the designed exact copy at 90 degrees). After 500 steps: `phi` `2.2e-16` on the wall planes, moments `<= 8.7e-18`; benchmark profile unchanged |
+| `twopoiseuille.inp` as shipped (`llagrange = .true.`, 90 degrees) | now corrected every 100 steps (`|lambda| <= 2.8e-8`): `phi` differs from `v1.1.2` by `8.5e-9`; benchmark profile unchanged |
+| two-component deck with `openbc = 1` against `v1.1.2` | bitwise identical (boundary lines of the open faces included) |
 | throughput, `128 x 128 x 64` | `0.952` of the build without the closure |
-| stops (angle guards, wall geometry, zero weight, ghost counter) | exit status 6, serial and MPI |
+| stops | exit status 6, serial and MPI, 1 and 2 ranks |
 
-Contact angle on the W1 deck (L3 = this version; ASTER-LB WR5: FD 60.264 / 89.976 / 119.985,
-D3Q19 60.209 / 89.992 / 120.012 after 2000 steps):
+Contact angle on the W1 deck (ASTER-LB WR5 after 2000 steps: FD 60.264 / 89.976 / 119.985,
+D3Q19 60.209 / 89.992 / 120.012):
 
 | wettab_r | correction | theta at 2000 steps, z_w = 1.5 (1.0 / 2.0) | theta at 20000 steps, z_w = 1.5 (1.0 / 2.0) | spread of the last five samples | max abs u |
 |---|---|---|---|---|---|
@@ -210,12 +219,22 @@ D3Q19 60.209 / 89.992 / 120.012 after 2000 steps):
 | 120 | off | 120.002 (121.513 / 118.509) | 119.999 (121.509 / 118.506) | 0.0001 | 2.5e-5 |
 | 120 | every 100 | 120.003 (121.513 / 118.510) | 120.001 (121.511 / 118.508) | 0.0000 | 2.5e-5 |
 
-After 2000 steps the angles agree with ASTER-LB within 0.05 degrees at the same reference plane.
-At 60 degrees the cap keeps relaxing and reaches 61.4 degrees after 20000 steps, with or without
-the correction; the zmin probes (levels from 0.5 W to 2 W above the wall) agree within 0.07
-degrees, so the deviation is not confined to the contact-line region. With `rho_r = 4` the final
-angles are 61.33, 89.996 and 120.03 degrees. A hemisphere of radius 16 with `sigma = 0.01`
-relaxes in 40000 steps to 60.30 and 120.41 degrees (wettab_r 60 and 120).
+After 2000 steps the angles agree with ASTER-LB within 0.05 degrees at the same reference plane,
+and the x-wall and y-wall channels give the same angles (60.3142, 120.0022). At 60 degrees the
+cap keeps relaxing and reaches 61.4 degrees after 20000 steps, with or without the correction;
+the zmin probes (levels from 0.5 W to 2 W above the wall) agree within 0.07 degrees, so the
+deviation is not confined to the contact-line region. With `rho_r = 4` the final angles are
+61.33, 89.996 and 120.03 degrees. A hemisphere of radius 16 with `sigma = 0.01` relaxes in 40000
+steps to 60.30 and 120.41 degrees (wettab_r 60 and 120).
+
+Open defect against the declared threshold: with `rho_r = 4` at 60 degrees and the correction
+every 100 steps, the fitted cap volume `V_fit` (the cap fitted on one slice) departs from its
+initial value by more than `2e-3` on 203 of 801 samples (steps 1950 to 7025; peak `2.195e-3` at
+step 3600; final `1.41e-3`). Without the correction the peak is `1.84e-3` (step 2575), while that
+run is losing mass. Over all samples `V_fit` of the corrected run equals `V_fit` of the
+uncorrected run minus the mass the uncorrected run has lost by then, within `1.4e-4`: the
+excursion is the shape transient of the cap, present without any correction, plus the mass the
+correction restores. The correction itself keeps the mass to `4e-16` per correction.
 
 Mass drift with the correction off (20000 steps; column 4 of `phase_mass.dat`, per 1000 steps):
 
@@ -225,27 +244,75 @@ Mass drift with the correction off (20000 steps; column 4 of `phase_mass.dat`, p
 | 90 degrees | `-1.6e-6` | `-4e-8` |
 | 120 degrees | `+1.4e-5` | `+4.9e-6` |
 | free drop, no wall contact | `+5.0e-7` | |
-| 60 / 90 / 120 degrees without the closure (previous wall treatment) | `-1.6e-3` / `-1.9e-3` / `-3.0e-3` | |
+| 60 / 90 / 120 degrees with the previous wall treatment | `-1.6e-3` / `-1.9e-3` / `-3.0e-3` | |
 
-With the closure, this drift equals, within about 1 % at late times, the sum over the fluid nodes
-of the advection term `-u . grad(phi)` computed from the output fields: it is the
-non-conservative advection, not a wall flux. Without the closure the observed rate is about ten
-times the advection term. Without correction, the multiplier that would restore the mass after
-20000 steps (column 9) is `3.1e-2` at 60 degrees, i.e. an interface displacement `lambda W/4` of
-0.03 node. With the correction every 100 steps, each correction applies `|lambda| <= 1.6e-4` on
-the static caps (`<= 5.1e-3` on the faster dynamic deck); it changes the final angle by at most
-0.015 degrees, the interface width by less than `1e-5` relative and the maximum velocity by less
-than 0.2 %, and every 10 steps instead of 100 gives the same angle within `1e-4` degrees.
+The per-step budget of the update (the sums over the fluid nodes of the advection
+`A = -u . grad(phi)`, the diffusion `D = tau_diff lap(phi)` and the sharpening
+`S = -sharp_c div(theta)`, from a read-only test instrumentation) closes against the mass change
+of every step to `1.7e-13` in absolute value. On the W1 decks at 60, 90 and 120 degrees the sum of `D + S` over all fluid nodes is at most `1.3e-13` / `3.9e-13` / `6.4e-13` per step (against `D` and `S` terms up to `4.1` / `0.6` / `3.4`), i.e. round-off, and `A` equals the mass change of every step within `7.6e-13`.
+The drift is therefore entirely the advection term. Without the correction, the multiplier that
+would restore the mass after 20000 steps (column 9) is `3.1e-2` at 60 degrees, an interface
+displacement `lambda W/4` of 0.03 node. With the correction every 100 steps, each correction
+applies `|lambda| <= 1.6e-4` on the static caps (`<= 5.1e-3` on the faster dynamic deck); it
+changes the final angle by at most 0.015 degrees, the interface width by less than `1e-5`
+relative and the maximum velocity by less than 0.2 %, and every 10 steps instead of 100 gives
+the same angle within `1e-4` degrees.
+
+Comparison with ASTER-LB. ASTER-LB's finite-difference phase path conserves the phase mass by
+construction: diffusion, sharpening and advection are all fluxes through shared faces, with zero
+flux through the faces of solid cells; its regularized-wall tests report the fluid phase mass
+within `4.0e-16` (relative) at rest, `|dM/M| <= 4.8e-13` with moving walls, and a late mass slope of
+about `1e-19` per step over 20000 steps. LBFAST takes over ASTER-LB's wall closure (the wall-link
+diffusive and sharpening flux sums to zero, the `D + S` line above) and its phase-mass projection,
+but its advection is still the non-conservative `-u . grad(phi)`. The flux form of the advection
+is a separate item; until it is done, the correction (`llagrange`) compensates the drift.
 
 ## 7. Measured limits outside the qualified scope
 
-Box with x and z walls (y periodic), drop of radius 16 in the edge, `wettab_r = 60`; angles on
-the y-z plane `gi = 9` (z wall) and on the x-y plane `gk = 9` (x wall), `z_w = 1.5`:
+Edge and vertex boxes. Box `64 x 64 x 48`; edge: x and z walls, y periodic, drop of radius 16
+centred on the edge line `(1.5, 32.5, 1.5)`; vertex: walls on all six faces, drop of radius 16
+centred on the corner `(1.5, 1.5, 1.5)`; correction off. "Before" is commit `a53df68` (every wall
+of these boxes had the gradient ghost), "after" this version (closure on the single-face wall
+nodes, gradient ghost on the edge and corner nodes). Drift = relative change of `sum(phi)` per
+1000 steps, mean over the run; `D + S` = diffusive and sharpening flux through the fluid-solid
+links (pair form), split by the solid node of the link; `A` = advection.
 
-| case | `sum(phi)` change in 1000 steps, `sigma = 0` | drift per 1000 steps, correction off |
-|---|---|---|
-| this version: closure on the single-face wall nodes, gradient ghost on the 256 edge nodes | `3.4e-4` | `-4.6e-4` |
-| earlier reading (commit `a53df68`): closure not applied, gradient ghost on every wall | `8.6e-2` | `+1.35e-2` |
+| deck | sigma | drift before | drift after | after: `D + S` face links | after: `D + S` edge and corner links | after: `A` |
+|---|---|---|---|---|---|---|
+| edge 60 | 0.001 | `+1.80e-02` | `-5.16e-04` | `-3.2e-19` | `+4.92e-06` | `-5.21e-04` |
+| edge 60 | 0 | `+5.57e-02` | `+2.53e-04` | `-1.3e-18` | `+2.53e-04` | `+0.00e+00` |
+| edge 90 | 0.001 | `-1.03e-02` | `-1.29e-04` | `-2.7e-20` | `-1.06e-04` | `-2.33e-05` |
+| edge 90 | 0 | `-1.06e-02` | `-1.09e-04` | `-1.3e-19` | `-1.09e-04` | `+0.00e+00` |
+| edge 120 | 0.001 | `-2.70e-02` | `+3.11e-04` | `+2.0e-19` | `-2.83e-04` | `+5.94e-04` |
+| edge 120 | 0 | `-6.29e-02` | `-4.94e-04` | `+2.0e-19` | `-4.94e-04` | `+0.00e+00` |
+| vertex 60 | 0.001 | `+2.87e-02` | `-5.73e-04` | `-9.0e-19` | `-1.70e-04` | `-4.03e-04` |
+| vertex 60 | 0 | `+8.55e-02` | `+7.57e-04` | `-2.5e-18` | `+7.57e-04` | `+0.00e+00` |
+| vertex 90 | 0.001 | `-1.58e-02` | `-3.64e-04` | `+8.1e-21` | `-3.18e-04` | `-4.61e-05` |
+| vertex 90 | 0 | `-1.60e-02` | `-3.27e-04` | `-1.5e-19` | `-3.27e-04` | `+0.00e+00` |
+| vertex 120 | 0.001 | `-3.88e-02` | `-4.56e-05` | `-8.3e-19` | `-8.04e-04` | `+7.58e-04` |
+| vertex 120 | 0 | `-9.18e-02` | `-1.48e-03` | `+3.9e-18` | `-1.48e-03` | `+0.00e+00` |
+
+With the closure, the face-wall links carry no net diffusive and sharpening flux (round-off),
+and the whole wall loss goes through the edge and corner links, which keep the gradient ghost of
+`v1.1.2`: `1e-4` to `1.5e-3` of the mass per 1000 steps, comparable to the advection drift at 60
+and 120 degrees and larger at 90 degrees. Before, the face links leaked `1e-2` to `4e-2` per 1000
+steps. With `sigma = 0` the velocity stays exactly zero (checked on the 3D frames every 500 steps
+and on the final double-precision fields), so these runs isolate the wall loss.
+
+Contact angles after 20000 steps (z_w = 1.5): edge, circle fit on the plane `gj = 33` through the
+drop axis (angle with the x wall / z wall); vertex, sphere fit on all `phi = 0.5` crossings at
+least 2 nodes from every wall (the same angle on the three walls by symmetry):
+
+| wettab_r | edge before | edge after | vertex before | vertex after |
+|---|---|---|---|---|
+| 60 | 56.90 / 56.91 | 59.50 / 59.51 | 56.70 | 61.96 |
+| 90 | 93.17 / 93.17 | 90.03 / 90.03 | 94.34 | 90.36 |
+| 120 | 135.10 / 135.11 | 120.46 / 120.46 | 156.09 | 120.46 |
+
+For the edge, a sphere fit on the whole 3D drop gives 68.7 and 118.9 degrees at 60 and 120
+degrees (rms residual 0.15 and 0.03): away from the central plane the drop is not yet a sphere
+after 20000 steps at 60 and 120 degrees. At 60 degrees the equilibrium vertex drop is a flat cap
+of radius about 100 near the corner, and the fit is less well conditioned (fitted R 75).
 
 Internal obstacle: a floating `20 x 20 x 8` block in the W1 box, drop of radius 8 on its top
 face, `wettab_r = 60`: with `sigma = 0` the total changes by `3.5e-2` in 1000 steps; with the
@@ -253,9 +320,9 @@ drop, by `+3.3e-2` per 1000 steps with the correction off; with the correction e
 the multiplier is `|lambda| <= 1.6e-2`.
 
 These geometries are not qualified: the gradient ghost of `v1.1.2` on edges, corners and
-obstacles has no flux closure and a two-step lag. Applied to every wall of the edge box it leaks
-250 times more than with the closure on the single-face wall nodes. A follow-up item would port ASTER-LB's solid-aware face fluxes (closure on every
-geometry) or its embedded wetting machinery for obstacles.
+obstacles has no flux closure and a two-step lag. A follow-up item would port ASTER-LB's
+solid-aware face fluxes (closure on every geometry) or its embedded wetting machinery for
+obstacles.
 
 ## 8. ASTER-LB sources
 

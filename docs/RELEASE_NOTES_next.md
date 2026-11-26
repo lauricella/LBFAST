@@ -26,15 +26,18 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   through the advection gradient); in the planar channel these terms conserve the total of `phi`
   to round-off (test with `sigma = 0`), and the contact angle is imposed.
   `45 < wettab_r < 135` is required wherever the closure acts (the run stops otherwise). The
-  closure is qualified in the planar channel: exactly one non-periodic axis, walls on both of its
-  faces, the other two axes periodic.
+  closure is qualified in the planar channel: exactly one non-periodic axis (x, y or z), walls on
+  both of its faces, the other two axes periodic; it was tested at 60, 90 and 120 degrees, where
+  the angles agree with ASTER-LB within 0.05 degrees after 2000 steps.
 - **Not qualified:** boxes with two or three non-periodic axes, where the single-face wall nodes
   get the closure and the edge and corner nodes keep the gradient ghost of `v1.1.2` without flux
-  closure, and internal obstacles (gradient ghost); a warning is printed at start-up. Their
-  measured behaviour is documented in [`PHASE_WALLS.md`](PHASE_WALLS.md).
+  closure, and internal obstacles (gradient ghost); a warning is printed at start-up. With the
+  closure on the face walls their mass leak goes through the edge and corner links only (`1e-4`
+  to `1.5e-3` of the mass per 1000 steps in the test boxes, against `1e-2` to `4e-2` when every
+  wall had the gradient ghost); see [`PHASE_WALLS.md`](PHASE_WALLS.md).
 - **Phase-mass correction rebuilt** (`llagrange`): the correction follows ASTER-LB's phase-mass
-  projection: real64 sums, weight `phi (1 - phi)` on every fluid node, multiplier
-  `lambda = (M_target - M)/sum(phi (1 - phi))`, applied at the start of the step and followed by
+  projection: real64 sums, weight `max(0, phi (1 - phi))` on every fluid node, multiplier
+  `lambda = (M_target - M)/sum(max(0, phi (1 - phi)))`, applied at the start of the step and followed by
   a halo exchange (in `v1.1.2` it was a uniform increment on the nodes with `0.5 < phi < 0.9`,
   applied after the interface geometry had been computed, and the corrected values did not reach
   the halo). The target is the sum of `phi` of the actual initial field, also after `lreadinit`
@@ -63,14 +66,16 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   `tests/inputs` sets `wettab_r` different from `90` (the `wettab_r = 0.85` lines are commented
   out), so none of them relied on the correction, and only `twopoiseuille.inp` sets
   `llagrange = .true.`, explicitly. Since the correction now acts at every angle,
-  `twopoiseuille.inp` is corrected every 100 steps at 90 degrees; its benchmark profile is
-  unchanged (see the verification of the branch).
+  `twopoiseuille.inp` is corrected every 100 steps at 90 degrees: after 500 steps `phi` differs
+  from `v1.1.2` by `8.5e-9`; the benchmark profile is unchanged.
 - With `INTERNAL_OBSTACLES` and two components, a box whose non-periodic faces are walls
   (`openbc = 0`, one, two or three non-periodic axes) with `wettab_r` outside `(45, 135)` now
   stops at start-up; runs without wall faces (obstacles only) accept every angle, as before.
 - Two-component runs with non-periodic faces change their results: the walls now impose
   `wettab_r` (they did not in `v1.1.2`). Runs at 90 degrees in a planar channel differ from
   `v1.1.2` only at round-off level when `phi` is uniform next to the walls.
+- `llagrange = .true.` with half-precision storage (`MIXEDPRC`, `STRPRC 2`) now stops at start-up
+  (before, only a compile-time `#warning` existed); without the correction such a build runs.
 - Scripts that read `phase_mass.dat` must accept eleven columns (eight in `v1.1.2`). At a
   restart the file is appended after a comment line that marks it, and the step counter restarts
   at 0, so step values repeat.
