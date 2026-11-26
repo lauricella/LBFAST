@@ -27,21 +27,26 @@ every geometry.
 ## 2. Wall geometry
 
 With `INTERNAL_OBSTACLES` the first and last global planes of every non-periodic axis are solid
-(`isfluid = 0`). The halo layers beyond a non-periodic face are filled by no exchange; they are
-marked solid at start-up, tangential halo columns included (ASTER-LB `mark_exterior_solid`). In
-`v1.1.2` they kept `isfluid = 1`, so a face node saw opposite fluid links, its wall normal
-cancelled and the contact-angle ghost was never written on the faces.
+(`isfluid = 0`). The halo layers beyond a non-periodic face are filled by no exchange. Beyond a
+wall face (`openbc = 0`) they are marked solid at start-up, tangential halo columns included
+(ASTER-LB `mark_exterior_solid`), in every `INTERNAL_OBSTACLES` build (also single-component).
+In `v1.1.2` they kept `isfluid = 1`, so a face node saw opposite fluid links, its wall normal
+cancelled and the contact-angle ghost was never written on the faces. Open faces (`openbc = 1`)
+keep the fluid halo of `v1.1.2`: their face-plane nodes keep a degenerate normal and the
+zero-gradient copy of `phi`.
 
-At start-up every solid node with a non-solid neighbour is checked with the normal and donor
+In two-component builds, at start-up every solid node with a non-solid neighbour is checked with the normal and donor
 rules of the ghost kernel (ASTER-LB `solid_geometry_m`): normal `n_w = -sum s_l c_l` over the
 non-solid neighbours (`s_l = 1, 1/2, 1/3` for squared link lengths 1, 2, 3), degenerate below
 `1e-14`, and a donor among the fluid neighbours. Rank 0 prints
 
     wall geometry: face nodes N (degenerate D, no donor E); other boundary solid nodes M (...)
-      other boundary solid nodes: edges and corners Me, other face-plane nodes Mf, obstacle nodes Mo
+      other boundary solid nodes: edges and corners Me, other face-plane nodes Mf, obstacle nodes Mo; open-face nodes Mopen
 
 A face-wall node (on exactly one wall face, its inward neighbour fluid) with a degenerate normal
-or no donor stops the run (`doerror`); on the other nodes it is reported only.
+or no donor stops the run (`doerror`); on the other nodes it is reported only, and the nodes of
+open faces (`openbc = 1`) are counted apart. A missing donor cannot occur while `isfluid` takes
+only the values 0 and +-1; the count guards against other values read from `isfluid.raw`.
 
 ## 3. Face-wall closure
 
@@ -69,8 +74,10 @@ inward neighbour `d = w - s e_a`, and `b`, `c` are the tangential axes. In every
 4. **n and theta ghosts** (`face_wall_aux_ghost_kernel`), then the auxfields halo:
    - sharpening flux: tangential components copied from `d`, normal component
      `theta_a(w) = -theta_a(d) + s (2 tau_diff/sharp_c) (phi(w) - phi(d))`. Per node, the
-     wall-phi terms of `tau_diff lap(phi)` cancel those of `-sharp_c div(theta)`: the update of a
-     fluid node does not depend on the wall value of `phi` (the property WR3 of ASTER-LB). What
+     wall-phi terms of `tau_diff lap(phi)` cancel those of `-sharp_c div(theta)`: the wall-link
+     terms of the diffusive and sharpening flux do not depend on the wall value of `phi` (the
+     counterpart of ASTER-LB's property WR3). The wall `phi` still enters the update through `n`
+     and `theta` at the fluid nodes and through the advection gradient. What
      remains on the first fluid plane is a lateral exchange among its nodes, which sums to zero
      when the tangential axes are periodic; so the global diffusive and sharpening wall flux
      vanishes in the planar channel (it is not a zero flux per column);
@@ -152,6 +159,9 @@ correction off:
   `BCPHIFLUX` the target of a correction at step `n` contains the inflow up to step `n - 1`.
 - `DENSRATIO` with `rho_r /= rho_b` and different viscosities have no ASTER-LB reference: the
   `r4` results below are LBFAST-only evidence.
+- Restart: `phase_mass.dat` is appended after a comment line that marks the restart, and the
+  step counter restarts at 0, so the step values of the appended rows repeat (the global step
+  will be restored by the separate restart item, which will also store the target).
 - Restart: the target is not yet stored in the restart file (separate restart item); a restart
   adopts the mass of the loaded field and restarts the step counter at 0.
 - Pre-existing, unchanged: the initial `phi` of solid nodes without a fluid neighbour (inside
@@ -179,7 +189,7 @@ Checks of the implementation:
 |---|---|
 | wall flux, `sigma = 0` (u = 0), 1000 steps, relative change of `sum(phi)` | `1.6e-14` at 60, 90 and 120 degrees (the same run without the closure: `1.2e-2`, `2.3e-3`, `5.6e-3`) |
 | ghosts against an independent numpy re-implementation (dump after step 1) | `phi`: `<= 3.3e-16`; `n`, `theta`: `<= 8.9e-16`; exact donor copy at 90 degrees; renormalised fallback (obstacle on the wall) `2.2e-16` |
-| per-node independence of the fluid update from the wall `phi` (wall values replaced by random numbers in `[-1, 2]`) | change `<= 2e-15` of the cancelled wall terms with the closure; `80-170 x max|rate|` without it |
+| per-node independence of the diffusive and sharpening wall-link terms from the wall `phi` (fluid `phi` and `theta` held, wall values replaced by random numbers in `[-1, 2]`) | change `<= 2e-15` of the cancelled wall terms with the closure; `80-170 x max|rate|` without it |
 | layouts 1x1x1, 2x1x1, 1x1x2 | without correction bitwise identical (wall nodes included); corrected `<= 1.3e-15` |
 | serial build, build without `ASYNCMPI`, repeated run | bitwise identical |
 | residual after a correction (column 6) | `<= 2.5e-16` (`STRPRC 8`); `5.4e-10` (`STRPRC 4`) |

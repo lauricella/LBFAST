@@ -2375,7 +2375,8 @@ contains
    end subroutine phase_mass_correction
 
    subroutine write_phase_mass(mpre,mpost,nfl,lcorr,lambda,pmin,pmax)
-      ! Rank 0 writes one row of phase_mass.dat (opened at the first call, appended at a restart):
+      ! Rank 0 writes one row of phase_mass.dat (opened at the first call; appended at a restart
+      ! after a comment line that marks it, the step counter having restarted at 0):
       !  1 step; 2, 3 the masses M1 = rho_r sum(phi) and M2 = rho_b sum(1-phi) on the fluid nodes
       !  before the correction; 4, 5 their relative deviations from the target before and 6, 7
       !  after the correction; 8 = 1 if the correction was applied at this step, else 0; 9 lambda,
@@ -2394,6 +2395,8 @@ contains
       if(.not. lopened)then
         if(lrestart)then
           open(newunit=iumass,file='phase_mass.dat',status='unknown',position='append')
+          write(iumass,'(a)')'# restart: the rows below are appended; the step counter of this run '// &
+           'restarted at 0, so their step values repeat those above'
         else
           open(newunit=iumass,file='phase_mass.dat',status='replace')
         endif

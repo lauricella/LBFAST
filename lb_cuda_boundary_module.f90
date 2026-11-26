@@ -706,8 +706,10 @@ contains
    !  - theta: tangential components copied from the donor d, normal component
    !    theta_a(w) = -theta_a(d) + s cflux (phi(w) - phi(d)), cflux = 2 tau_diff/sharp_c. Per
    !    node, the wall-phi terms of tau_diff lap(phi) cancel against those of -sharp_c div theta,
-   !    so the fluid update does not depend on the wall phi (ASTER-LB WR3; the planar half-way
-   !    sharpening ghost of ASTER-LB moved by one plane); the sum over the wall plane of the
+   !    so the wall-link terms of the diffusive and sharpening flux do not depend on the wall phi
+   !    (the counterpart of ASTER-LB WR3; the planar half-way sharpening ghost of ASTER-LB moved
+   !    by one plane). The wall phi still enters through n and theta at the fluid nodes and the
+   !    advection gradient. The sum over the wall plane of the
    !    remaining lateral exchange vanishes with periodic tangential axes. At 90 degrees phi(w) =
    !    phi(d) and theta_a(w) = -theta_a(d).
    !  - n (CSF interface normal): n(w) = 2 n_face - n(d), n_face = sin(theta) t + cos(theta) n_w

@@ -13,15 +13,18 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   face kept `isfluid = 1`: the wall nodes of the face saw opposite fluid links, their wall normal
   cancelled, and the contact-angle ghost of `wettab_r` was never written there, so the walls of
   the box kept the initial value of `phi` and `wettab_r` acted only at internal obstacles. The
-  halo beyond a non-periodic face is now solid (`INTERNAL_OBSTACLES` builds), and a start-up check
-  stops the run if a face-wall node still has a degenerate normal or no fluid neighbour; rank 0
-  prints the number of wall nodes by class.
+  halo beyond a non-periodic wall face (`openbc = 0`) is now solid in every `INTERNAL_OBSTACLES`
+  build (also single-component); faces with `openbc = 1` keep the fluid halo of `v1.1.2` and are
+  unchanged. In two-component builds a start-up check stops the run if a face-wall node still has
+  a degenerate normal or no fluid neighbour; rank 0 prints the number of wall nodes by class.
 - **Face-wall wetting law.** On walls (`openbc = 0`), the wall nodes that belong to a single face
   get, before every stencil of every step, the wetting ghost of ASTER-LB (characteristic
   interpolation of `phi` at the contact angle, exact donor copy at 90 degrees), a ghost of the
   sharpening flux that closes the diffusive and sharpening wall flux, and the CSF interface-normal
-  ghost. The phase field near the wall no longer depends on the wall values (the total of `phi`
-  is conserved to round-off by these terms with `sigma = 0`), and the contact angle is imposed.
+  ghost. The wall-link terms of the diffusive and sharpening flux no longer depend on the wall
+  value of `phi` (the wall `phi` still enters through `n` and `theta` at the fluid nodes and
+  through the advection gradient); in the planar channel these terms conserve the total of `phi`
+  to round-off (test with `sigma = 0`), and the contact angle is imposed.
   `45 < wettab_r < 135` is required wherever the closure acts (the run stops otherwise). The
   closure is qualified in the planar channel: exactly one non-periodic axis, walls on both of its
   faces, the other two axes periodic.
@@ -41,6 +44,11 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   correction off; new column 9 = `lambda` (with the correction off, the multiplier that would be
   applied: the drift), columns 10-11 = minimum and maximum of `phi` over the fluid nodes. The
   file is appended at a restart.
+- **Smaller changes that can alter obstacle, edge and open-face results:** a ghost donor at
+  local index 0 (a halo node, for instance an obstacle crossing a rank boundary) is now accepted
+  by `PHI_int_boundary_kernel` (it was taken as "no donor" and the ghost was skipped); and
+  `auxfields` and `locauxfields` start at zero, so the solid nodes that no kernel writes read 0
+  instead of an undefined value.
 - **Initial sphere next to a wall:** the minimum-image distance of the default sphere (and of
   `LAMBTEST`) is taken along the periodic axes only, so a drop on a wall no longer reappears at
   the opposite wall.
@@ -63,4 +71,6 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
 - Two-component runs with non-periodic faces change their results: the walls now impose
   `wettab_r` (they did not in `v1.1.2`). Runs at 90 degrees in a planar channel differ from
   `v1.1.2` only at round-off level when `phi` is uniform next to the walls.
-- Scripts that read `phase_mass.dat` must accept eleven columns (eight in `v1.1.2`).
+- Scripts that read `phase_mass.dat` must accept eleven columns (eight in `v1.1.2`). At a
+  restart the file is appended after a comment line that marks it, and the step counter restarts
+  at 0, so step values repeat.
