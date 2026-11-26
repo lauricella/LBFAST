@@ -84,7 +84,7 @@ module mpi_template
    integer :: MYMPIREAL
    integer :: MYMPIINTS
 
-   integer, save :: nprocs,myrank,lbecomm,localcomm
+   integer, save :: nprocs,myrank,lbecomm
 
    integer :: mydev, ndev
    
@@ -575,13 +575,10 @@ contains
       !$acc wait
       call mpi_barrier(MPI_COMM_WORLD,ierr)
 !
-! set the gpu to the task id
-      call MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, &
-         MPI_INFO_NULL, localcomm, ierr)
-      call MPI_Comm_rank(localcomm, mydev, ierr)
-      ! mydev is overwritten with the rank inside the node-local communicator. The OpenACC device
-      ! was selected above as mod(node_rank,ndev); the two values coincide when the number of
-      ! ranks per node does not exceed the number of GPUs per node.
+! mydev keeps the value chosen above for OpenACC, mod(node_rank,ndev), so that setup_cuda
+! selects the same device. It used to be overwritten here with the node-local rank, which
+! asked for a device that does not exist whenever a rank sees fewer GPUs than its node-local
+! rank (one GPU visible per rank, or more ranks than GPUs on a node).
       !call MPI_get_processor_name(hname,ijlen,ierr)
 
 !
