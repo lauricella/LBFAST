@@ -5,10 +5,10 @@
 ! isfluid = -1; the same holds in y and z.
 !   bcs_mesoscopic_hfields   completes the hydrodynamic moments after the fused collide-and-stream
 !                            kernel: walls, then open boundaries (openbc = 1);
-!   bcs_mesoscopic_phifields sets phi on the solid nodes (contact angle, open faces) and, with a
-!                            non-neutral contact angle, corrects the total amount of phi every
-!                            lagrange_every steps if llagrange is true (with BCPHIFLUX also for the
-!                            inflow through the non-periodic faces).
+!   bcs_mesoscopic_phifields sets phi on the solid nodes (contact angle, open faces) and, with
+!                            BCPHIFLUX, accumulates the inflow of phi through the non-periodic faces;
+!   phase_mass_seed,         target, diagnostics (phase_mass.dat) and, with llagrange, correction
+!   phase_mass_correction    of the total amount of phi (ASTER-LB phase-mass projection).
 ! The face loops are OpenACC loops (kernels or parallel loop) executed only by the rank whose
 ! sub-domain contains the face plane: the plane gi lies on the rank with coords(1) = (gi-1)/nx.
 ! Tile layout and index arithmetic (xblock, ii, myblock) as in lb_cuda_auxfields_module.f90.
@@ -16,9 +16,10 @@ module bcs3D
 
    use vars
    use mpi_template , only: coords,pbc_x,pbc_y,pbc_z,myoffset,myrank, &
-    sum_world_float,sum_world_int,doerror
+    sum_world_float,sum_world_int,doerror,sum_world_real64,minmax_world_real64, &
+    exchange_phifields_sendrecv,exchange_phifields_intpbc,exchange_phifields_wait
    use lb_cuda_driver, only: PHI_int_boundary_cuda,LB_int_boundary_cuda, &
-    phi_sum_count_cuda,apply_lagrangian_phi_cuda
+    apply_lagrangian_phi_cuda
 !   !$if _OPENACC
 !   use openacc
 !   !$endif
@@ -1594,10 +1595,8 @@ contains
    ! 1) ghost phi with contact angle on the solid nodes next to the fluid (PHI_int_boundary_cuda);
    ! 2) with openbc = 1, phi on the solid planes gi = 1 and gi = lx (y, z alike; edges excluded) is
    !    copied from the adjacent fluid plane (zero normal gradient), replacing there the value of 1);
-   ! 3) with llagrange and wettab_r /= 90, every lagrange_every steps, correction of the total
-   !    amount of phi,
-   !    which with BCPHIFLUX also accounts for the inflow through the non-periodic faces (see the
-   !    block below).
+   ! 3) with BCPHIFLUX, the inflow of phi through the non-periodic faces is added to
+   !    global_phi_change, which enters the target of phase_mass_correction.
    subroutine bcs_mesoscopic_phifields(hfields_s,phifields_s)
 
      implicit none
@@ -1607,8 +1606,7 @@ contains
      integer :: ii,jj,kk,l,lopp
 	 real(kind=db) :: feq, fneq1,utmp,vtmp,wtmp,rhophi_loc,phi_loc
 #ifdef TWOCOMPONENT	  
-	 real(kind=db) :: phitemp,phi_inflow,sphi_pre,sphi_post,sone
-	 logical :: ldiag,lcorr
+	 real(kind=db) :: phitemp,phi_inflow
 #endif
 #if defined(PHASE_CHANGE) || defined(INTERNAL_OBSTACLES)
 	 real(kind=db) :: visc_loc,omega_loc,tau_loc
@@ -1950,18 +1948,12 @@ contains
 	 endif	
   endif      			
 
-!******************lagrange multiplier
-  ! 3) Global correction of phi (Lagrange multiplier). With BCPHIFLUX the face loops compute at
-  ! every call the net inflow of phi through the non-periodic faces, i.e. the sum of u_n phi over
-  ! the fluid nodes of the first fluid planes (+ at gi = 2, - at gi = lx-1; v and w on the y and z
-  ! faces), summed over the ranks, and add it to global_phi_change, the inflow since the start;
-  ! without BCPHIFLUX global_phi_change stays zero. The correction is applied when llagrange is
-  ! true, only with a non-neutral contact angle (wettab_r /= 90), every lagrange_every steps
-  ! (both from the fluid namelist): phi_sum_count_cuda
-  ! gives the total phi on the fluid nodes (global_phi_sum) and the number of nodes with
-  ! 0.5 < phi < 0.9 (global_count), and dphi = global_phi_sum_ini + global_phi_change -
-  ! global_phi_sum is spread uniformly over these nodes by apply_lagrangian_phi_cuda
-  ! (corr = dphi/global_count).
+!******************inflow of phi for the phase-mass target
+  ! 3) With BCPHIFLUX the face loops compute at every call the net inflow of phi through the
+  ! non-periodic faces, i.e. the sum of u_n phi over the fluid nodes of the first fluid planes
+  ! (+ at gi = 2, - at gi = lx-1; v and w on the y and z faces), summed over the ranks, and add it
+  ! to global_phi_change, the inflow since the start; without BCPHIFLUX global_phi_change stays
+  ! zero. phase_mass_correction, at the start of the next half step, adds it to the target.
 #ifdef BCPHIFLUX
 	 phi_inflow=ZERO
 	 if(pbc_x.eq.0)then
@@ -2158,44 +2150,6 @@ contains
 	 global_phi_change=global_phi_change+phi_inflow
 #endif
         
-      ! Phase masses M1 = rho_r sum(phi) and M2 = rho_b sum(1-phi) on the fluid nodes, written to
-      ! phase_mass.dat at step 0 and every lagrange_every steps, before and after the correction.
-      ldiag = lagrange_every > 0
-      if(ldiag)ldiag = mod(step,lagrange_every) == 0
-      lcorr = ldiag .and. step > 0 .and. llagrange .and. abs(wettab_r-90.0_db) > 1.0e-6_db
-      if(ldiag)call phase_masses(phifields_s,sphi_pre,sone)
-      if(lcorr)then
-        call phi_sum_count_cuda(hfields_s,phifields_s)
-        
-		!$acc wait
-		!$acc update host(global_phi_sum,global_count)
-		!$acc wait
-		call sum_world_float(global_phi_sum)
-		call sum_world_int(global_count)
-		
-		dphi = (global_phi_sum_ini+global_phi_change) - global_phi_sum
-		if(global_count > 0)then
-		  corr = dphi / real(global_count,kind=db)
-		else
-		  corr = ZERO
-		endif
-		
-		global_phi_sum_new=global_phi_sum
-		global_phi_change_new=global_phi_change
-		global_count_new=global_count
-		
-		global_phi_sum=ZERO
-	    global_count=0
-		!$acc wait
-		!$acc update device(corr,global_phi_sum,global_count)
-		
-		call apply_lagrangian_phi_cuda(hfields_s,phifields_s)
-      endif
-      if(ldiag)then
-        sphi_post=sphi_pre
-        if(lcorr)call phase_masses(phifields_s,sphi_post,sone)
-        call write_phase_mass(sphi_pre,sphi_post,sone,lcorr)
-      endif
 
 	
 
@@ -2206,19 +2160,27 @@ contains
    endsubroutine bcs_mesoscopic_phifields
    
 
-   subroutine phase_masses(phifields_s,sphi,sone)
-      ! sum(phi) and number of fluid nodes (|isfluid| = 1) of the global domain: OpenACC reduction
-      ! over the nodes of each rank, then sum over the ranks
+   subroutine phase_sums(phifields_s,msum,wsum,nsum,pmin,pmax)
+      ! Global real64 sums over the fluid nodes (|isfluid| = 1) of phifields_s: msum = sum phi,
+      ! wsum = sum max(0, phi(1-phi)) (the weight of the correction), nsum = number of fluid
+      ! nodes, pmin and pmax = min and max phi. One OpenACC reduction over the owned nodes of each
+      ! rank, then over the ranks (ASTER-LB phase_kernels_m: real64 sums over the fluid cells only,
+      ! so the solid nodes and their ghosts never enter). No halo is read.
       implicit none
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
-      real(kind=db) :: sphi,sone,loc_phi
-      integer :: i,j,k,ii,jj,kk,xblock,yblock,zblock,myblock
+      real(kind=c_double), intent(out) :: msum,wsum,nsum,pmin,pmax
+      real(kind=c_double) :: p
+      integer :: ii,jj,kk,xblock,yblock,zblock,myblock
+      msum=0.0_c_double
+      wsum=0.0_c_double
+      nsum=0.0_c_double
+      pmin=huge(1.0_c_double)
+      pmax=-huge(1.0_c_double)
 #ifdef TWOCOMPONENT
-      sphi=ZERO
-      sone=ZERO
       !$acc wait
-      !$acc parallel loop collapse(3) reduction(+:sphi,sone) present(isfluid,phifields_s) &
-      !$acc& private(loc_phi,ii,jj,kk,xblock,yblock,zblock,myblock)
+      !$acc parallel loop collapse(3) reduction(+:msum,wsum,nsum) reduction(min:pmin) &
+      !$acc& reduction(max:pmax) present(isfluid,phifields_s) &
+      !$acc& private(p,ii,jj,kk,xblock,yblock,zblock,myblock)
       do k=1,nz
         do j=1,ny
           do i=1,nx
@@ -2230,44 +2192,137 @@ contains
             ii=i-xblock*TILE_DIMx+2*TILE_DIMx
             jj=j-yblock*TILE_DIMy+2*TILE_DIMy
             kk=k-zblock*TILE_DIMz+2*TILE_DIMz
-            loc_phi=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
-            sphi=sphi+loc_phi
-            sone=sone+ONE
+            p=real(phifields_s(ii,jj,kk,1,myblock),kind=c_double)
+            msum=msum+p
+            wsum=wsum+max(0.0_c_double,p*(1.0_c_double-p))
+            nsum=nsum+1.0_c_double
+            pmin=min(pmin,p)
+            pmax=max(pmax,p)
           enddo
         enddo
       enddo
-      call sum_world_float(sphi)
-      call sum_world_float(sone)
+      call sum_world_real64(msum)
+      call sum_world_real64(wsum)
+      call sum_world_real64(nsum)
+      call minmax_world_real64(pmin,pmax)
 #endif
-   end subroutine phase_masses
+   end subroutine phase_sums
 
-   subroutine write_phase_mass(sphi_pre,sphi_post,sone,lcorr)
-      ! Rank 0 appends to phase_mass.dat (opened at the first call): step, the masses
-      ! M1 = rho_r sum(phi) and M2 = rho_b sum(1-phi) of the two components before the correction,
-      ! their relative deviations from the target values before and after the correction, and 1 if
-      ! the correction was applied at this step (0 otherwise). The target is the initial amount of
-      ! phi, plus with BCPHIFLUX the inflow through the non-periodic faces since the start.
+   subroutine phase_mass_seed(phifields_s)
+      ! Target of the phase-mass correction (ASTER-LB phase_state_m: the real64 sum of the actual
+      ! initialised state, seeded once by the initialisation path and never changed afterwards).
+      ! Called by the integrator once before the time loop, when the initial field in phifields_s
+      ! is final (analytic, read with lreadinit, or loaded from a restart file). A target already
+      ! restored from a restart file (phase_mass_target_ready set by the reader) is kept;
+      ! otherwise the target is the mass of the field now in phifields_s: after a restart from a
+      ! file without target, the loaded mass (ASTER-LB legacy adoption).
       implicit none
-      real(kind=db) :: sphi_pre,sphi_post,sone
-      logical :: lcorr
-      real(kind=db) :: sphi_t,m1_t,m2_t
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      real(kind=c_double) :: m,w,n,pmin,pmax
+      if(phase_mass_target_ready)then
+        if(myrank==0)write(6,'(a,es24.16)')'phase mass target restored: ',global_phi_sum_ini
+      else
+        call phase_sums(phifields_s,m,w,n,pmin,pmax)
+        global_phi_sum_ini=m
+        phase_mass_target_ready=.true.
+        if(myrank==0)then
+          if(lrestart)then
+            write(6,'(a,es24.16)') &
+             'phase mass target adopted from the loaded field (file without target): ',m
+          else
+            write(6,'(a,es24.16,a,i0,a,l1)')'phase mass target: ',m,'  lagrange_every=', &
+             lagrange_every,'  llagrange=',llagrange
+          endif
+        endif
+      endif
+      ! the data region copies the device value back to the host at its end
+      !$acc update device(global_phi_sum_ini)
+#endif
+   end subroutine phase_mass_seed
+
+   subroutine phase_mass_correction(phifields_s)
+      ! Phase-mass diagnostics and correction, the recipe of ASTER-LB's D3Q19 phase-mass
+      ! projection (phase_kernels_m.F90) applied to LBFAST's finite-difference phi. Called at the
+      ! start of every half step with the input phi buffer, before any stencil reads it, and once
+      ! before the time loop for the step-0 row. At step 0 and every lagrange_every steps:
+      !  - real64 sums M = sum phi, S = sum w, w = max(0, phi(1-phi)), over the fluid nodes;
+      !  - lambda = (M_target - M)/S, M_target = global_phi_sum_ini + global_phi_change;
+      !  - with llagrange and step > 0: phi <- phi + lambda w on every fluid node, at every contact
+      !    angle (no angle gate), then the phi halo is exchanged so that the stencils of this half
+      !    step read the corrected field, and M is summed again;
+      !  - a row of phase_mass.dat; without the correction lambda is computed but not applied, and
+      !    written as the measure of the drift.
+      ! Every decision depends on global values only, so the halo exchange and the stops are
+      ! collective-safe. Stops (doerror): a correction before the target was seeded, and a zero
+      ! interface weight S <= tiny.
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      real(kind=c_double) :: mpre,wpre,npre,pmin,pmax,mpost,wpost,npost,qmin,qmax
+      real(kind=c_double) :: target,lambda
+      logical :: ldiag,lcorr
+      ldiag = lagrange_every>0
+      if(ldiag) ldiag = mod(step,lagrange_every)==0
+      if(.not.ldiag) return
+      if(.not.phase_mass_target_ready) call doerror(6, &
+       'ERROR: phase-mass correction before the target was seeded')
+      lcorr = step>0 .and. llagrange
+      call phase_sums(phifields_s,mpre,wpre,npre,pmin,pmax)
+      target = global_phi_sum_ini + real(global_phi_change,kind=c_double)
+      lambda = 0.0_c_double
+      if(wpre > tiny(1.0_c_double)) lambda = (target-mpre)/wpre
+      mpost = mpre
+      if(lcorr)then
+        if(wpre <= tiny(1.0_c_double)) call doerror(6, &
+         'ERROR: phase-mass correction: zero interface weight sum(phi(1-phi))')
+        call apply_lagrangian_phi_cuda(phifields_s,lambda)
+        call exchange_phifields_sendrecv(phifields_s)
+        call exchange_phifields_intpbc(phifields_s)
+        call exchange_phifields_wait(phifields_s)
+        call phase_sums(phifields_s,mpost,wpost,npost,qmin,qmax)
+      endif
+      call write_phase_mass(mpre,mpost,npre,lcorr,lambda,pmin,pmax)
+#endif
+   end subroutine phase_mass_correction
+
+   subroutine write_phase_mass(mpre,mpost,nfl,lcorr,lambda,pmin,pmax)
+      ! Rank 0 writes one row of phase_mass.dat (opened at the first call, appended at a restart):
+      !  1 step; 2, 3 the masses M1 = rho_r sum(phi) and M2 = rho_b sum(1-phi) on the fluid nodes
+      !  before the correction; 4, 5 their relative deviations from the target before and 6, 7
+      !  after the correction; 8 = 1 if the correction was applied at this step, else 0; 9 lambda,
+      !  the multiplier applied or, without correction, the one that would be applied (to first
+      !  order the interface moves by lambda*width/4); 10, 11 min and max phi over the fluid nodes
+      !  before the correction. The target is the initial amount of phi plus, with BCPHIFLUX, the
+      !  inflow through the non-periodic faces since the start.
+      implicit none
+      real(kind=c_double), intent(in) :: mpre,mpost,nfl,lambda,pmin,pmax
+      logical, intent(in) :: lcorr
+      real(kind=c_double) :: sphi_t,m1_t,m2_t,rr,rb
       integer, save :: iumass
       logical, save :: lopened=.false.
       integer :: icorr
       if(myrank/=0)return
       if(.not. lopened)then
-        open(newunit=iumass,file='phase_mass.dat',status='replace')
+        if(lrestart)then
+          open(newunit=iumass,file='phase_mass.dat',status='unknown',position='append')
+        else
+          open(newunit=iumass,file='phase_mass.dat',status='replace')
+        endif
         lopened=.true.
-        write(iumass,'(a)')'# step  M1  M2  dM1/M1  dM2/M2 (before correction)  dM1/M1  dM2/M2 (after)  corrected'
+        write(iumass,'(a)')'# step  M1  M2  dM1/M1  dM2/M2 (before correction)  dM1/M1  dM2/M2'// &
+         ' (after)  corrected  lambda  phi_min  phi_max'
       endif
-      sphi_t=global_phi_sum_ini+global_phi_change
-      m1_t=max(abs(rho_r*sphi_t),tiny(ONE))
-      m2_t=max(abs(rho_b*(sone-sphi_t)),tiny(ONE))
+      rr=real(rho_r,kind=c_double)
+      rb=real(rho_b,kind=c_double)
+      sphi_t=global_phi_sum_ini+real(global_phi_change,kind=c_double)
+      m1_t=max(abs(rr*sphi_t),tiny(1.0_c_double))
+      m2_t=max(abs(rb*(nfl-sphi_t)),tiny(1.0_c_double))
       icorr=0
       if(lcorr)icorr=1
-      write(iumass,'(i10,2es24.15,4es13.4,i3)')step,rho_r*sphi_pre,rho_b*(sone-sphi_pre), &
-       (rho_r*sphi_pre-rho_r*sphi_t)/m1_t,(rho_b*(sone-sphi_pre)-rho_b*(sone-sphi_t))/m2_t, &
-       (rho_r*sphi_post-rho_r*sphi_t)/m1_t,(rho_b*(sone-sphi_post)-rho_b*(sone-sphi_t))/m2_t,icorr
+      write(iumass,'(i10,2es24.15,4es13.4,i3,es13.4,2es24.15)')step,rr*mpre,rb*(nfl-mpre), &
+       (rr*mpre-rr*sphi_t)/m1_t,(rb*(nfl-mpre)-rb*(nfl-sphi_t))/m2_t, &
+       (rr*mpost-rr*sphi_t)/m1_t,(rb*(nfl-mpost)-rb*(nfl-sphi_t))/m2_t,icorr,lambda,pmin,pmax
       flush(iumass)
    end subroutine write_phase_mass
 endmodule

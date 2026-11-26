@@ -547,34 +547,11 @@ contains
 
 #endif
 
-      ! INTERNAL_OBSTACLES with TWOCOMPONENT: global_phi_sum_ini, the total phi on the fluid nodes of
-      ! all ranks, is the reference of the phase-field conservation correction applied during the run
-      ! (bcs_mesoscopic_phifields). Then phi on every solid node is set to the mean of phi on its
+      ! INTERNAL_OBSTACLES with TWOCOMPONENT: phi on every solid node is set to the mean of phi on its
       ! fluid neighbours inside the local subdomain, with weights 1, 1/sqrt(2) and 1/sqrt(3) for
-      ! links of length 1, sqrt(2) and sqrt(3).
+      ! links of length 1, sqrt(2) and sqrt(3). The target of the phase-mass correction is taken
+      ! later from the final initial field (bcs3D phase_mass_seed, called by the integrator).
 #if defined(INTERNAL_OBSTACLES) && defined(TWOCOMPONENT)     
-		global_phi_sum_ini=ZERO
-		do k=1,nz
-		   gk = nz*coords(3) + k
-		   zblock=(k+2*TILE_DIMz-1)/TILE_DIMz		
-           do j=1,ny
-			  gj = ny*coords(2) + j
-			  yblock=(j+2*TILE_DIMy-1)/TILE_DIMy         
-              do i=1,nx
-				 gi = nx*coords(1) + i
-				 xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-
-                 myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-                 ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-                 jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-                 kk=k-zblock*TILE_DIMz+2*TILE_DIMz
-                 if(abs(isfluid(i,j,k)).eq.1)then
-			       global_phi_sum_ini=global_phi_sum_ini + real(phifields_flip(ii,jj,kk,1,myblock),kind=db)
-                 endif
-              enddo
-           enddo
-      enddo
-      call sum_world_float(global_phi_sum_ini)
       
       do k=1,nz
 		   gk = nz*coords(3) + k

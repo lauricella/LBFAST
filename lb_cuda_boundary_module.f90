@@ -487,33 +487,26 @@ contains
       
    endsubroutine PHI_int_boundary_kernel
    
-   ! apply_lagrangian_phi_kernel: Lagrange-multiplier correction of phi (llagrange). Adds the
-   ! uniform correction loc_corr (corr, computed in bcs_mesoscopic_phifields) to phi on the fluid
-   ! nodes with 0.5 < phi < 0.9, the same set counted by phi_sum_count_cuda.
-   attributes(global) subroutine apply_lagrangian_phi_kernel(flop,nx,ny,nz,coords,isfluid &
-    ,visc2,rho_r,rho_b,invrho_r,invrho_b,sharp_c,beta,kapp,tau_diff,sigma &
-    ,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields, &
-       hfields_s,phifields_s,auxfields_s,locauxfields_s,loc_corr)
+   ! apply_lagrangian_phi_kernel: phase-mass correction of phi (llagrange; bcs3D
+   ! phase_mass_correction), the site algebra of ASTER-LB's D3Q19 phase-mass projection
+   ! (phase_mass_projection_site.inc): on every fluid node phi <- phi + lambda w with the weight
+   ! w = max(0, phi(1-phi)), evaluated in real64 and rounded once to the storage kind. lambda is
+   ! computed on the host from the global sums (bcs3D phase_sums); solid nodes are not touched.
+   ! For a tanh profile dphi/dd = (4/W) phi(1-phi), so to first order in lambda the correction
+   ! translates the interface by lambda W/4 along its normal.
+   attributes(global) subroutine apply_lagrangian_phi_kernel(nx,ny,nz,coords,isfluid, &
+       phifields_s,loc_lambda)
 
       implicit none
-      integer :: flop,nx,ny,nz
+      integer :: nx,ny,nz
       integer, dimension(3) :: coords
       integer(kind=isf), dimension(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) :: isfluid
-      
-      real(kind=db) :: visc2,rho_r,rho_b,invrho_r,invrho_b,sharp_c,beta,kapp,tau_diff,sigma  
-
-      integer :: ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields
-      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s
-      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
-      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
-      real(kind=db) :: loc_corr
+      real(kind=c_double), value :: loc_lambda
       
-      integer :: i,j,k,l
-      integer :: gi,gj,gk
+      integer :: i,j,k
       integer :: myblock,ii,jj,kk
-      real(kind=db) :: gradfix,gradfiy,gradfiz,grad_parallel,modgrad,phi_fluid
-      real(kind=db) :: loc_u,loc_v,loc_w,loc_phi,theta_rad,cot_theta,dphi_dz
+      real(kind=c_double) :: p,w
     
       i = (blockIdx%x-1) * TILE_DIMx + threadIdx%x
       j = (blockIdx%y-1) * TILE_DIMy + threadIdx%y
@@ -521,21 +514,15 @@ contains
       
       if(abs(isfluid(i,j,k)) /= 1)return
       
-      gi=nx*coords(1)+i
-      gj=ny*coords(2)+j
-      gk=nz*coords(3)+k
-      
       myblock=blockIdx%x+blockIdx%y*nxblock_d+blockIdx%z*nxyblock_d+1
       
       ii=threadIdx%x
       jj=threadIdx%y
       kk=threadIdx%z
 
-      loc_phi=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
-      if(loc_phi > 0.5d0 .and. loc_phi < 0.9d0)then
-        phifields_s(ii,jj,kk,1,myblock)=real(loc_phi + loc_corr ,kind=strdb)
-
-      endif
+      p=real(phifields_s(ii,jj,kk,1,myblock),kind=c_double)
+      w=max(0.0_c_double,p*(1.0_c_double-p))
+      phifields_s(ii,jj,kk,1,myblock)=real(p+loc_lambda*w,kind=strdb)
     
       return
     

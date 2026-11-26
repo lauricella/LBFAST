@@ -38,7 +38,8 @@ module integrator_module
    use prints, only : lprint_moments_update
 #endif
    use vars
-   use bcs3D, only : bcs_mesoscopic_hfields,bcs_mesoscopic_phifields
+   use bcs3D, only : bcs_mesoscopic_hfields,bcs_mesoscopic_phifields,phase_mass_seed, &
+    phase_mass_correction
 #if defined(_OPENACC)        
    use lb_cuda_driver, only : moments_LB_cuda,fused_lb_cuda,test_LB_cuda, &
     compute_norm_interface_cuda,thinfilm_scan_mark_cuda,repulsive_flux_normal_cuda, &
@@ -121,8 +122,7 @@ contains
       !$acc& openbc_w_x,openbc_w_y,openbc_w_z, &
 #ifdef TWOCOMPONENT
       !$acc& phifields_flip,phifields_flop, &
-      !$acc& sharp_c,beta,tau2,visc2,kapp,sigma,tau_diff,corr,global_phi_sum_ini,global_count,global_phi_sum,&
-	  !$acc& global_phi_change, &
+      !$acc& sharp_c,beta,tau2,visc2,kapp,sigma,tau_diff,global_phi_sum_ini,global_phi_change, &
 #ifdef MONOD
 	  !$acc&  mu_max,Ks, &
 #endif
@@ -193,6 +193,13 @@ contains
          call read_restart_1c(iframe,iframe2D,hfields_flip)
       endif
 #endif      
+
+      ! Phase-mass target from the final initial field (analytic, lreadinit or restart), and the
+      ! step-0 row of phase_mass.dat (not at a restart).
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      call phase_mass_seed(phifields_flip)
+      if(.not. lrestart) call phase_mass_correction(phifields_flip)
+#endif
 
       !************ thread-safe boundary condition setup
 #ifdef TWOCOMPONENT  
@@ -302,6 +309,9 @@ contains
       ! odd, the last iteration also performs step nsteps+1.
       !
       ! Sequence of one time step (FLIP half: 'in' = flip buffers, 'out' = flop buffers):
+      !  0. TWOCOMPONENT and INTERNAL_OBSTACLES: every lagrange_every steps, phase-mass diagnostics
+      !     (phase_mass.dat) and, with llagrange, correction of phi 'in' and of its halo
+      !     (phase_mass_correction).
       !  1. TWOCOMPONENT: unit normal, |grad phi|, phi (1-phi) n and Laplacian of phi
       !     (compute_norm_interface) and halo exchange of auxfields; boundary conditions on phi
       !     (bcs_mesoscopic_phifields); div(phi (1-phi) n) (compute_div_theta_n); with CSF the
@@ -346,6 +356,14 @@ contains
          !$acc wait
          !$acc update device(step,flip,flop)
          !$acc wait
+
+         ! Step 0 (TWOCOMPONENT and INTERNAL_OBSTACLES): phase-mass diagnostics and, with llagrange,
+         ! correction of the input phi and its halo, every lagrange_every steps.
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+         if(ldiagnostic)call start_timing2("LB","phase_mass")
+         call phase_mass_correction(phifields_flip)
+         if(ldiagnostic)call end_timing2("LB","phase_mass")
+#endif
 
          ! Step 1 (TWOCOMPONENT): interface geometry, halo exchange of auxfields, capillary terms.
 #ifdef TWOCOMPONENT	 
@@ -557,12 +575,7 @@ contains
                  write(6,'(a,4i6,f10.2,a,i2,9g16.8)')'stamp step : ',step, &
                   (gi/stepskip)*stepskip,(gj/stepskip)*stepskip,(gk/stepskip)*stepskip, &
                   (time_actual-time_actual_old)/real(stamp_term,kind=db)*real(nsteps-step,kind=db), &
-                  '; probe values : ',isfluid(i,j,k),rhoprint(i,j,k),velprint(1:3,i,j,k)!, &
-!#if defined(INTERNAL_OBSTACLES)                       
-!                   corr,dphi,global_phi_sum_ini,global_phi_sum_new-global_phi_change_new,global_phi_sum_new !real(global_count_new)
-!#else
-!                   0.0e0_db                       
-!#endif                       
+                  '; probe values : ',isfluid(i,j,k),rhoprint(i,j,k),velprint(1:3,i,j,k)
                  call flush(6)
                endif
                time_actual_old=time_actual
@@ -669,6 +682,12 @@ contains
          !$acc wait
          !$acc update device(step,flip,flop)
          !$acc wait
+
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+         if(ldiagnostic)call start_timing2("LB","phase_mass")
+         call phase_mass_correction(phifields_flop)
+         if(ldiagnostic)call end_timing2("LB","phase_mass")
+#endif
          
 #ifdef TWOCOMPONENT	 
 #ifdef ASYNCMPI
@@ -872,12 +891,7 @@ contains
                  write(6,'(a,4i6,f10.2,a,i2,9g16.8)')'stamp step : ',step, &
                   (gi/stepskip)*stepskip,(gj/stepskip)*stepskip,(gk/stepskip)*stepskip, &
                   (time_actual-time_actual_old)/real(stamp_term,kind=db)*real(nsteps-step,kind=db), &
-                  '; probe values : ',isfluid(i,j,k),rhoprint(i,j,k),velprint(1:3,i,j,k)!, &
-!#if defined(INTERNAL_OBSTACLES)                       
-!                   corr,dphi,global_phi_sum_ini,global_phi_sum_new-global_phi_change_new,global_phi_sum_new !real(global_count_new)
-!#else
-!                   0.0e0                       
-!#endif                       
+                  '; probe values : ',isfluid(i,j,k),rhoprint(i,j,k),velprint(1:3,i,j,k)
                  call flush(6)
                endif
                time_actual_old=time_actual

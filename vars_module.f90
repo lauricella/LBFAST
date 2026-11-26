@@ -843,12 +843,16 @@ module vars
 	real(kind=db) :: q_th,win,cosOppT,pwr,A_rep	
 #endif
 
-   real(kind=db) :: global_phi_sum=ZERO,dphi=ZERO,corr=ZERO,global_phi_sum_ini=ZERO,global_phi_sum_new=ZERO
-   real(kind=db) :: global_phi_change=ZERO,global_phi_change_new=ZERO
-   integer :: global_count=0, global_count_new=0
-   ! global correction of phi with a Lagrange multiplier at internal obstacles (fluid namelist,
-   ! bcs_mesoscopic_phifields): llagrange switches it on, lagrange_every is the step interval
-   logical :: llagrange=.true.
+   ! phase-mass correction with a Lagrange multiplier (TWOCOMPONENT and INTERNAL_OBSTACLES; bcs3D
+   ! phase_mass_seed and phase_mass_correction): the target, seeded once from the initial field
+   ! (or restored at a restart), and the BCPHIFLUX inflow through the faces since the start
+   real(kind=c_double) :: global_phi_sum_ini=0.0_c_double
+   logical :: phase_mass_target_ready=.false.
+   real(kind=db) :: global_phi_change=ZERO
+   ! fluid namelist: llagrange switches the correction on (default off, an explicit option);
+   ! lagrange_every is the step interval of the correction and of the rows of phase_mass.dat,
+   ! which are written also with the correction off
+   logical :: llagrange=.false.
    integer :: lagrange_every=100
    ! wetting faces of the phase field (bcs3D set_face_wetting): bit f-1 set for face f (1 x-rear,
    ! 2 x-front, 3 y-rear, 4 y-front, 5 z-rear, 6 z-front) when that face is a non-periodic wall
