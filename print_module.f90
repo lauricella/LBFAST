@@ -1238,15 +1238,19 @@ contains
 
    end subroutine restart_geometry_id
 
-   ! F16: an I/O operation on the restart file failed on this rank; stop every rank.
+   ! F16: an I/O operation on the restart file failed on this rank; stop every rank. The message
+   ! is cut at a NUL character (the iomsg text of the runtime may carry one).
    subroutine restart_fail(fname,what,msg)
 
       implicit none
 
       character(len=*), intent(in) :: fname,what,msg
+      integer :: k
 
+      k=index(msg,achar(0))-1
+      if(k<0)k=len(msg)
       write(6,'(a,i0,a)')'RESTART ERROR: '//trim(fname)//': '//trim(what)//' failed: '// &
-       trim(msg)//' (rank ',myrank,')'
+       trim(msg(1:k))//' (rank ',myrank,')'
       call restart_abort()
 
    end subroutine restart_fail
