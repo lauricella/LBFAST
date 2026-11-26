@@ -52,6 +52,11 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   by `PHI_int_boundary_kernel` (it was taken as "no donor" and the ghost was skipped); and
   `auxfields` and `locauxfields` start at zero, so the solid nodes that no kernel writes read 0
   instead of an undefined value.
+- **No NaN inside thick obstacles:** the initial fill of `phi` on solid nodes divided by the
+  weight of the fluid neighbours, 0/0 on a solid node that has none. Such nodes now start with
+  `phi = 0`. No fluid stencil reads them, so fluid results are unchanged, but in `v1.1.2` the NaN
+  reached the moments of the whole obstacle block (frames, dumps, restart files). A restart
+  restores the stored values, so a file written before this fix keeps its NaN on those nodes.
 - **Initial sphere next to a wall:** the minimum-image distance of the default sphere (and of
   `LAMBTEST`) is taken along the periodic axes only, so a drop on a wall no longer reappears at
   the opposite wall.

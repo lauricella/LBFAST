@@ -549,8 +549,13 @@ contains
 
       ! INTERNAL_OBSTACLES with TWOCOMPONENT: phi on every solid node is set to the mean of phi on its
       ! fluid neighbours inside the local subdomain, with weights 1, 1/sqrt(2) and 1/sqrt(3) for
-      ! links of length 1, sqrt(2) and sqrt(3). The target of the phase-mass correction is taken
-      ! later from the final initial field (bcs3D phase_mass_seed, called by the integrator).
+      ! links of length 1, sqrt(2) and sqrt(3). A solid node with no fluid or wall neighbour in
+      ! the subdomain (inside an obstacle thicker than two nodes) gets phi = 0. No fluid stencil
+      ! reads it, but the kernels compute its relaxation rate from it; with the former 0/0 the
+      ! NaN reached the moments of the whole obstacle block in frames, dumps and restart files.
+      ! At a restart restart_load overwrites this field with the stored one. The target of the phase-mass
+      ! correction is taken later from the final initial field (bcs3D phase_mass_seed, called by
+      ! the integrator).
 #if defined(INTERNAL_OBSTACLES) && defined(TWOCOMPONENT)     
       
       do k=1,nz
@@ -597,7 +602,13 @@ contains
 	                 tempphi = tempphi + link_scale*real(phifields_flip(oii,ojj,okk,1,omyblock),kind=db)
 	                 tempphi2 = tempphi2 + link_scale
 			       enddo
-			       tempphi=tempphi/tempphi2
+			       ! no non-solid neighbour in the subdomain (inside a thick obstacle): phi = 0
+			       ! instead of 0/0
+			       if(tempphi2>ZERO)then
+			         tempphi=tempphi/tempphi2
+			       else
+			         tempphi=ZERO
+			       endif
 			       phifields_flip(ii,jj,kk,1,myblock)=real(tempphi,kind=strdb)
                  endif
               enddo
