@@ -108,11 +108,17 @@ contains
       ! non-periodic axes a warning says that the geometry is not qualified. Wherever the closure
       ! acts, the contact angle must satisfy 0 < wettab_r < 180 and |cot(wettab_r)| < 1 (the
       ! characteristic donor must stay within the one-node halo, ASTER-LB wall_wetting_m), and the
-      ! constants of the closure are set here.
+      ! constants of the closure are set here. It also refuses the phase-mass correction with
+      ! half-precision storage (MIXEDPRC, STRPRC 2): near phi = 1 the ulp is about 1e-3 and most
+      ! increments lambda max(0, phi(1-phi)) would be lost.
       implicit none
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
       integer :: nwax
       real(kind=db) :: th
+#if defined(MIXEDPRC) && STRPRC==2
+      if(llagrange)call doerror(6,'ERROR: llagrange=.true. is not admitted with STRPRC 2: '// &
+       'half-precision storage of phi loses the phase-mass corrections')
+#endif
       facewall_bits=0
       if(openbc==0)then
         if(pbc_x==0)facewall_bits=ior(facewall_bits,3)      ! faces 1 x-rear, 2 x-front
