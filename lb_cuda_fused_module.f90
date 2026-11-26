@@ -274,8 +274,8 @@ contains
 #ifdef SMAGORINSKI
                     ! Smagorinsky closure nu_eff = visc_loc + smago_c2*|S|, |S| = sqrt(2 S:S), closed as the
                     ! generalized-Newtonian closure of ASTER-LB (commit b100bd63,
-                    ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). hfields 5-10 are
-                    ! velocity moments shifted by the force, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
+                    ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). pxx..pyz hold
+                    ! Pi_neq = a2 - u u of the force-shifted moments, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
                     ! and no density factor, and QQ = Q = sqrt(Pi_neq:Pi_neq/2) = cs^2 tau |S|. The positive
                     ! root of |S| (cs^2/2 + visc_loc + smago_c2 |S|) = Q is taken in rationalised form (no
                     ! cancellation; defined for cs^2/2 + visc_loc > 0), then tau = nu_eff/cs^2 + 1/2.
@@ -596,8 +596,8 @@ contains
 #ifdef SMAGORINSKI
                     ! Smagorinsky closure nu_eff = visc_loc + smago_c2*|S|, |S| = sqrt(2 S:S), closed as the
                     ! generalized-Newtonian closure of ASTER-LB (commit b100bd63,
-                    ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). hfields 5-10 are
-                    ! velocity moments shifted by the force, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
+                    ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). pxx..pyz hold
+                    ! Pi_neq = a2 - u u of the force-shifted moments, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
                     ! and no density factor, and QQ = Q = sqrt(Pi_neq:Pi_neq/2) = cs^2 tau |S|. The positive
                     ! root of |S| (cs^2/2 + visc_loc + smago_c2 |S|) = Q is taken in rationalised form (no
                     ! cancellation; defined for cs^2/2 + visc_loc > 0), then tau = nu_eff/cs^2 + 1/2.
@@ -952,8 +952,8 @@ contains
 #ifdef SMAGORINSKI
                     ! Smagorinsky closure nu_eff = visc_loc + smago_c2*|S|, |S| = sqrt(2 S:S), closed as the
                     ! generalized-Newtonian closure of ASTER-LB (commit b100bd63,
-                    ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). hfields 5-10 are
-                    ! velocity moments shifted by the force, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
+                    ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). pxx..pyz hold
+                    ! Pi_neq = a2 - u u of the force-shifted moments, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
                     ! and no density factor, and QQ = Q = sqrt(Pi_neq:Pi_neq/2) = cs^2 tau |S|. The positive
                     ! root of |S| (cs^2/2 + visc_loc + smago_c2 |S|) = Q is taken in rationalised form (no
                     ! cancellation; defined for cs^2/2 + visc_loc > 0), then tau = nu_eff/cs^2 + 1/2.
@@ -1370,8 +1370,8 @@ contains
 #ifdef SMAGORINSKI
                     ! Smagorinsky closure nu_eff = visc_loc + smago_c2*|S|, |S| = sqrt(2 S:S), closed as the
                     ! generalized-Newtonian closure of ASTER-LB (commit b100bd63,
-                    ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). hfields 5-10 are
-                    ! velocity moments shifted by the force, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
+                    ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). pxx..pyz hold
+                    ! Pi_neq = a2 - u u of the force-shifted moments, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
                     ! and no density factor, and QQ = Q = sqrt(Pi_neq:Pi_neq/2) = cs^2 tau |S|. The positive
                     ! root of |S| (cs^2/2 + visc_loc + smago_c2 |S|) = Q is taken in rationalised form (no
                     ! cancellation; defined for cs^2/2 + visc_loc > 0), then tau = nu_eff/cs^2 + 1/2.
