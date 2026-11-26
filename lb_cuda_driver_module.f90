@@ -83,11 +83,16 @@ contains
       implicit none
       
       integer :: nxb,nyb,nzb
+      character(len=256) :: errmsg_setdev
       
       istat = cudaSetDevice(mydev)
       if (istat/=0) then
-        if(myrank==0)write(6,*) 'status after cudaSetDevice:', cudaGetErrorString(istat)
-        call dostop
+        ! A failure here concerns this rank only (its device may be missing or taken), so stop
+        ! through doerror (MPI_Abort of every rank) and never through the collective dostop: one
+        ! rank in dostop's barrier and the others in the halo exchanges would hang the job.
+        write(errmsg_setdev,'(a,i0,a,i0,2a)') 'ERROR: rank ',myrank,': cudaSetDevice(',mydev, &
+         ') failed: ',trim(cudaGetErrorString(istat))
+        call doerror(6,trim(errmsg_setdev))
       endif
       
       istat = cudaGetDeviceProperties(prop, mydev)
