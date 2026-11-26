@@ -272,18 +272,20 @@ restart, probe output, boundary conditions, and optional weak-scaling mode.
 | Variable | Meaning |
 |---|---|
 | `lx`, `ly`, `lz` | Global domain size along the `x`, `y`, and `z` directions. |
-| `nsteps` | Number of time steps requested for the simulation. |
+| `nsteps` | Number of time steps of this run (after a restart, the steps run after the step stored in the restart file). An odd value runs one more step, because the time loop advances two steps per iteration. |
 | `stamp` | Output interval for full 3D fields. |
 | `stamp2D` | Output interval for 2D planes. |
 | `stepskip` | Stride used for selected output operations. |
 | `stamp_term` | Interval, in time steps, at which probe values are printed to the terminal. |
-| `time_limit` | Wall-clock time limit in seconds. If reached before `nsteps`, the code exits cleanly and writes restart files when restart writing is enabled. |
+| `time_limit` | Wall-clock time limit in seconds. If reached before `nsteps`, the code exits cleanly and always writes the restart file `output/restart.raw`. |
 | `every_time_check` | Number of time steps between two checks of the wall-clock time limit. |
 | `lprint` | If true, prints probe pressure and velocity to the terminal every `stamp_term` steps. |
 | `lvtk` | If true, writes VTK output. |
 | `lraw` | If true, writes RAW output. When `DOXDMF` is defined, matching XDMF metadata files are also written. |
-| `lrestart` | If true, starts the simulation from restart files. |
-| `lwriterestart` | If true, writes restart files during a normal or time-limited shutdown. |
+| `lrestart` | If true, starts the simulation from `output/restart.raw` (format 2; a file written by `v1.1.2` only with `lrestart_exact = .false.`). The step counter, the frame numbers and the diagnostic `.dat` files continue from the file: every schedule runs on the global step, as in an uninterrupted run. See [`docs/RESTART.md`](docs/RESTART.md). |
+| `lwriterestart` | If true, writes `output/restart.raw` at the end of the run (a time-limited run always writes it). The file holds the exact state; it is written to a temporary file and renamed. |
+| `lrestart_exact` | Default `.true.`: a restart that the checks cannot prove exact (other build options, kinds, grid, geometry, boundary settings, physical parameters, Lagrange settings, or a `v1.1.2` file) is refused before anything in the run directory changes. `.false.` continues it as a declared warm start, with one `RESTART NOT EXACT` line per difference. Malformed files are always refused. |
+| `lrestart_full` | Default `.false.`; `.true.` writes both buffers of every field whole into the restart file (a validation aid, up to twice the size). |
 | `lreadisfluid` | If true, reads the solid/fluid geometry from `isfluid.raw`. |
 | `lreadinit` | If true, reads initial macroscopic fields from RAW files. |
 | `lweakscaling` | If true, activates weak-scaling mode by replicating the input domain according to the MPI decomposition. |

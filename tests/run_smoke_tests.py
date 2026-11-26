@@ -122,6 +122,69 @@ CASES = (
     ("poiseuille_force", "POISEUILLE", "poiseuille_force_smoke.inp", check_poiseuille),
 )
 
+# Restart split checks (docs/RESTART.md): for these cases the run also writes its restart file,
+# and two more runs with the same binary, LEG1 (n1 steps) and LEG2 (a copy of LEG1's directory
+# that restarts from it, n2 steps), must end with the same restart file and the same diagnostic
+# file, byte for byte. Every split is even, so the newest state of LEG2 is in the same buffer as
+# in the uninterrupted run (plot_poiseuille.dat is written from that buffer). The Taylor-Green
+# case also checks a refusal: LEG2 with another grid must stop with a nonzero status and the
+# grid message, before it changes any file.
+SPLITS = {"taylor_green": (14, 16, "taylorgreen.dat"),
+          "lamb_oscillation": (8, 12, "lamb.dat"),
+          "laplace_csf": (12, 8, "laplace.dat"),
+          "poiseuille_force": (46, 54, "plot_poiseuille.dat")}
+
+
+def set_input(text, **values):
+    """Set variables of the simulation namelist (added before its &end if absent)."""
+    for name, value in values.items():
+        pattern = re.compile(r"(?im)^([ \t]*){}[ \t]*=[^\n]*$".format(name))
+        text, count = pattern.subn(r"\g<1>{}={}".format(name, value), text, count=1)
+        if not count:
+            text = text.replace("&end", " {}={}\n&end".format(name, value), 1)
+    return text
+
+
+def check_restart_split(name, case_dir, binary, input_name):
+    n1, n2, data_name = SPLITS[name]
+    text = (case_dir / input_name).read_text()
+    legs = (("restart_leg1", n1, {}), ("restart_leg2", n2, {"lrestart": ".true."}))
+    for leg, steps, extra in legs:
+        directory = case_dir / leg
+        if directory.exists():
+            shutil.rmtree(str(directory))
+        if leg == "restart_leg1":
+            directory.mkdir()
+        else:
+            shutil.copytree(str(case_dir / "restart_leg1"), str(directory))
+        (directory / input_name).write_text(set_input(text, nsteps=steps, **extra))
+        code = command([str(binary), input_name], directory, directory / "run.log")
+        if code:
+            raise RuntimeError("restart split: {} exited with status {}".format(leg, code))
+    for directory in (case_dir, case_dir / "restart_leg1", case_dir / "restart_leg2"):
+        if (directory / "output" / "restart.raw.tmp").exists():
+            raise RuntimeError("restart split: restart.raw.tmp left in " + str(directory))
+    reference = (case_dir / "output" / "restart.raw").read_bytes()
+    if (case_dir / "restart_leg2" / "output" / "restart.raw").read_bytes() != reference:
+        raise RuntimeError("restart split: the restart file of LEG2 differs from the reference")
+    if (case_dir / "restart_leg2" / data_name).read_bytes() != (case_dir / data_name).read_bytes():
+        raise RuntimeError("restart split: {} of LEG2 differs from the reference".format(data_name))
+    detail = "restart split {}+{} identical".format(n1, n2)
+    if name == "taylor_green":
+        directory = case_dir / "restart_refusal"
+        if directory.exists():
+            shutil.rmtree(str(directory))
+        shutil.copytree(str(case_dir / "restart_leg1"), str(directory))
+        (directory / input_name).write_text(set_input(text, nsteps=n2, lrestart=".true.", lx=40))
+        code = command([str(binary), input_name], directory, case_dir / "restart_refusal.log")
+        log = (case_dir / "restart_refusal.log").read_text(errors="replace")
+        if code == 0 or "grid 32 32 32 differs from the input grid 40 32 32" not in log:
+            raise RuntimeError("restart refusal: status {}, grid message {}".format(
+                code, "grid 32 32 32 differs" in log))
+        detail += ", refusal on another grid"
+    return detail
+
+
 # Makefile and CMakeLists.txt must build the same solver: same sources and
 # flags, and byte-identical output of the Laplace case (tests/check_build_systems.py).
 BUILD_CHECK = ("build_systems", "LAPLACE", "laplace_smoke.inp")
@@ -199,6 +262,8 @@ def main():
             case_dir.mkdir(parents=True, exist_ok=True)
             local_input = case_dir / input_name
             shutil.copy2(str(tests / "inputs" / input_name), str(local_input))
+            if name in SPLITS:
+                local_input.write_text(set_input(local_input.read_text(), lwriterestart=".true."))
             try:
                 defines.write_text(configure(original, macro))
                 if command(["make", "clean"], root):
@@ -215,6 +280,8 @@ def main():
                              log.read_text(errors="replace"), re.I):
                     raise RuntimeError("runtime error marker found in run.log")
                 detail, metric = checker(case_dir)
+                if name in SPLITS:
+                    detail += "; " + check_restart_split(name, case_dir, binary, input_name)
                 status = "PASS"
             except Exception as error:
                 detail = str(error)

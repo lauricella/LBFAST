@@ -25,8 +25,33 @@ configuration: it builds the solver with `make` and with CMake (in
 outputs, as described in [`CMAKE.md`](CMAKE.md). It is reported as `SKIP` when
 `cmake` is not available.
 
-All dimensions are multiples of the default `8 x 8 x 8` GPU tile. Field,
-restart, and visualization output is disabled in the reduced inputs.
+All dimensions are multiples of the default `8 x 8 x 8` GPU tile. Field and
+visualization output is disabled in the reduced inputs.
+
+### Restart split checks
+
+Four cases also check the exact restart ([`RESTART.md`](RESTART.md)). The
+script switches `lwriterestart` on in its copy of the input (this does not
+change the metric) and, after the case has passed its own check, runs the same
+binary twice more below the case directory: `restart_leg1` for `n1` steps, and
+`restart_leg2`, a copy of `restart_leg1` that restarts from its
+`output/restart.raw` for `n2` steps. The split passes when both legs exit with
+status 0, no `output/restart.raw.tmp` is left, and the restart file and the
+diagnostic file of `restart_leg2` are byte-identical to those of the
+uninterrupted run:
+
+| Test | Split | File compared |
+|---|---|---|
+| Taylor--Green | 14 + 16 | `taylorgreen.dat` |
+| Lamb oscillation | 8 + 12 | `lamb.dat` (previous-step velocity in the file) |
+| CSF Laplace | 12 + 8 | `laplace.dat` (the summary block of the first leg is cut before the file continues) |
+| Forced Poiseuille | 46 + 54 | `plot_poiseuille.dat` (walls, no `FUSED_MOMENTS`) |
+
+The Taylor--Green case also restarts `restart_leg1` with `lx = 40`
+(`restart_refusal`): the run must stop with a nonzero status and the message
+`grid 32 32 32 differs from the input grid 40 32 32`. The smoke builds are
+serial and use 8-byte reals, so these checks exercise the serial path of the
+restart file.
 
 ## Running the suite
 

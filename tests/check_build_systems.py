@@ -10,8 +10,8 @@ separate build directory. The check passes when
      flags, apart from include paths and module, output and library options,
      and NVML builds use the same nvml.h and libnvidia-ml;
   3. with --input, both executables write byte-identical output files,
-     including the final RAW fields and the double-precision restart files
-     that the check enables in its copy of the input;
+     including the final RAW fields and the restart file (in the storage
+     precision) that the check enables in its copy of the input;
   4. a CMake configuration with LBFAST_USE_DEFINES_H=OFF and no macro given
      writes a lbfast_config.h identical to the user block of defines.h;
   5. with --input, the CMake executable has no stub library directory (CUDA
@@ -178,8 +178,8 @@ TIMING_FILES = {"time.dat"}
 
 def with_full_output(text):
     """Input variant that also writes the final fields (RAW) and the
-    double-precision restart files, so that the comparison is bitwise on
-    the whole state and not only on the printed diagnostics."""
+    restart file (in the storage precision), so that the comparison is
+    bitwise on the whole state and not only on the printed diagnostics."""
     steps = re.search(r"^\s*nsteps\s*=\s*(\d+)", text, re.I | re.M)
     replacements = [(r"lwriterestart\s*=\s*\.false\.", "lwriterestart=.true."),
                     (r"lraw\s*=\s*\.false\.", "lraw=.true.")]
