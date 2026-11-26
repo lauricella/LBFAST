@@ -23,23 +23,52 @@ module prints
    ! and produce the same single global file; with AVOIDMPIIO the raw writers instead write one
    ! file per rank (name suffix _p followed by the six-digit rank).
    !
-   ! Restart files: see read_restart_1c.
+   ! Restart file output/restart.raw (format 2): see the comment before set_dir_out and
+   ! docs/RESTART.md.
 
    use vars
+   use, intrinsic :: iso_c_binding, only : c_int, c_char, c_null_char
+   use, intrinsic :: iso_fortran_env, only : int32
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
    use mpi_template, only : myrank,nprocs,mpid,coords,myoffset,gsizes,dostop, &
-    doerror,write_file_vtk_par,write_file_raw_par, &
-    write_restart_parallel_2c,read_restart_parallel_2c,io_comm2d, &
-    write_restart_parallel_1c,read_restart_parallel_1c,myoffset_plane2d, &
+    doerror,write_file_vtk_par,write_file_raw_par,io_comm2d,myoffset_plane2d, &
 #ifdef MPI
-    mpi_comm_world, &
+    mpi_comm_world,check_mpiio,restart_mpiio_delete,restart_mpiio_open, &
+    restart_mpiio_r4,restart_mpiio_r8,restart_mpiio_i1,restart_mpiio_close, &
 #endif
     setup_io_comm2d,write_file_raw_par2D,or_world_larr,lnoparallel2d, &
     sum_world_iarr,log_plane2d,or_world_l,lsizes_plane2d,lsizes_3d, &
     myoffset_3d,write_file_raw_par2D_nompiio,write_file_raw_par_nompiio, &
     lsizes,skip_lsizes,skip_myoffset,skip_gsizes,read_isfluid_parallel, &
-    write_file_raw_par_isfluid,read_init_parallel
+    write_file_raw_par_isfluid,read_init_parallel,bcast_world_iarr,barrier_world, &
+    restart_abort,sum_world_i8arr,min_world_i8,pbc_x,pbc_y,pbc_z,proc_x,proc_y,proc_z
 
    implicit none
+
+   ! libc mkdir and rename (make_dir_out, restart_rename): no shell is forked from an MPI rank
+   interface
+      integer(c_int) function c_mkdir(path,mode) bind(c,name='mkdir')
+         import :: c_int, c_char
+         character(kind=c_char), dimension(*) :: path
+         integer(c_int), value :: mode
+      end function c_mkdir
+      integer(c_int) function c_rename(oldpath,newpath) bind(c,name='rename')
+         import :: c_int, c_char
+         character(kind=c_char), dimension(*) :: oldpath,newpath
+      end function c_rename
+   end interface
+
+   ! state of the restart reader, set by restart_validate on every rank and used by
+   ! restart_load: layout (0 = format 2, 1..3 = v1.1.2 L1..L3), bytes per real, arrays and
+   ! scalars of the file, counters and step, mask kind and offset, and whether the checks
+   ! proved the continuation exact
+   integer, save, private :: rst_layout=-1,rst_rb=4,rst_narr=0,rst_nscal=0,rst_step=0
+   integer, save, private :: rst_iframe=0,rst_iframe2D=0,rst_mask_kind=0
+   integer(int64), save, private :: rst_d0=0
+   integer, dimension(RESTART_MAX_NARR), save, private :: rst_ids=0
+   integer, dimension(RESTART_MAX_NSCAL), save, private :: rst_sids=0
+   real(real64), dimension(RESTART_MAX_NSCAL), save, private :: rst_svals=0.0_real64
+   logical, save, private :: rst_exact=.true.
 #ifdef FUSED_MOMENTS
    ! true once the time loop has started: from then on the stored moments lack the update of
    ! moments_LB_kernel, which copy_print applies to the printed velocity
@@ -1108,899 +1137,1530 @@ contains
 
    end subroutine read_init_serial
 
-   ! Restart files, single component (_1c) and two components (_2c). write_restart_* copies
-   ! the fields from the GPU and writes output/restart.raw; read_restart_* reads it back and
-   ! copies the fields to the GPU. With one rank the serial routines of this module are used,
-   ! otherwise the MPI-IO routines of mpi_template.
-   ! The serial file is a stream of lx*ly*lz arrays of 4-byte reals in Fortran order:
-   ! hfields components 1 to 4 (component 1 and the velocity), the second-order moments in the
-   ! order xx, xy, xz, yy, yz, zz (components 5, 8, 9, 6, 10, 7), phifields component 1 (two
-   ! components only), and then the two default integers iframe and iframe2D. A restart
-   ! therefore rounds the moments to single precision, whatever the kinds db and strdb.
-   subroutine read_restart_1c(iframe,iframe2D,hfields_s)
+   !---------------------------------------------------------------------------------------------
+   ! Restart file output/restart.raw, format version 2 (docs/RESTART.md).
+   !
+   ! Layout: [0, D0) data region, NARR global arrays of lx*ly*lz reals of RB = max(strdb,4)
+   ! bytes, Fortran order, interior nodes (solid included, no halo); array a at byte
+   ! (a-1)*N*RB, N = lx*ly*lz. [D0, D) the solid mask: mask_kind 1 = one bit per node (bit
+   ! mod(gi-1,8), least significant first, of byte (gi-1)/8 of the line (gj,gk); lines of
+   ! ceil(lx/8) bytes in global order), mask_kind 2 = one byte per node (written when the local
+   ! size nx is not a multiple of 8, so that no byte is shared by two ranks). [D, S) the trailer
+   ! of T bytes, int32 words: the fixed part (104 bytes: iframe, iframe2D, step, version, T, RB,
+   ! lx, ly, lz, NARR, NSCAL, build bits, lattice, strdb, db, periodicity bits, openbc and the
+   ! six open-face types, llagrange, lagrange_every, mask_kind), the array directory (NARR ids,
+   ! padded to an even number of words), NSCAL scalar records (int32 id, int32 0, real64 value)
+   ! and the tail (T, magic 'LBRS').
+   !
+   ! Array ids: 100*role + component; role 1 newest hfields, 2 other hfields, 3 newest phi,
+   ! 4 other phi. The writer saves the newest buffers and the parts of the other buffers that
+   ! the next steps read: the previous-step velocity (202-204) without FUSED_MOMENTS and with
+   ! DENSRATIO, the other phi buffer (401) with TWOCOMPONENT and INTERNAL_OBSTACLES (the
+   ! obstacle ghosts of phi have memory); lrestart_full writes both buffers whole.
+   ! Scalar ids: 1 phase-mass target, 2 BCPHIFLUX inflow, 3 wettab_r (TWOCOMPONENT and
+   ! INTERNAL_OBSTACLES); 4 reserved for smago_c2; 5 number of solid interior nodes; 11-34
+   ! open-boundary values (INTERNAL_OBSTACLES, openbc = 1); 41-55 the physical parameters
+   ! read in the time step (visc1, fx, fy, fz; visc2, tau_diff, sigma, width; rho_r, rho_b;
+   ! A_rep, cosOppT, q_th; mu_max, Ks).
+   !
+   ! Sequence: restart_validate (before anything in the run directory is created or changed:
+   ! format checks F1-F17, exactness checks X1-X16, refusal unless lrestart_exact=.false.),
+   ! then, after the benchmark references, restart_load; write_restart at the end of the run
+   ! (temporary file renamed to restart.raw). v1.1.2 files (three layouts, no trailer) are read
+   ! only as a declared migration with lrestart_exact=.false.
+   !---------------------------------------------------------------------------------------------
+
+   ! dir_out = 'output' plus the path delimiter (the rule of init_output); no file-system access.
+   subroutine set_dir_out()
 
       implicit none
 
-      integer, intent(out) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
+      character(len=255) :: path
 
-      integer :: e_io,l,i,j,k
-      
-      real(kind=db) :: feq,fneq1
+      path=repeat(' ',255)
+      call getcwd(path)
+      delimiter=path(1:1)
+      if(delimiter==' ')delimiter='/'
+      dir_out='output'//delimiter
 
-      if(nprocs==1)then
-        call read_restart_serial_1c(iframe,iframe2D,hfields_s)
-      else
-        call read_restart_parallel_1c(iframe,iframe2D,e_io,hfields_s)
+   end subroutine set_dir_out
+
+   ! Create output/ (rank 0, libc mkdir, no shell) when the run writes frames or a restart file.
+   ! A failed mkdir is accepted if the directory exists afterwards (another process may have
+   ! created it); otherwise every rank stops.
+   subroutine make_dir_out()
+
+      implicit none
+
+      logical :: lex
+      integer(c_int) :: ret
+      character(len=64) :: msg
+
+      if(.not.((lprint .and. (lvtk .or. lraw)) .or. lwriterestart .or. time_limit>ZERO))return
+      if(myrank==0)then
+        inquire(file=trim(dir_out),exist=lex)
+        if(.not. lex)then
+          ret=c_mkdir('output'//c_null_char,int(o'755',c_int))
+          if(ret/=0)then
+            inquire(file=trim(dir_out),exist=lex)
+            if(.not. lex)then
+              write(msg,'(a,i0)')'return value ',ret
+              call restart_fail('output','mkdir',msg)
+            endif
+          endif
+        endif
       endif
-      !$acc update device(hfields_s)
+      call barrier_world()
+
+   end subroutine make_dir_out
+
+   ! Number of solid interior nodes (isfluid == 0) of the whole domain, scalar id 5; collective.
+   subroutine restart_geometry_id()
+
+      implicit none
+
+      integer(int64), dimension(1) :: cnt
+      integer :: ii,jj,kk
+
+      cnt(1)=0_int64
+      do kk=1,nz
+        do jj=1,ny
+          do ii=1,nx
+            if(isfluid(ii,jj,kk)==0)cnt(1)=cnt(1)+1_int64
+          enddo
+        enddo
+      enddo
+      call sum_world_i8arr(1,cnt)
+      restart_geo_nsolid=cnt(1)
+
+   end subroutine restart_geometry_id
+
+   ! F16: an I/O operation on the restart file failed on this rank; stop every rank.
+   subroutine restart_fail(fname,what,msg)
+
+      implicit none
+
+      character(len=*), intent(in) :: fname,what,msg
+
+      write(6,'(a,i0,a)')'RESTART ERROR: '//trim(fname)//': '//trim(what)//' failed: '// &
+       trim(msg)//' (rank ',myrank,')'
+      call restart_abort()
+
+   end subroutine restart_fail
+
+   ! libc rename of the temporary file onto the restart file (atomic within one directory).
+   subroutine restart_rename(from,to)
+
+      implicit none
+
+      character(len=*), intent(in) :: from,to
+      integer(c_int) :: ret
+      character(len=mxln+40) :: msg
+
+      ret=c_rename(trim(from)//c_null_char,trim(to)//c_null_char)
+      if(ret/=0)then
+        write(msg,'(a,i0,a)')'return value ',ret,', target '//trim(to)
+        call restart_fail(from,'rename',msg)
+      endif
+
+   end subroutine restart_rename
+
+   function rst_r2s(x) result(s)
+
+      implicit none
+
+      real(real64), intent(in) :: x
+      character(len=:), allocatable :: s
+      character(len=40) :: b
+
+      write(b,'(es24.16)')x
+      s=trim(adjustl(b))
+
+   end function rst_r2s
+
+   function rst_i2s(n) result(s)
+
+      implicit none
+
+      integer(int64), intent(in) :: n
+      character(len=:), allocatable :: s
+      character(len=24) :: b
+
+      write(b,'(i0)')n
+      s=trim(b)
+
+   end function rst_i2s
+
+   ! Build bits of the trailer (one bit per macro that changes the arithmetic or the state).
+   integer function restart_build_bits()
+
+      implicit none
+
+      restart_build_bits=0
+#ifdef TWOCOMPONENT
+      restart_build_bits=ibset(restart_build_bits,0)
+#endif
+#ifdef DENSRATIO
+      restart_build_bits=ibset(restart_build_bits,1)
+#endif
+#ifdef CSF
+      restart_build_bits=ibset(restart_build_bits,2)
+#endif
+#ifdef INTERNAL_OBSTACLES
+      restart_build_bits=ibset(restart_build_bits,3)
+#endif
+#ifdef FUSED_MOMENTS
+      restart_build_bits=ibset(restart_build_bits,4)
+#endif
+#ifdef BOUNCE_BACK
+      restart_build_bits=ibset(restart_build_bits,5)
+#endif
+#ifdef SMAGORINSKI
+      restart_build_bits=ibset(restart_build_bits,6)
+#endif
+#ifdef REPULSIVE_FLUX
+      restart_build_bits=ibset(restart_build_bits,7)
+#endif
+#ifdef MONOD
+      restart_build_bits=ibset(restart_build_bits,8)
+#endif
+#ifdef MULTIHIT
+      restart_build_bits=ibset(restart_build_bits,9)
+#endif
+#ifdef BCPHIFLUX
+      restart_build_bits=ibset(restart_build_bits,10)
+#endif
+#ifdef HIGHORDER
+      restart_build_bits=ibset(restart_build_bits,11)
+#endif
+#ifdef BUOYANCY_FORCING
+      restart_build_bits=ibset(restart_build_bits,12)
+#endif
+#ifdef IMPOSED_PRESSURE_GRADIENT
+      restart_build_bits=ibset(restart_build_bits,13)
+#endif
+#ifdef WETTABILITY
+      restart_build_bits=ibset(restart_build_bits,14)
+#endif
+
+   end function restart_build_bits
+
+   ! Array ids this run writes, in file order.
+   subroutine restart_id_list(narr,ids)
+
+      implicit none
+
+      integer, intent(out) :: narr
+      integer, dimension(RESTART_MAX_NARR), intent(out) :: ids
+      integer, dimension(10), parameter :: horder=(/1,2,3,4,5,8,9,6,10,7/)
+      logical :: lold,lphi
+      integer :: c
+
+      ids=0
+      narr=0
+      do c=1,10
+        narr=narr+1
+        ids(narr)=100+horder(c)
+      enddo
+#ifdef TWOCOMPONENT
+      narr=narr+1
+      ids(narr)=301
+#endif
+      lold=lrestart_full
+#if !defined(FUSED_MOMENTS) && defined(DENSRATIO)
+      lold=.true.
+#endif
+      if(lold)then
+        do c=2,4
+          narr=narr+1
+          ids(narr)=200+c
+        enddo
+      endif
+      if(lrestart_full)then
+        do c=1,10
+          if(horder(c)>=2 .and. horder(c)<=4)cycle
+          narr=narr+1
+          ids(narr)=200+horder(c)
+        enddo
+      endif
+#ifdef TWOCOMPONENT
+      lphi=lrestart_full
+#ifdef INTERNAL_OBSTACLES
+      lphi=.true.
+#endif
+      if(lphi)then
+        narr=narr+1
+        ids(narr)=401
+      endif
+#endif
+
+   end subroutine restart_id_list
+
+   ! Scalar records this run writes, ascending ids, values widened exactly to real64.
+   subroutine restart_scalar_list(nscal,sids,svals)
+
+      implicit none
+
+      integer, intent(out) :: nscal
+      integer, dimension(RESTART_MAX_NSCAL), intent(out) :: sids
+      real(real64), dimension(RESTART_MAX_NSCAL), intent(out) :: svals
+      real(real64), dimension(4,6) :: obv
+      integer :: f,q
+
+      sids=0
+      svals=0.0_real64
+      nscal=0
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      call add(1,real(global_phi_sum_ini,real64))
+      call add(2,real(global_phi_change,real64))
+      call add(3,real(wettab_r,real64))
+#endif
+      call add(5,real(restart_geo_nsolid,real64))
+#ifdef INTERNAL_OBSTACLES
+      if(openbc==1)then
+        obv(1,1:2)=real(openbc_press_x,real64)
+        obv(2,1:2)=real(openbc_u_x,real64)
+        obv(3,1:2)=real(openbc_v_x,real64)
+        obv(4,1:2)=real(openbc_w_x,real64)
+        obv(1,3:4)=real(openbc_press_y,real64)
+        obv(2,3:4)=real(openbc_u_y,real64)
+        obv(3,3:4)=real(openbc_v_y,real64)
+        obv(4,3:4)=real(openbc_w_y,real64)
+        obv(1,5:6)=real(openbc_press_z,real64)
+        obv(2,5:6)=real(openbc_u_z,real64)
+        obv(3,5:6)=real(openbc_v_z,real64)
+        obv(4,5:6)=real(openbc_w_z,real64)
+        do f=1,6
+          do q=1,4
+            call add(10+4*(f-1)+q,obv(q,f))
+          enddo
+        enddo
+      endif
+#endif
+      call add(41,real(visc1,real64))
+      call add(42,real(fx,real64))
+      call add(43,real(fy,real64))
+      call add(44,real(fz,real64))
+#ifdef TWOCOMPONENT
+      call add(45,real(visc2,real64))
+      call add(46,real(tau_diff,real64))
+      call add(47,real(sigma,real64))
+      call add(48,real(width,real64))
+#endif
+#ifdef DENSRATIO
+      call add(49,real(rho_r,real64))
+      call add(50,real(rho_b,real64))
+#endif
+#ifdef REPULSIVE_FLUX
+      call add(51,real(A_rep,real64))
+      call add(52,real(cosOppT,real64))
+      call add(53,real(q_th,real64))
+#endif
+#ifdef MONOD
+      call add(54,real(mu_max,real64))
+      call add(55,real(Ks,real64))
+#endif
+
+   contains
+
+      subroutine add(ident,val)
+         integer, intent(in) :: ident
+         real(real64), intent(in) :: val
+         nscal=nscal+1
+         sids(nscal)=ident
+         svals(nscal)=val
+      end subroutine add
+
+   end subroutine restart_scalar_list
+
+   ! Name of a physical-parameter scalar id (41-55).
+   function restart_phys_name(ident) result(s)
+
+      implicit none
+
+      integer, intent(in) :: ident
+      character(len=:), allocatable :: s
+      character(len=8), dimension(41:55), parameter :: names=(/'visc1   ','fx      ', &
+       'fy      ','fz      ','visc2   ','tau_diff','sigma   ','width   ','rho_r   ', &
+       'rho_b   ','A_rep   ','cosOppT ','q_th    ','mu_max  ','Ks      '/)
+
+      s=trim(names(ident))
+
+   end function restart_phys_name
+
+   ! The fixed trailer words this run writes (indices 1..26 = byte offsets 0..100), apart from
+   ! the counters, the step, the version, T, NARR and NSCAL, which the callers set.
+   subroutine restart_fixed_words(w)
+
+      implicit none
+
+      integer, dimension(26), intent(out) :: w
+
+      w=0
+      w(6)=max(strdb,4)
+      w(7)=lx
+      w(8)=ly
+      w(9)=lz
+      w(12)=restart_build_bits()
+      w(13)=LATTICE
+      w(14)=strdb
+      w(15)=db
+      w(16)=pbc_x+2*pbc_y+4*pbc_z
+#ifdef INTERNAL_OBSTACLES
+      w(17)=openbc
+      if(openbc==1)then
+        w(18:19)=openbc_type_x(1:2)
+        w(20:21)=openbc_type_y(1:2)
+        w(22:23)=openbc_type_z(1:2)
+      endif
+#endif
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      if(llagrange)w(24)=1
+      w(25)=lagrange_every
+#endif
+      if(mod(nx,8)==0)then
+        w(26)=1
+      else
+        w(26)=2
+      endif
+
+   end subroutine restart_fixed_words
+
+   ! Bytes of the solid mask of kind mk for the global grid.
+   function restart_mask_bytes(mk) result(mb)
+
+      implicit none
+
+      integer, intent(in) :: mk
+      integer(int64) :: mb
+
+      if(mk==1)then
+        mb=int(ly,int64)*int(lz,int64)*int((lx+7)/8,int64)
+      elseif(mk==2)then
+        mb=int(lx,int64)*int(ly,int64)*int(lz,int64)
+      else
+        mb=-1_int64
+      endif
+
+   end function restart_mask_bytes
+
+   ! The whole trailer (T/4 int32 words) of a file with the given counters, ids and scalars.
+   subroutine restart_build_trailer(iframew,iframe2Dw,stepw,narr,ids,nscal,sids,svals,tr)
+
+      implicit none
+
+      integer, intent(in) :: iframew,iframe2Dw,stepw,narr,nscal
+      integer, dimension(RESTART_MAX_NARR), intent(in) :: ids
+      integer, dimension(RESTART_MAX_NSCAL), intent(in) :: sids
+      real(real64), dimension(RESTART_MAX_NSCAL), intent(in) :: svals
+      integer(int32), allocatable, dimension(:), intent(out) :: tr
+      integer :: t,nw,base,s
+      integer, dimension(26) :: w
+
+      t=RESTART_FIXED_BYTES+4*(narr+mod(narr,2))+16*nscal+8
+      nw=t/4
+      allocate(tr(nw))
+      tr=0
+      call restart_fixed_words(w)
+      w(1)=iframew
+      w(2)=iframe2Dw
+      w(3)=stepw
+      w(4)=RESTART_VERSION
+      w(5)=t
+      w(10)=narr
+      w(11)=nscal
+      tr(1:26)=int(w,int32)
+      tr(27:26+narr)=int(ids(1:narr),int32)
+      base=26+narr+mod(narr,2)
+      do s=1,nscal
+        tr(base+4*(s-1)+1)=int(sids(s),int32)
+        tr(base+4*(s-1)+2)=0_int32
+        tr(base+4*(s-1)+3:base+4*(s-1)+4)=transfer(svals(s),tr(1:2))
+      enddo
+      tr(nw-1)=int(t,int32)
+      tr(nw)=int(RESTART_MAGIC,int32)
+
+   end subroutine restart_build_trailer
+
+   ! Component c of the interior of the tiled array src (hfields or phifields) into arr_3d
+   ! (rb = 4) or buf8 (rb = 8), widened exactly to the kind of the file.
+   subroutine restart_pack(src,c,rb,buf8)
+
+      implicit none
+
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: src
+      integer, intent(in) :: c,rb
+      real(kind=8), allocatable, dimension(:,:,:) :: buf8
+      integer :: ii,jj,kk,i1,j1,k1,xb,yb,zb,mb
+
+      do kk=1,nz
+        zb=(kk+2*TILE_DIMz-1)/TILE_DIMz
+        k1=kk-zb*TILE_DIMz+2*TILE_DIMz
+        do jj=1,ny
+          yb=(jj+2*TILE_DIMy-1)/TILE_DIMy
+          j1=jj-yb*TILE_DIMy+2*TILE_DIMy
+          do ii=1,nx
+            xb=(ii+2*TILE_DIMx-1)/TILE_DIMx
+            i1=ii-xb*TILE_DIMx+2*TILE_DIMx
+            mb=(xb-1)+(yb-1)*nxblock+(zb-1)*nxyblock+1
+            if(rb==4)then
+              arr_3d(ii,jj,kk)=real(src(i1,j1,k1,c,mb),kind=4)
+            else
+              buf8(ii,jj,kk)=real(src(i1,j1,k1,c,mb),kind=8)
+            endif
+          enddo
+        enddo
+      enddo
+
+   end subroutine restart_pack
+
+   ! Inverse of restart_pack: arr_3d or buf8 into component c of the interior of dst.
+   subroutine restart_unpack(dst,c,rb,buf8)
+
+      implicit none
+
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: dst
+      integer, intent(in) :: c,rb
+      real(kind=8), allocatable, dimension(:,:,:) :: buf8
+      integer :: ii,jj,kk,i1,j1,k1,xb,yb,zb,mb
+
+      do kk=1,nz
+        zb=(kk+2*TILE_DIMz-1)/TILE_DIMz
+        k1=kk-zb*TILE_DIMz+2*TILE_DIMz
+        do jj=1,ny
+          yb=(jj+2*TILE_DIMy-1)/TILE_DIMy
+          j1=jj-yb*TILE_DIMy+2*TILE_DIMy
+          do ii=1,nx
+            xb=(ii+2*TILE_DIMx-1)/TILE_DIMx
+            i1=ii-xb*TILE_DIMx+2*TILE_DIMx
+            mb=(xb-1)+(yb-1)*nxblock+(zb-1)*nxyblock+1
+            if(rb==4)then
+              dst(i1,j1,k1,c,mb)=real(arr_3d(ii,jj,kk),kind=strdb)
+            else
+              dst(i1,j1,k1,c,mb)=real(buf8(ii,jj,kk),kind=strdb)
+            endif
+          enddo
+        enddo
+      enddo
+
+   end subroutine restart_unpack
+
+   ! write_restart: writes output/restart.raw from the newest buffers hnew (and phinew) and the
+   ! other buffers hold (and phiold), on the host after an update from the device. The file is
+   ! written to output/restart.raw.tmp, checked for its size and renamed; any failure stops the
+   ! run before the rename (F16), so the previous restart.raw is kept. One rank: Fortran stream
+   ! I/O; several ranks: collective MPI-IO for the arrays and the mask, then rank 0 appends the
+   ! trailer. stepw is the global step of the state.
+   subroutine write_restart(iframew,iframe2Dw,stepw,hnew,hold &
+#ifdef TWOCOMPONENT
+    ,phinew,phiold &
+#endif
+    )
+
+      implicit none
+
+      integer, intent(in) :: iframew,iframe2Dw,stepw
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hnew,hold
+#ifdef TWOCOMPONENT
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phinew,phiold
+#endif
+      integer :: narr,nscal,a,rb,u,ios,mk,role,c,nbx,ii,jj,kk,ib,bit,iv
+      integer, dimension(RESTART_MAX_NARR) :: ids
+      integer, dimension(RESTART_MAX_NSCAL) :: sids
+      real(real64), dimension(RESTART_MAX_NSCAL) :: svals
+      integer(int32), allocatable, dimension(:) :: tr
+      real(kind=8), allocatable, dimension(:,:,:) :: buf8
+      integer(kind=1), allocatable, dimension(:,:,:) :: mbuf
+      integer(int64) :: n,d0,dtot,sz,disp
+      integer, dimension(3) :: gs,ls,st
+      character(len=mxln) :: tmp,fin
+      character(len=256) :: msg
+      logical :: lex
+#ifdef MPI
+      integer :: fh
+#endif
+
+      tmp=trim(dir_out)//'restart.raw.tmp'
+      fin=trim(dir_out)//'restart.raw'
+      call restart_id_list(narr,ids)
+      call restart_scalar_list(nscal,sids,svals)
+      rb=max(strdb,4)
+      if(mod(nx,8)==0)then
+        mk=1
+        nbx=nx/8
+      else
+        mk=2
+        nbx=nx
+      endif
+      call restart_build_trailer(iframew,iframe2Dw,stepw,narr,ids,nscal,sids,svals,tr)
+      n=int(lx,int64)*int(ly,int64)*int(lz,int64)
+      d0=n*int(rb,int64)*int(narr,int64)
+      dtot=d0+restart_mask_bytes(mk)
+      if(rb==8)allocate(buf8(nx,ny,nz))
+
+      ! host copies of the buffers the file holds
+      !$acc update host(hnew)
+      if(any(ids(1:narr)/100==2))then
+        !$acc update host(hold)
+      endif
+#ifdef TWOCOMPONENT
+      !$acc update host(phinew)
+      if(any(ids(1:narr)==401))then
+        !$acc update host(phiold)
+      endif
+#endif
       !$acc wait
-      
-   end subroutine read_restart_1c
 
-   subroutine write_restart_1c(iframe,iframe2D,hfields_s)
-
-      implicit none
-
-      integer, intent(in) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
-
-      integer :: e_io
-      
-      !$acc update host(hfields_s)
-      !$wait
-      if(nprocs==1)then
-        call write_restart_serial_1c(iframe,iframe2D,hfields_s)
-      else
-        call write_restart_parallel_1c(iframe,iframe2D,e_io,hfields_s)
-      endif
-
-   end subroutine write_restart_1c
-
-   subroutine write_restart_serial_1c(iframe,iframe2D,hfields_s)
-
-      implicit none
-
-      integer, intent(in) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
-      integer :: ii,jj,kk,xblock,yblock,zblock,myblock
-
-      sevt1 = trim(dir_out) // 'restart.raw'
-      open(unit=345,file=trim(sevt1), &
-         status='replace',action='write',access='stream',form='unformatted')
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,1,myblock),kind=4)  
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,2,myblock),kind=4) 
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,3,myblock),kind=4) 
-             enddo
-         enddo
-      enddo  
-      write(345)arr_3d
-      
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,4,myblock),kind=4) 
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,5,myblock),kind=4) 
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,8,myblock),kind=4) 
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,9,myblock),kind=4) 
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,6,myblock),kind=4) 
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,10,myblock),kind=4) 
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,7,myblock),kind=4) 
-             enddo
-         enddo
-      enddo  
-      write(345)arr_3d
-      
-      write(345)iframe,iframe2D
-
-      close(345)
-
-   end subroutine write_restart_serial_1c
-
-   subroutine read_restart_serial_1c(iframe,iframe2D,hfields_s)
-
-      implicit none
-
-      integer, intent(out) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
-      logical :: file_exists
-      integer :: ii,jj,kk,xblock,yblock,zblock,myblock
-
-      sevt1 = trim(dir_out) // 'restart.raw'
-      
-      inquire(file=trim(sevt1), exist=file_exists)
-      if (.not. file_exists) then
-         call doerror(6,'ERROR: unable to find the file: '//trim(sevt1))
-      end if    
-      
-      open(unit=345,file=trim(sevt1), &
-         status='old',action='read',access='stream',form='unformatted')
-
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,1,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo       
-
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,2,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-            
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,3,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,4,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo       
-
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,5,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-            
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,8,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,9,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,6,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,10,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,7,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)iframe,iframe2D
-
-      close(345)
-
-   end subroutine read_restart_serial_1c
-
-   ! Two-component restart: as the routines above, with phifields component 1 after the moments.
-   subroutine read_restart_2c(iframe,iframe2D,hfields_s,phifields_s)
-
-      implicit none
-
-      integer, intent(out) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_s
-
-      integer :: e_io,l,i,j,k
-      
-      real(kind=db) :: feq,fneq1
+      ! solid mask of this subdomain
+      allocate(mbuf(nbx,ny,nz))
+      do kk=1,nz
+        do jj=1,ny
+          if(mk==1)then
+            do ib=1,nbx
+              iv=0
+              do bit=0,7
+                ii=8*(ib-1)+bit+1
+                if(isfluid(ii,jj,kk)==0)iv=ibset(iv,bit)
+              enddo
+              if(iv>127)iv=iv-256
+              mbuf(ib,jj,kk)=int(iv,kind=1)
+            enddo
+          else
+            do ii=1,nx
+              if(isfluid(ii,jj,kk)==0)then
+                mbuf(ii,jj,kk)=1_1
+              else
+                mbuf(ii,jj,kk)=0_1
+              endif
+            enddo
+          endif
+        enddo
+      enddo
 
       if(nprocs==1)then
-        call read_restart_serial_2c(iframe,iframe2D,hfields_s,phifields_s)
+        open(newunit=u,file=trim(tmp),status='replace',access='stream',form='unformatted', &
+         action='write',iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail(tmp,'open',msg)
+        do a=1,narr
+          call restart_pick(ids(a),role,c)
+          call restart_pack_role(role,c)
+          if(rb==4)then
+            write(u,iostat=ios,iomsg=msg)arr_3d
+          else
+            write(u,iostat=ios,iomsg=msg)buf8
+          endif
+          if(ios/=0)call restart_fail(tmp,'write',msg)
+        enddo
+        write(u,iostat=ios,iomsg=msg)mbuf
+        if(ios/=0)call restart_fail(tmp,'write',msg)
+        write(u,iostat=ios,iomsg=msg)tr
+        if(ios/=0)call restart_fail(tmp,'write',msg)
+        close(u,iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail(tmp,'close',msg)
+#ifdef MPI
       else
-        call read_restart_parallel_2c(iframe,iframe2D,e_io,hfields_s,phifields_s)
+        if(myrank==0)then
+          inquire(file=trim(tmp),exist=lex)
+          if(lex)call restart_mpiio_delete(tmp)
+        endif
+        call barrier_world()
+        call restart_mpiio_open(tmp,.true.,fh)
+        do a=1,narr
+          call restart_pick(ids(a),role,c)
+          call restart_pack_role(role,c)
+          disp=int(a-1,int64)*n*int(rb,int64)
+          if(rb==4)then
+            call restart_mpiio_r4(fh,.true.,disp,arr_3d,tmp)
+          else
+            call restart_mpiio_r8(fh,.true.,disp,buf8,tmp)
+          endif
+        enddo
+        if(mk==1)then
+          gs=(/(lx+7)/8,ly,lz/)
+          st=(/nx*coords(1)/8,ny*coords(2),nz*coords(3)/)
+        else
+          gs=(/lx,ly,lz/)
+          st=(/nx*coords(1),ny*coords(2),nz*coords(3)/)
+        endif
+        ls=(/nbx,ny,nz/)
+        call restart_mpiio_i1(fh,.true.,d0,gs,ls,st,mbuf,tmp)
+        call restart_mpiio_close(fh,tmp,.true.)
+        call barrier_world()
+        if(myrank==0)then
+          open(newunit=u,file=trim(tmp),status='old',access='stream',form='unformatted', &
+           action='write',iostat=ios,iomsg=msg)
+          if(ios/=0)call restart_fail(tmp,'open',msg)
+          write(u,pos=dtot+1_int64,iostat=ios,iomsg=msg)tr
+          if(ios/=0)call restart_fail(tmp,'write',msg)
+          close(u,iostat=ios,iomsg=msg)
+          if(ios/=0)call restart_fail(tmp,'close',msg)
+        endif
+#endif
       endif
-      
-      !$acc update device(hfields_s,phifields_s)
+
+      if(myrank==0)then
+        sz=-1_int64
+        inquire(file=trim(tmp),size=sz,iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail(tmp,'size',msg)
+        if(sz/=dtot+int(size(tr),int64)*4_int64)then
+          write(msg,'(a,i0,a,i0)')'size ',sz,', expected ',dtot+int(size(tr),int64)*4_int64
+          call restart_fail(tmp,'size',msg)
+        endif
+        call restart_rename(tmp,fin)
+        write(6,'(a,i0,a,i0,a,i0,a,i0,a)')'restart written: '//trim(fin)//', step ',stepw,', ', &
+         narr,' arrays of ',rb,'-byte reals, ',dtot+int(size(tr),int64)*4_int64,' bytes'
+        call flush(6)
+      endif
+      call barrier_world()
+      deallocate(mbuf,tr)
+      if(allocated(buf8))deallocate(buf8)
+
+   contains
+
+      subroutine restart_pack_role(rl,cc)
+         integer, intent(in) :: rl,cc
+         select case(rl)
+         case(1)
+           call restart_pack(hnew,cc,rb,buf8)
+         case(2)
+           call restart_pack(hold,cc,rb,buf8)
+#ifdef TWOCOMPONENT
+         case(3)
+           call restart_pack(phinew,1,rb,buf8)
+         case(4)
+           call restart_pack(phiold,1,rb,buf8)
+#endif
+         end select
+      end subroutine restart_pack_role
+
+   end subroutine write_restart
+
+   ! Role and component of an array id.
+   subroutine restart_pick(ident,role,c)
+
+      implicit none
+
+      integer, intent(in) :: ident
+      integer, intent(out) :: role,c
+
+      role=ident/100
+      c=mod(ident,100)
+
+   end subroutine restart_pick
+
+   ! restart_validate: checks output/restart.raw before anything in the run directory is created
+   ! or changed. Rank 0 reads the size and the trailer with Fortran stream I/O and runs the
+   ! format checks (F1-F17, always fatal) and the exactness checks X1-X12, X13 (count), X15,
+   ! X16, printing every failing line; it broadcasts the status and the trailer, which every
+   ! rank parses into the module state of the reader; then the collective comparison of the
+   ! packed solid mask with this run's solid nodes (X13). If any X check failed, the run stops
+   ! (F14) unless lrestart_exact=.false. (warning W2: a declared warm start). Finally rank 0
+   ! prints a warning for every build option and setting without a restart test (Q lines).
+   ! Changes no run variable and no file.
+   subroutine restart_validate()
+
+      implicit none
+
+      integer, dimension(4) :: hdr
+      integer, allocatable, dimension(:) :: words
+      integer(int64) :: ndiff,gfirst,gg,n
+      integer :: nw,nxfail,gi1,gj1,gk1
+      character(len=mxln) :: fin
+      character(len=400) :: line
+
+      fin=trim(dir_out)//'restart.raw'
+      hdr=0
+      nw=0
+      if(myrank==0)then
+        call restart_check_file(fin,hdr(1),hdr(2),hdr(3),words,nw)
+        hdr(4)=nw
+      endif
+      call bcast_world_iarr(4,hdr)
+      if(hdr(1)/=0)then
+        call barrier_world()
+        call restart_abort()
+      endif
+      if(myrank/=0)allocate(words(hdr(4)))
+      call bcast_world_iarr(hdr(4),words)
+      call restart_parse_trailer(words,hdr(2))
+      deallocate(words)
+      nxfail=hdr(3)
+
+      ! X13, collective: the packed mask against this run's solid nodes
+      if(rst_layout==0)then
+        call restart_check_mask(fin,ndiff,gfirst)
+        if(ndiff>0)then
+          nxfail=nxfail+1
+          if(myrank==0)then
+            n=int(lx,int64)*int(ly,int64)
+            gk1=int(gfirst/n)+1
+            gg=gfirst-int(gk1-1,int64)*n
+            gj1=int(gg/int(lx,int64))+1
+            gi1=int(gg-int(gj1-1,int64)*int(lx,int64))+1
+            write(line,'(a,i0,a,i0,a,i0,a,i0,a)')'RESTART NOT EXACT: geometry: ',ndiff, &
+             ' nodes differ from the file (first at ',gi1,',',gj1,',',gk1,')'
+            write(6,'(a)')trim(line)
+          endif
+        endif
+      endif
+
+      rst_exact=(nxfail==0)
+      if(.not. rst_exact)then
+        if(lrestart_exact)then
+          if(myrank==0)then
+            write(6,'(a)')'RESTART ERROR: '//trim(fin)//': the continuation would not be exact; '// &
+             'set lrestart_exact=.false. to continue anyway'
+            call flush(6)
+          endif
+          call barrier_world()
+          call restart_abort()
+        endif
+        if(myrank==0)then
+          write(6,'(a)')'WARNING: continuing a restart that is not exact (lrestart_exact=.false.)'
+          if(rst_layout>0)call restart_legacy_warnings(fin)
+        endif
+      endif
+      if(myrank==0)then
+        call restart_q_lines()
+        call flush(6)
+      endif
+
+   end subroutine restart_validate
+
+   ! Rank 0: format checks and exactness checks of the file fin (restart_validate). ifatal = 1
+   ! after a format refusal (its line printed); layout = 0 (v2) or 1..3 (v1.1.2 L1..L3);
+   ! nxfail = number of failed exactness checks; words(1:nw) the trailer (for a legacy file a
+   ! synthetic trailer: 4-byte reals, the v1.1.2 ids, no scalars, step 0, its counters).
+   subroutine restart_check_file(fin,ifatal,layout,nxfail,words,nw)
+
+      implicit none
+
+      character(len=*), intent(in) :: fin
+      integer, intent(out) :: ifatal,layout,nxfail,nw
+      integer, allocatable, dimension(:), intent(out) :: words
+      integer(int32), dimension(2) :: tail
+      integer(int32), allocatable, dimension(:) :: w32
+      integer(int64) :: s,d,n,nf,l1,l2,l3,mb
+      integer :: u,ios,t,rb,narr,nscal,mk,a,b,base,ident,bits,ebits,cnt(2)
+      integer :: enarr,enscal,k
+      integer, dimension(RESTART_MAX_NARR) :: ids,eids
+      integer, dimension(RESTART_MAX_NSCAL) :: sids,esids
+      real(real64), dimension(RESTART_MAX_NSCAL) :: svals,esvals
+      integer, dimension(26) :: ew
+      logical :: lex,found,needold,needphi,needtarget
+      character(len=256) :: msg
+      character(len=600) :: line
+      character(len=:), allocatable :: pre,nex
+      character(len=26), dimension(0:14), parameter :: bitnames=(/ &
+       'TWOCOMPONENT              ','DENSRATIO                 ','CSF                       ', &
+       'INTERNAL_OBSTACLES        ','FUSED_MOMENTS             ','BOUNCE_BACK               ', &
+       'SMAGORINSKI               ','REPULSIVE_FLUX            ','MONOD                     ', &
+       'MULTIHIT                  ','BCPHIFLUX                 ','HIGHORDER                 ', &
+       'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               '/)
+
+      ifatal=0
+      layout=-1
+      nxfail=0
+      nw=0
+      pre='RESTART ERROR: '//trim(fin)//': '
+      nex='RESTART NOT EXACT: '
+
+      inquire(file=trim(fin),exist=lex)
+      if(.not. lex)then
+        call refuse('file not found')
+        return
+      endif
+      inquire(file=trim(fin)//'.tmp',exist=lex)
+      if(lex)write(6,'(a)')'WARNING: '//trim(fin)//'.tmp exists: a previous restart write did '// &
+       'not complete; '//trim(fin)//' is the last complete restart file'
+      open(newunit=u,file=trim(fin),access='stream',form='unformatted',action='read', &
+       status='old',iostat=ios,iomsg=msg)
+      if(ios/=0)call restart_fail(fin,'open',msg)
+      s=-1_int64
+      inquire(unit=u,size=s,iostat=ios,iomsg=msg)
+      if(ios/=0)call restart_fail(fin,'size',msg)
+      n=int(lx,int64)*int(ly,int64)*int(lz,int64)
+#ifdef TWOCOMPONENT
+      nf=11
+#else
+      nf=10
+#endif
+      l1=4_int64*nf*n+8_int64
+      l2=8_int64*nf*n+8_int64
+      l3=4_int64*nf*n
+      tail=0
+      if(s>=8)then
+        read(u,pos=s-7_int64,iostat=ios,iomsg=msg)tail
+        if(ios/=0)call restart_fail(fin,'read',msg)
+      endif
+
+      if(s>=8 .and. tail(2)==int(RESTART_MAGIC_SWAPPED,int32))then
+        call refuse('written with the other byte order')
+        close(u)
+        return
+      endif
+
+      if(s<8 .or. tail(2)/=int(RESTART_MAGIC,int32))then
+        ! not a v2 file: one of the three v1.1.2 layouts, or unrecognised (F15)
+        if(s==l1)then
+          layout=1
+        elseif(s==l2)then
+          layout=2
+        elseif(s==l3)then
+          layout=3
+        else
+          write(line,'(a,i0,a,i0,1x,i0,1x,i0,a)')'unrecognised layout, size ',s, &
+           ' bytes (a v2 file ends with LBRS; v1.1.2 sizes for this build: ',l1,l2,l3,')'
+          call refuse(trim(line))
+          close(u)
+          return
+        endif
+        cnt=0
+        if(layout==1)then
+          read(u,pos=4_int64*nf*n+1_int64,iostat=ios,iomsg=msg)cnt
+          if(ios/=0)call restart_fail(fin,'read',msg)
+        elseif(layout==2)then
+          read(u,pos=8_int64*nf*n+1_int64,iostat=ios,iomsg=msg)cnt
+          if(ios/=0)call restart_fail(fin,'read',msg)
+        endif
+        close(u)
+        write(line,'(a,i0,a)')'v1.1.2 layout L',layout, &
+         ': no identity, no step counter and no previous-step state'
+        call notexact(trim(line))
+        ! synthetic trailer: v1.1.2 ids, 4-byte reals, no scalars, no mask
+        narr=int(nf)
+        ids=0
+        ids(1:10)=(/101,102,103,104,105,108,109,106,110,107/)
+        if(nf==11)ids(11)=301
+        sids=0
+        svals=0.0_real64
+        call restart_build_trailer(cnt(1),cnt(2),0,narr,ids,0,sids,svals,w32)
+        w32(6)=4_int32
+        w32(26)=0_int32
+        nw=size(w32)
+        allocate(words(nw))
+        words=int(w32)
+        return
+      endif
+
+      ! v2: format checks in the order of docs/RESTART.md
+      t=tail(1)
+      if(t<RESTART_FIXED_BYTES+8 .or. int(t,int64)>s .or. mod(t,8)/=0)then
+        write(line,'(a,i0,a)')'trailer length ',t,' is invalid'
+        call refuse(trim(line))
+        close(u)
+        return
+      endif
+      d=s-int(t,int64)
+      allocate(w32(t/4))
+      read(u,pos=d+1_int64,iostat=ios,iomsg=msg)w32
+      if(ios/=0)call restart_fail(fin,'read',msg)
+      close(u)
+      if(w32(5)/=t)then
+        write(line,'(a,i0,a)')'trailer length ',t,' is invalid'
+        call refuse(trim(line))
+        return
+      endif
+      if(w32(4)/=RESTART_VERSION)then
+        write(line,'(a,i0,a)')'format version ',w32(4), &
+         ' is not supported (this build reads version 2 and v1.1.2 files)'
+        call refuse(trim(line))
+        return
+      endif
+      rb=w32(6)
+      if(rb/=4 .and. rb/=8)then
+        write(line,'(a,i0,a)')'bytes per real ',rb,' is not 4 or 8'
+        call refuse(trim(line))
+        return
+      endif
+      if(w32(7)/=lx .or. w32(8)/=ly .or. w32(9)/=lz)then
+        write(line,'(a,3(i0,1x),a,i0,1x,i0,1x,i0)')'grid ',w32(7:9), &
+         'differs from the input grid ',lx,ly,lz
+        call refuse(trim(line))
+        return
+      endif
+      narr=w32(10)
+      nscal=w32(11)
+      mk=w32(26)
+      mb=restart_mask_bytes(mk)
+      if(narr<1 .or. narr>RESTART_MAX_NARR .or. nscal<0 .or. nscal>RESTART_MAX_NSCAL .or. mb<0)then
+        call bad_sizes()
+        return
+      endif
+      if(t/=RESTART_FIXED_BYTES+4*(narr+mod(narr,2))+16*nscal+8 .or. &
+       d/=n*int(rb,int64)*int(narr,int64)+mb)then
+        call bad_sizes()
+        return
+      endif
+      if(w32(1)<0 .or. w32(2)<0 .or. w32(3)<0)then
+        write(line,'(a,i0,1x,i0,1x,i0,a)')'negative step or frame counter (',w32(3),w32(1),w32(2),')'
+        call refuse(trim(line))
+        return
+      endif
+      do a=1,narr
+        ident=w32(26+a)
+        found=(ident>=101 .and. ident<=110) .or. (ident>=201 .and. ident<=210) .or. &
+         ident==301 .or. ident==401
+        do b=1,a-1
+          if(ids(b)==ident)found=.false.
+        enddo
+        if(.not. found)then
+          write(line,'(a,i0,a)')'array id ',ident,' is unknown or repeated'
+          call refuse(trim(line))
+          return
+        endif
+        ids(a)=ident
+      enddo
+      do a=101,110
+        if(.not. any(ids(1:narr)==a))then
+          write(line,'(a,i0,a)')'required array id ',a,' is missing'
+          call refuse(trim(line))
+          return
+        endif
+      enddo
+      base=26+narr+mod(narr,2)
+      do a=1,nscal
+        ident=w32(base+4*(a-1)+1)
+        found=(ident>=1 .and. ident<=5) .or. (ident>=11 .and. ident<=34) .or. &
+         (ident>=41 .and. ident<=55)
+        do b=1,a-1
+          if(sids(b)==ident)found=.false.
+        enddo
+        if(.not. found)then
+          write(line,'(a,i0,a)')'scalar id ',ident,' is unknown or repeated'
+          call refuse(trim(line))
+          return
+        endif
+        sids(a)=ident
+        svals(a)=transfer(w32(base+4*(a-1)+3:base+4*(a-1)+4),1.0_real64)
+      enddo
+#ifdef TWOCOMPONENT
+      if(.not. any(ids(1:narr)==301))then
+        call refuse('the file has no phase field (array id 301) but the build is two-component')
+        return
+      endif
+#else
+      if(any(ids(1:narr)==301))then
+        call refuse('the file has a phase field (array id 301) but the build is one-component')
+        return
+      endif
+#endif
+      do a=1,nscal
+        found=ieee_is_finite(svals(a))
+        if((sids(a)==1 .or. sids(a)==4) .and. svals(a)<0.0_real64)found=.false.
+        if(sids(a)==5)then
+          if(found)then
+            if(svals(a)<0.0_real64 .or. svals(a)>real(n,real64) .or. &
+             svals(a)/=aint(svals(a)))found=.false.
+          endif
+        endif
+        if(.not. found)then
+          write(line,'(a,i0,a)')'scalar id ',sids(a),' has an invalid value'
+          call refuse(trim(line)//' '//rst_r2s(svals(a)))
+          return
+        endif
+      enddo
+
+      ! exactness checks against the values this run would write
+      layout=0
+      call restart_fixed_words(ew)
+      call restart_id_list(enarr,eids)
+      call restart_scalar_list(enscal,esids,esvals)
+      if(rb/=ew(6))then
+        write(line,'(a,i0,a,i0)')'bytes per real: file ',rb,', this build ',ew(6)
+        call notexact(trim(line))
+      endif
+      if(w32(14)/=ew(14))then
+        write(line,'(a,i0,a,i0)')'storage kind strdb: file ',w32(14),', this build ',ew(14)
+        call notexact(trim(line))
+      endif
+      if(w32(15)/=ew(15))then
+        write(line,'(a,i0,a,i0)')'compute kind db: file ',w32(15),', this build ',ew(15)
+        call notexact(trim(line))
+      endif
+      bits=w32(12)
+      ebits=ew(12)
+      if(bits/=ebits)then
+        line='build options differ:'
+        do b=0,14
+          if(btest(bits,b) .neqv. btest(ebits,b))then
+            write(line(len_trim(line)+1:),'(1x,a,a,i0,a,i0,a)')trim(bitnames(b)),' (file ', &
+             merge(1,0,btest(bits,b)),', build ',merge(1,0,btest(ebits,b)),'),'
+          endif
+        enddo
+        k=len_trim(line)
+        if(line(k:k)==',')line(k:k)=' '
+        call notexact(trim(line))
+      endif
+      if(w32(13)/=ew(13))then
+        write(line,'(a,i0,a,i0)')'lattice: file ',w32(13),', this build ',ew(13)
+        call notexact(trim(line))
+      endif
+      if(w32(16)/=ew(16))then
+        write(line,'(a,3(1x,i0),a,3(1x,i0))')'periodicity pbc_x pbc_y pbc_z: file', &
+         iand(w32(16),1),iand(ishft(w32(16),-1),1),iand(ishft(w32(16),-2),1),', input',pbc_x,pbc_y,pbc_z
+        call notexact(trim(line))
+      endif
+      if(w32(17)/=ew(17))then
+        write(line,'(a,i0,a,i0)')'openbc: file ',w32(17),', input ',ew(17)
+        call notexact(trim(line))
+      endif
+      do b=18,23
+        if(w32(b)/=ew(b))then
+          write(line,'(a,a,a,i0,a,i0,a,i0)')'openbc_type_',achar(iachar('x')+(b-18)/2),'(', &
+           mod(b-18,2)+1,'): file ',w32(b),', input ',ew(b)
+          call notexact(trim(line))
+        endif
+      enddo
+      do a=1,enscal
+        ident=esids(a)
+        if(ident<11 .or. ident>34)cycle
+        k=sfind(ident)
+        if(k==0)then
+          write(line,'(a,i0,a)')'open-boundary value (scalar id ',ident,') is not in the file'
+          call notexact(trim(line))
+        elseif(differ(svals(k),esvals(a)))then
+          write(line,'(a,i0,a)')'open-boundary value (scalar id ',ident,'): file '
+          line=trim(line)//' '//rst_r2s(svals(k))//', input '//rst_r2s(esvals(a))
+          call notexact(trim(line))
+        endif
+      enddo
+      if(w32(24)/=ew(24))then
+        write(line,'(a,i0,a,i0)')'llagrange: file ',w32(24),', input ',ew(24)
+        call notexact(trim(line))
+      endif
+      if(w32(25)/=ew(25))then
+        write(line,'(a,i0,a,i0)')'lagrange_every: file ',w32(25),', input ',ew(25)
+        call notexact(trim(line))
+      endif
+      do a=1,enscal
+        if(esids(a)/=3)cycle
+        k=sfind(3)
+        if(k==0)then
+          call notexact('wettab_r (scalar id 3) is not in the file')
+        elseif(differ(svals(k),esvals(a)))then
+          call notexact('wettab_r: file '//rst_r2s(svals(k))//', input '//rst_r2s(esvals(a)))
+        endif
+      enddo
+      needold=.false.
+      needphi=.false.
+      needtarget=.false.
+#if !defined(FUSED_MOMENTS) && defined(DENSRATIO)
+      needold=.true.
+#endif
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      needphi=.true.
+      needtarget=.true.
+#endif
+      if(needold .and. .not.(any(ids(1:narr)==202) .and. any(ids(1:narr)==203) .and. &
+       any(ids(1:narr)==204)))call notexact('previous-step velocity (array ids 202-204) is not in the file')
+      if(needphi .and. .not. any(ids(1:narr)==401)) &
+       call notexact('other phase-field buffer (array id 401) is not in the file')
+      if(needtarget .and. (sfind(1)==0 .or. sfind(2)==0)) &
+       call notexact('Lagrange target (scalar ids 1-2) is not in the file')
+      k=sfind(5)
+      if(k==0)then
+        call notexact('geometry (scalar id 5) is not in the file')
+      elseif(svals(k)/=real(restart_geo_nsolid,real64))then
+        write(line,'(a,i0,a,i0)')'geometry: file ',nint(svals(k),int64),' solid nodes, this run ', &
+         restart_geo_nsolid
+        call notexact(trim(line))
+      endif
+      do a=1,enscal
+        ident=esids(a)
+        if(ident<41 .or. ident>55)cycle
+        k=sfind(ident)
+        if(k==0)then
+          call notexact('physical parameter '//restart_phys_name(ident)//' is not in the file')
+        elseif(differ(svals(k),esvals(a)))then
+          call notexact('physical parameter '//restart_phys_name(ident)//': file '// &
+           rst_r2s(svals(k))//', this run '//rst_r2s(esvals(a)))
+        endif
+      enddo
+      nw=size(w32)
+      allocate(words(nw))
+      words=int(w32)
+
+   contains
+
+      subroutine refuse(text)
+         character(len=*), intent(in) :: text
+         write(6,'(a)')pre//text
+         call flush(6)
+         ifatal=1
+      end subroutine refuse
+
+      subroutine notexact(text)
+         character(len=*), intent(in) :: text
+         write(6,'(a)')nex//text
+         nxfail=nxfail+1
+      end subroutine notexact
+
+      subroutine bad_sizes()
+         character(len=200) :: txt
+         write(txt,'(i0,a,i0,a,i0,a,i0)')narr,' arrays and ',nscal, &
+          ' scalars do not match the trailer length ',t,' and the file size ',s
+         call refuse(trim(txt))
+      end subroutine bad_sizes
+
+      integer function sfind(idq)
+         integer, intent(in) :: idq
+         integer :: q
+         sfind=0
+         do q=1,nscal
+           if(sids(q)==idq)sfind=q
+         enddo
+      end function sfind
+
+      logical function differ(x,y)
+         real(real64), intent(in) :: x,y
+         differ=transfer(x,0_int64)/=transfer(y,0_int64)
+      end function differ
+
+   end subroutine restart_check_file
+
+   ! Every rank: the module state of the reader from the trailer words.
+   subroutine restart_parse_trailer(words,layout)
+
+      implicit none
+
+      integer, dimension(:), intent(in) :: words
+      integer, intent(in) :: layout
+      integer :: a,base
+      integer(int32), dimension(2) :: v
+
+      rst_layout=layout
+      rst_iframe=words(1)
+      rst_iframe2D=words(2)
+      rst_step=words(3)
+      rst_rb=words(6)
+      rst_narr=words(10)
+      rst_nscal=words(11)
+      rst_mask_kind=words(26)
+      rst_ids=0
+      rst_ids(1:rst_narr)=words(27:26+rst_narr)
+      base=26+rst_narr+mod(rst_narr,2)
+      rst_sids=0
+      rst_svals=0.0_real64
+      do a=1,rst_nscal
+        rst_sids(a)=words(base+4*(a-1)+1)
+        v=int(words(base+4*(a-1)+3:base+4*(a-1)+4),int32)
+        rst_svals(a)=transfer(v,1.0_real64)
+      enddo
+      rst_d0=int(lx,int64)*int(ly,int64)*int(lz,int64)*int(rst_rb,int64)*int(rst_narr,int64)
+
+   end subroutine restart_parse_trailer
+
+   ! Collective X13: every rank reads the mask bytes that cover its x-range on each of its lines
+   ! and counts the nodes whose solid flag differs from isfluid == 0. ndiff: global count;
+   ! gfirst: smallest global linear index (0-based, x fastest) of a differing node.
+   subroutine restart_check_mask(fin,ndiff,gfirst)
+
+      implicit none
+
+      character(len=*), intent(in) :: fin
+      integer(int64), intent(out) :: ndiff,gfirst
+      integer(kind=1), allocatable, dimension(:,:,:) :: rbuf
+      integer(int64), dimension(1) :: nd
+      integer :: mk,lb,b0,b1,cnt,ox,oy,oz,ii,jj,kk,gi1,iv,u,ios
+      logical :: lsol
+      character(len=256) :: msg
+#ifdef MPI
+      integer :: fh
+#endif
+
+      mk=rst_mask_kind
+      ox=nx*coords(1)
+      oy=ny*coords(2)
+      oz=nz*coords(3)
+      if(mk==1)then
+        lb=(lx+7)/8
+        b0=ox/8
+        b1=(ox+nx-1)/8
+      else
+        lb=lx
+        b0=ox
+        b1=ox+nx-1
+      endif
+      cnt=b1-b0+1
+      allocate(rbuf(cnt,ny,nz))
+      if(nprocs==1)then
+        open(newunit=u,file=trim(fin),access='stream',form='unformatted',action='read', &
+         status='old',iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail(fin,'open',msg)
+        read(u,pos=rst_d0+1_int64,iostat=ios,iomsg=msg)rbuf
+        if(ios/=0)call restart_fail(fin,'read',msg)
+        close(u)
+#ifdef MPI
+      else
+        call restart_mpiio_open(fin,.false.,fh)
+        call restart_mpiio_i1(fh,.false.,rst_d0,(/lb,ly,lz/),(/cnt,ny,nz/),(/b0,oy,oz/),rbuf,fin)
+        call restart_mpiio_close(fh,fin,.false.)
+#endif
+      endif
+      nd(1)=0_int64
+      gfirst=huge(1_int64)
+      do kk=1,nz
+        do jj=1,ny
+          do ii=1,nx
+            gi1=ox+ii
+            if(mk==1)then
+              iv=int(rbuf((gi1-1)/8-b0+1,jj,kk))
+              if(iv<0)iv=iv+256
+              lsol=btest(iv,mod(gi1-1,8))
+            else
+              lsol=rbuf(gi1-b0,jj,kk)/=0_1
+            endif
+            if(lsol .neqv. (isfluid(ii,jj,kk)==0))then
+              nd(1)=nd(1)+1_int64
+              gfirst=min(gfirst,int(oz+kk-1,int64)*int(ly,int64)*int(lx,int64)+ &
+               int(oy+jj-1,int64)*int(lx,int64)+int(gi1-1,int64))
+            endif
+          enddo
+        enddo
+      enddo
+      deallocate(rbuf)
+      call sum_world_i8arr(1,nd)
+      call min_world_i8(gfirst)
+      ndiff=nd(1)
+
+   end subroutine restart_check_mask
+
+   ! Rank 0, after W2: the warnings of a v1.1.2 file read as a declared migration.
+   subroutine restart_legacy_warnings(fin)
+
+      implicit none
+
+      character(len=*), intent(in) :: fin
+      integer(int64) :: n,nf,w,dbw
+      integer :: idb
+
+      n=int(lx,int64)*int(ly,int64)*int(lz,int64)
+      nf=int(rst_narr,int64)
+      write(6,'(a,i0,a)')'WARNING: '//trim(fin)//' is a v1.1.2 restart file (layout L',rst_layout, &
+       ', 4-byte reals)'
+      write(6,'(a)')'WARNING: it holds the step before the one the writing run reached and, '// &
+       'without FUSED_MOMENTS, moments that already carry the force update of the next step'
+      write(6,'(a)')'WARNING: the step counter restarts at 0 and the previous-step buffers are '// &
+       'copies of the restart state'
+      if(rst_layout==3)then
+        write(6,'(a)')'WARNING: layout L3 has no frame counters: iframe = iframe2D = 0'
+        do idb=1,2
+          dbw=4_int64*int(idb,int64)
+          w=modulo(n*nf*dbw,4294967296_int64)
+          if(w>=2147483648_int64)w=w-4294967296_int64
+          if(w>=0_int64 .and. w<=4_int64*nf*n-8_int64)then
+            write(6,'(a,i0,a,i0,a)')'WARNING: the 8 bytes at offset ',w,' (array ', &
+             w/(4_int64*n)+1_int64,') may hold frame counters written there by the v1.1.2 '// &
+             'parallel writer'
+          endif
+        enddo
+      endif
+
+   end subroutine restart_legacy_warnings
+
+   ! Rank 0: one warning for every build option or setting without a restart test (admission
+   ! limits of docs/RESTART.md): the run continues.
+   subroutine restart_q_lines()
+
+      implicit none
+
+      integer :: bits,b,qmask
+      character(len=26), dimension(0:14), parameter :: bitnames=(/ &
+       'TWOCOMPONENT              ','DENSRATIO                 ','CSF                       ', &
+       'INTERNAL_OBSTACLES        ','FUSED_MOMENTS             ','BOUNCE_BACK               ', &
+       'SMAGORINSKI               ','REPULSIVE_FLUX            ','MONOD                     ', &
+       'MULTIHIT                  ','BCPHIFLUX                 ','HIGHORDER                 ', &
+       'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               '/)
+
+      bits=restart_build_bits()
+      qmask=0
+      qmask=ibset(qmask,0)
+      qmask=ibset(qmask,1)
+      qmask=ibset(qmask,2)
+      qmask=ibset(qmask,3)
+      qmask=ibset(qmask,4)
+      qmask=ibset(qmask,11)
+      do b=0,14
+        if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
+      enddo
+      if(LATTICE/=27)call q('LATTICE /= 27')
+      if(strdb==2)call q('STRPRC 2')
+#ifndef ASYNCMPI
+      call q('a build without ASYNCMPI')
+#endif
+#ifdef INTERNAL_OBSTACLES
+      if(openbc==1)call q('openbc = 1')
+#endif
+
+   contains
+
+      subroutine q(name)
+         character(len=*), intent(in) :: name
+         write(6,'(a)')'WARNING: restart: '//name//' has no restart test: bitwise continuation '// &
+          'is still to be qualified (docs/RESTART.md, admission limits)'
+      end subroutine q
+
+   end subroutine restart_q_lines
+
+   ! restart_load: reads the arrays of the validated file into the buffers: the newest roles
+   ! (1, 3) into the flip buffers, which are then copied whole (halos included) into the flop
+   ! buffers, and the other roles (2, 4) into the flop buffers; so an array the file does not
+   ! hold is a copy of the newest one. Sets the frame counters and step0 from the trailer and,
+   ! with TWOCOMPONENT and INTERNAL_OBSTACLES, the phase-mass target and the BCPHIFLUX inflow
+   ! (the target then counts as seeded, phase_mass_target_ready); copies the fields to the
+   ! device. Called after the benchmark references have been taken from the initial condition
+   ! and before any file of the run directory has been opened, so a read failure (F16) leaves
+   ! every file as it was.
+   subroutine restart_load(iframer,iframe2Dr,step0r,hflip,hflop &
+#ifdef TWOCOMPONENT
+    ,phiflip,phiflop &
+#endif
+    )
+
+      implicit none
+
+      integer, intent(out) :: iframer,iframe2Dr,step0r
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hflip,hflop
+#ifdef TWOCOMPONENT
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phiflip,phiflop
+#endif
+      real(kind=8), allocatable, dimension(:,:,:) :: buf8
+      integer(int64) :: n,disp
+      integer :: u,ios,pass,a,role,c,nread,s
+      character(len=mxln) :: fin
+      character(len=256) :: msg
+      character(len=600) :: line
+#ifdef MPI
+      integer :: fh
+#endif
+
+      fin=trim(dir_out)//'restart.raw'
+      n=int(lx,int64)*int(ly,int64)*int(lz,int64)
+      if(rst_rb==8)allocate(buf8(nx,ny,nz))
+      u=-1
+      if(nprocs==1)then
+        open(newunit=u,file=trim(fin),access='stream',form='unformatted',action='read', &
+         status='old',iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail(fin,'open',msg)
+#ifdef MPI
+      else
+        call restart_mpiio_open(fin,.false.,fh)
+#endif
+      endif
+      nread=0
+      do pass=1,2
+        do a=1,rst_narr
+          call restart_pick(rst_ids(a),role,c)
+          if(pass==1 .and. role/=1 .and. role/=3)cycle
+          if(pass==2 .and. role/=2 .and. role/=4)cycle
+          disp=int(a-1,int64)*n*int(rst_rb,int64)
+          if(nprocs==1)then
+            if(rst_rb==4)then
+              read(u,pos=disp+1_int64,iostat=ios,iomsg=msg)arr_3d
+            else
+              read(u,pos=disp+1_int64,iostat=ios,iomsg=msg)buf8
+            endif
+            if(ios/=0)call restart_fail(fin,'read',msg)
+#ifdef MPI
+          else
+            if(rst_rb==4)then
+              call restart_mpiio_r4(fh,.false.,disp,arr_3d,fin)
+            else
+              call restart_mpiio_r8(fh,.false.,disp,buf8,fin)
+            endif
+#endif
+          endif
+          nread=nread+1
+          select case(role)
+          case(1)
+            call restart_unpack(hflip,c,rst_rb,buf8)
+          case(2)
+            call restart_unpack(hflop,c,rst_rb,buf8)
+#ifdef TWOCOMPONENT
+          case(3)
+            call restart_unpack(phiflip,1,rst_rb,buf8)
+          case(4)
+            call restart_unpack(phiflop,1,rst_rb,buf8)
+#endif
+          end select
+        enddo
+        if(pass==1)then
+          hflop=hflip
+#ifdef TWOCOMPONENT
+          phiflop=phiflip
+#endif
+        endif
+      enddo
+      if(nprocs==1)then
+        close(u,iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail(fin,'close',msg)
+#ifdef MPI
+      else
+        call restart_mpiio_close(fh,fin,.false.)
+#endif
+      endif
+      if(allocated(buf8))deallocate(buf8)
+
+      iframer=rst_iframe
+      iframe2Dr=rst_iframe2D
+      step0r=rst_step
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      ! the stored target is authority (never recomputed); without it (a declared warm start)
+      ! phase_mass_seed adopts the mass of the loaded field
+      do s=1,rst_nscal
+        if(rst_sids(s)==1)then
+          global_phi_sum_ini=real(rst_svals(s),kind=kind(global_phi_sum_ini))
+          phase_mass_target_ready=.true.
+        elseif(rst_sids(s)==2)then
+          global_phi_change=real(rst_svals(s),kind=kind(global_phi_change))
+        endif
+      enddo
+#endif
+      !$acc update device(hflip,hflop)
+#ifdef TWOCOMPONENT
+      !$acc update device(phiflip,phiflop)
+      !$acc update device(global_phi_sum_ini,global_phi_change)
+#endif
       !$acc wait
-      
-   end subroutine read_restart_2c
 
-   subroutine write_restart_2c(iframe,iframe2D,hfields_s,phifields_s)
-
-      implicit none
-
-      integer, intent(in) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_s
-
-      integer :: e_io
-      
-      !$acc update host(hfields_s,phifields_s)
-      !$wait
-      if(nprocs==1)then
-        call write_restart_serial_2c(iframe,iframe2D,hfields_s,phifields_s)
-      else
-        call write_restart_parallel_2c(iframe,iframe2D,e_io,hfields_s,phifields_s)
+      if(myrank==0)then
+        if(rst_layout==0)then
+          write(line,'(a,i0,a,i0,a,i0,a,i0,1x,i0,a,i0,a,i0,a,i0,a)')'restart: '//trim(fin)// &
+           ', format 2, ',rst_rb,'-byte reals, ',rst_narr,' arrays, step ',rst_step,', frames ', &
+           rst_iframe,rst_iframe2D,', read by ',proc_x,' x ',proc_y,' x ',proc_z,' ranks, '
+        else
+          write(line,'(a,i0,a,i0,a,i0,1x,i0,a,i0,a,i0,a,i0,a)')'restart: '//trim(fin)// &
+           ', v1.1.2 layout L',rst_layout,', 4-byte reals, ',rst_narr,' arrays, step 0, frames ', &
+           rst_iframe,rst_iframe2D,', read by ',proc_x,' x ',proc_y,' x ',proc_z,' ranks, '
+        endif
+        if(rst_exact)then
+          write(6,'(a)')trim(line)//' exact'
+        else
+          write(6,'(a)')trim(line)//' NOT exact'
+        endif
+        call flush(6)
       endif
 
-   end subroutine write_restart_2c
+   end subroutine restart_load
 
-   subroutine write_restart_serial_2c(iframe,iframe2D,hfields_s,phifields_s)
-
-      implicit none
-
-      integer, intent(in) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_s
-      integer :: ii,jj,kk,xblock,yblock,zblock,myblock
-
-      sevt1 = trim(dir_out) // 'restart.raw'
-      open(unit=345,file=trim(sevt1), &
-         status='replace',action='write',access='stream',form='unformatted')
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,1,myblock),kind=4) 
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,2,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,3,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,4,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,5,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,8,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,9,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,6,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,10,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-      
-       
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,7,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      write(345)arr_3d
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz   
-               arr_3d(i,j,k)=real(phifields_s(ii,jj,kk,1,myblock),kind=4)
-             enddo
-         enddo
-      enddo         
-      write(345)arr_3d
-      
-      write(345)iframe,iframe2D
-
-      close(345)
-
-   end subroutine write_restart_serial_2c
-
-   subroutine read_restart_serial_2c(iframe,iframe2D,hfields_s,phifields_s)
+   ! At a restart with lraw: write the isfluid frame 0 only if it is missing (after the load).
+   subroutine restart_isfluid_frame()
 
       implicit none
 
-      integer(kind=4), intent(out) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_s
-      logical :: file_exists
-      integer :: ii,jj,kk,myblock,xblock,yblock,zblock
+      logical :: lmissing
 
-      sevt1 = trim(dir_out) // 'restart.raw'
-      
-      inquire(file=trim(sevt1), exist=file_exists)
-      if (.not. file_exists) then
-         call doerror(6,'ERROR: unable to find the file: '//trim(sevt1))
-      end if       
-      
-      write(6,*)'reading the restart file'
-      
-      open(unit=345,file=trim(sevt1), &
-         status='old',action='read',access='stream',form='unformatted')
+      lmissing=.false.
+      if(myrank==0)then
+        inquire(file=trim(dir_out)//trim(filenamevtk)//'_isfluid_'//trim(write_fmtnumb(0))// &
+         '.raw',exist=lmissing)
+        lmissing=.not. lmissing
+      endif
+      call or_world_l(lmissing)
+      if(lmissing)call driver_print_raw_isfluid(0)
 
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,1,myblock)=real(arr_3d(i,j,k),kind=strdb)   
-             enddo
-         enddo
-      enddo 
-                
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,2,myblock)=real(arr_3d(i,j,k),kind=strdb)    
-             enddo
-         enddo
-      enddo       
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,3,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,4,myblock)=real(arr_3d(i,j,k),kind=strdb)    
-             enddo
-         enddo
-      enddo 
-
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,5,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-            
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,8,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,9,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,6,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,10,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-      
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,7,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo 
-
-      read(345)arr_3d
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz   
-               phifields_s(ii,jj,kk,1,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo       
-      
-      read(345)iframe,iframe2D
-
-      close(345)
-
-   end subroutine read_restart_serial_2c
+   end subroutine restart_isfluid_frame
    
    ! Writes the node flags isfluid, subsampled with stepskip, to out_isfluid_<NNNNNN>.raw (and an
    ! .xdmf file with DOXDMF). print_raw_isfluid uses rhoprint as a buffer and overwrites it.

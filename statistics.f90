@@ -95,11 +95,13 @@ contains
 
    ! Capillary-wave diagnostics: one line of capillary_wave.dat per call; lopen = .true. at the first
    ! call opens the file and stores the reference values. rhoprint holds phi (PRINTPHI), radius the
-   ! slab half-thickness h and center(2) the y coordinate of the slab center.
-   subroutine print_capillary_wave(myio,lopen)
+   ! slab half-thickness h and center(2) the y coordinate of the slab center. lappend (with lopen,
+   ! at a restart): only the reference mass is stored, no file is opened and no line written; the
+   ! first rate after the restart is written as 0.
+   subroutine print_capillary_wave(myio,lopen,lappend)
       implicit none
       integer, intent(in) :: myio
-      logical, intent(in) :: lopen
+      logical, intent(in) :: lopen,lappend
       real(kind=db) :: mass,mcos,msin,eta_cos,eta_sin,mass_error
       real(kind=db) :: interface_weight,velocity_cos,weight_sum,velocity_mode,eta_rate
       real(kind=db) :: wave_x,wave_y,wave_dy,wave_k,omega_depth
@@ -146,8 +148,17 @@ contains
          capwave_eta_previous=eta_cos
          capwave_step_previous=step
          eta_rate=ZERO
+         if(lappend)then
+            ! restart: no previous sample of this run
+            capwave_step_previous=-1
+            return
+         endif
       else
-         eta_rate=(eta_cos-capwave_eta_previous)/real(step-capwave_step_previous,db)
+         if(capwave_step_previous<0)then
+            eta_rate=ZERO
+         else
+            eta_rate=(eta_cos-capwave_eta_previous)/real(step-capwave_step_previous,db)
+         endif
          capwave_eta_previous=eta_cos
          capwave_step_previous=step
       endif
@@ -166,12 +177,15 @@ contains
 #endif
    
    ! Taylor-Green vortex: initial kinetic energy per node Ekin0 from velprint (mean over the sampled
-   ! nodes of each rank, then over the ranks); rank 0 opens taylorgreen.dat.
-   subroutine open_taylorgreen(myio)
+   ! nodes of each rank, then over the ranks); rank 0 opens taylorgreen.dat. With lappend (at a
+   ! restart) only the reference is computed: the file is opened after the restart file has been
+   ! loaded (open_benchmark_append).
+   subroutine open_taylorgreen(myio,lappend)
    
       implicit none
       
       integer, intent(in) :: myio
+      logical, intent(in) :: lappend
       
          Ekin0=ZERO
          do k=1,nzskip
@@ -185,7 +199,7 @@ contains
          Ekin0=HALF*Ekin0/real(nxskip*nyskip*nzskip,kind=db)
          call sum_world_float(Ekin0)  
          Ekin0=Ekin0/real(nprocs,kind=db)
-         if(myrank==0)then
+         if(myrank==0 .and. (.not. lappend))then
            open(unit=myio,file='taylorgreen.dat',action='write',status='replace')
            !write(myio,'(i12,2es20.10)') 0, ONE, ZERO
          endif
@@ -225,13 +239,14 @@ contains
    ! peaks at the interface, over the left and the right half of the domain; the radius is the
    ! distance of the right interface from their midpoint. The pressure p = rho(phi) cs^2 p* is taken
    ! at the droplet center (inside) and at the probe node (outside), and sigma_eff = (p_in - p_out) R/2
-   ! from the Laplace law Delta p = 2 sigma/R. open_laplace also opens laplace.dat, and print_laplace
-   ! also writes p_in and p_out.
-   subroutine open_laplace(myio)
+   ! from the Laplace law Delta p = 2 sigma/R. open_laplace also opens laplace.dat (not with
+   ! lappend, at a restart: open_benchmark_append), and print_laplace also writes p_in and p_out.
+   subroutine open_laplace(myio,lappend)
    
       implicit none
       
       integer, intent(in) :: myio
+      logical, intent(in) :: lappend
       integer :: subchords(3)
       
          gj=ly/2
@@ -315,7 +330,7 @@ contains
         delta_p   = p_in - p_out
         sigma_eff = delta_p * laplace_rad * HALF
         
-        if(myrank==0)then
+        if(myrank==0 .and. (.not. lappend))then
            open(unit=myio,file='laplace.dat',action='write',status='replace')
            write(myio,'(i8,3g16.8)')step,sigma_eff,delta_p,laplace_rad
            call flush(myio)
@@ -424,12 +439,14 @@ contains
    ! weighted averages of the coordinate over the two halves of the domain. lamb_x and lamb_z are
    ! the droplet diameters, lamb_cm_x and lamb_cm_z their midpoints, and
    ! lamb_dosc = (lamb_z - lamb_x)/(lamb_z + lamb_x) the deformation. Each line of lamb.dat ends with
-   ! the semi-axis along z, used by compare_benchmark. open_lamb also opens lamb.dat.
-   subroutine open_lamb(myio)
+   ! the semi-axis along z, used by compare_benchmark. open_lamb also opens lamb.dat (not with
+   ! lappend, at a restart: open_benchmark_append).
+   subroutine open_lamb(myio,lappend)
    
       implicit none
       
       integer, intent(in) :: myio
+      logical, intent(in) :: lappend
       integer :: subchords(3)
       
          gi=lx/2
@@ -514,7 +531,7 @@ contains
         
         lamb_dosc = (lamb_z - lamb_x) / (lamb_z + lamb_x)
         
-        if(myrank==0)then
+        if(myrank==0 .and. (.not. lappend))then
            open(unit=142,file='lamb.dat',action='write',status='replace')
            write(142,'(i8,7g16.8)')step,lamb_dosc,lamb_x,lamb_z,lamb_cm_x,lamb_cm_z,pos_z_int_right-lamb_cm_z
            call flush(142)
