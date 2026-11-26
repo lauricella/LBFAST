@@ -1194,15 +1194,18 @@ contains
 
       logical :: lex
       integer(c_int) :: ret
-      character(len=64) :: msg
+      integer :: ios
+      character(len=256) :: msg
 
       if(.not.((lprint .and. (lvtk .or. lraw)) .or. lwriterestart .or. time_limit>ZERO))return
       if(myrank==0)then
-        inquire(file=trim(dir_out),exist=lex)
+        inquire(file=trim(dir_out),exist=lex,iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail('output','inquire',msg)
         if(.not. lex)then
           ret=c_mkdir('output'//c_null_char,int(o'755',c_int))
           if(ret/=0)then
-            inquire(file=trim(dir_out),exist=lex)
+            inquire(file=trim(dir_out),exist=lex,iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail('output','inquire',msg)
             if(.not. lex)then
               write(msg,'(a,i0)')'return value ',ret
               call restart_fail('output','mkdir',msg)
@@ -1247,6 +1250,21 @@ contains
       call restart_abort()
 
    end subroutine restart_fail
+
+   ! Close a unit of the restart file; a failure is F16.
+   subroutine restart_close(u,fname)
+
+      implicit none
+
+      integer, intent(in) :: u
+      character(len=*), intent(in) :: fname
+      integer :: ios
+      character(len=256) :: msg
+
+      close(u,iostat=ios,iomsg=msg)
+      if(ios/=0)call restart_fail(fname,'close',msg)
+
+   end subroutine restart_close
 
    ! libc rename of the temporary file onto the restart file (atomic within one directory).
    subroutine restart_rename(from,to)
@@ -1760,7 +1778,8 @@ contains
 #ifdef MPI
       else
         if(myrank==0)then
-          inquire(file=trim(tmp),exist=lex)
+          inquire(file=trim(tmp),exist=lex,iostat=ios,iomsg=msg)
+          if(ios/=0)call restart_fail(tmp,'inquire',msg)
           if(lex)call restart_mpiio_delete(tmp)
         endif
         call barrier_world()
@@ -1965,12 +1984,14 @@ contains
       pre='RESTART ERROR: '//trim(fin)//': '
       nex='RESTART NOT EXACT: '
 
-      inquire(file=trim(fin),exist=lex)
+      inquire(file=trim(fin),exist=lex,iostat=ios,iomsg=msg)
+      if(ios/=0)call restart_fail(fin,'inquire',msg)
       if(.not. lex)then
         call refuse('file not found')
         return
       endif
-      inquire(file=trim(fin)//'.tmp',exist=lex)
+      inquire(file=trim(fin)//'.tmp',exist=lex,iostat=ios,iomsg=msg)
+      if(ios/=0)call restart_fail(trim(fin)//'.tmp','inquire',msg)
       if(lex)write(6,'(a)')'WARNING: '//trim(fin)//'.tmp exists: a previous restart write did '// &
        'not complete; '//trim(fin)//' is the last complete restart file'
       open(newunit=u,file=trim(fin),access='stream',form='unformatted',action='read', &
@@ -1996,7 +2017,7 @@ contains
 
       if(s>=8 .and. tail(2)==int(RESTART_MAGIC_SWAPPED,int32))then
         call refuse('written with the other byte order')
-        close(u)
+        call restart_close(u,fin)
         return
       endif
 
@@ -2012,7 +2033,7 @@ contains
           write(line,'(a,i0,a,i0,1x,i0,1x,i0,a)')'unrecognised layout, size ',s, &
            ' bytes (a v2 file ends with LBRS; v1.1.2 sizes for this build: ',l1,l2,l3,')'
           call refuse(trim(line))
-          close(u)
+          call restart_close(u,fin)
           return
         endif
         cnt=0
@@ -2023,7 +2044,7 @@ contains
           read(u,pos=8_int64*nf*n+1_int64,iostat=ios,iomsg=msg)cnt
           if(ios/=0)call restart_fail(fin,'read',msg)
         endif
-        close(u)
+        call restart_close(u,fin)
         write(line,'(a,i0,a)')'v1.1.2 layout L',layout, &
          ': no identity, no step counter and no previous-step state'
         call notexact(trim(line))
@@ -2048,14 +2069,14 @@ contains
       if(t<RESTART_FIXED_BYTES+8 .or. int(t,int64)>s .or. mod(t,8)/=0)then
         write(line,'(a,i0,a)')'trailer length ',t,' is invalid'
         call refuse(trim(line))
-        close(u)
+        call restart_close(u,fin)
         return
       endif
       d=s-int(t,int64)
       allocate(w32(t/4))
       read(u,pos=d+1_int64,iostat=ios,iomsg=msg)w32
       if(ios/=0)call restart_fail(fin,'read',msg)
-      close(u)
+      call restart_close(u,fin)
       if(w32(5)/=t)then
         write(line,'(a,i0,a)')'trailer length ',t,' is invalid'
         call refuse(trim(line))
@@ -2390,7 +2411,7 @@ contains
         if(ios/=0)call restart_fail(fin,'open',msg)
         read(u,pos=rst_d0+1_int64,iostat=ios,iomsg=msg)rbuf
         if(ios/=0)call restart_fail(fin,'read',msg)
-        close(u)
+        call restart_close(u,fin)
 #ifdef MPI
       else
         call restart_mpiio_open(fin,.false.,fh)
@@ -2650,11 +2671,14 @@ contains
       implicit none
 
       logical :: lmissing
+      integer :: ios
+      character(len=256) :: msg
 
       lmissing=.false.
       if(myrank==0)then
         inquire(file=trim(dir_out)//trim(filenamevtk)//'_isfluid_'//trim(write_fmtnumb(0))// &
-         '.raw',exist=lmissing)
+         '.raw',exist=lmissing,iostat=ios,iomsg=msg)
+        if(ios/=0)call restart_fail(trim(dir_out),'inquire',msg)
         lmissing=.not. lmissing
       endif
       call or_world_l(lmissing)
