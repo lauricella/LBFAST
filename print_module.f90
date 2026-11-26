@@ -2070,7 +2070,9 @@ contains
 
       ! v2: format checks in the order of docs/RESTART.md
       t=tail(1)
-      if(t<RESTART_FIXED_BYTES+8 .or. int(t,int64)>s .or. mod(t,8)/=0)then
+      ! T is bounded by the largest legal trailer before anything is allocated
+      if(t<RESTART_FIXED_BYTES+8 .or. int(t,int64)>s .or. mod(t,8)/=0 .or. &
+       t>RESTART_FIXED_BYTES+4*(RESTART_MAX_NARR+mod(RESTART_MAX_NARR,2))+16*RESTART_MAX_NSCAL+8)then
         write(line,'(a,i0,a)')'trailer length ',t,' is invalid'
         call refuse(trim(line))
         call restart_close(u,fin)
