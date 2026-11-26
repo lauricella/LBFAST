@@ -82,7 +82,7 @@ module integrator_module
 #elif defined(CAPILLARYWAVE)
     print_capillary_wave,print_capillary_force_projection, &
 #endif
-    probe_loc,open_taylorgreen,print_taylorgreen,close_benchmark
+    probe_loc,open_taylorgreen,print_taylorgreen,close_benchmark,open_benchmark_append
     
    implicit none
 
@@ -174,7 +174,8 @@ contains
       ! Restart: output/restart.raw is validated before anything in the run directory is created
       ! or changed (a refusal stops every rank with exit status 2), and loaded only after the
       ! benchmark references have been taken from the initial condition; the diagnostic files
-      ! are opened after a successful load (docs/RESTART.md).
+      ! (benchmark .dat, phase_mass.dat) are opened for appending only after a successful load
+      ! (docs/RESTART.md).
       call set_dir_out
       step0=0
       if(lrestart) call restart_validate
@@ -261,7 +262,13 @@ contains
          ! warm start): the target is adopted from the loaded field
          call phase_mass_seed(phifields_flip)
 #endif
-         if(lprint .and. lraw)call restart_isfluid_frame
+         if(lprint)then
+            if(lraw)call restart_isfluid_frame
+#if defined(TAYLORGREEN) || defined(LAMBTEST) || defined(LAPLACE) || defined(CAPILLARYWAVE)
+            ! the benchmark file continues: opened for appending, no row at the loaded step
+            call open_benchmark_append(142)
+#endif
+         endif
       endif
        
       ! Fill the halos of the initial phase field and moments before the first time step.
