@@ -4218,6 +4218,27 @@ contains
 
    end subroutine check_mpiio
 
+   ! After a collective read or write: MPI_Get_count of the status must equal the number of
+   ! elements requested, so that a short transfer is an error (F16) like a failed call.
+   subroutine check_mpiio_count(status,etype,expected,what,fname)
+
+      implicit none
+
+      integer, dimension(MPI_STATUS_SIZE), intent(in) :: status
+      integer, intent(in) :: etype,expected
+      character(len=*), intent(in) :: what,fname
+      integer :: cnt,ierr
+
+      call MPI_Get_count(status,etype,cnt,ierr)
+      call check_mpiio(ierr,what,fname)
+      if(cnt/=expected)then
+        write(6,'(a,i0,a,i0,a,i0,a)')'RESTART ERROR: '//trim(fname)//': '//trim(what)// &
+         ' failed: ',cnt,' of ',expected,' elements transferred (rank ',myrank,')'
+        call restart_abort()
+      endif
+
+   end subroutine check_mpiio_count
+
    ! Delete fname (a stale temporary file); called by rank 0 only.
    subroutine restart_mpiio_delete(fname)
 
@@ -4292,16 +4313,20 @@ contains
       real(kind=4), dimension(nx,ny,nz), intent(inout) :: buf
       character(len=*), intent(in) :: fname
       integer :: ierr,ftype
+      integer, dimension(MPI_STATUS_SIZE) :: status
 
       call restart_mpiio_view(fh,disp,MPI_REAL,gsizes,lsizes,myoffset,ftype,fname)
       if(lwrite)then
-        call MPI_File_write_all(fh,buf,nx*ny*nz,MPI_REAL,MPI_STATUS_IGNORE,ierr)
+        call MPI_File_write_all(fh,buf,nx*ny*nz,MPI_REAL,status,ierr)
         call check_mpiio(ierr,'write',fname)
+        call check_mpiio_count(status,MPI_REAL,nx*ny*nz,'write',fname)
       else
-        call MPI_File_read_all(fh,buf,nx*ny*nz,MPI_REAL,MPI_STATUS_IGNORE,ierr)
+        call MPI_File_read_all(fh,buf,nx*ny*nz,MPI_REAL,status,ierr)
         call check_mpiio(ierr,'read',fname)
+        call check_mpiio_count(status,MPI_REAL,nx*ny*nz,'read',fname)
       endif
       call MPI_Type_free(ftype,ierr)
+      call check_mpiio(ierr,'type',fname)
 
    end subroutine restart_mpiio_r4
 
@@ -4316,16 +4341,20 @@ contains
       real(kind=8), dimension(nx,ny,nz), intent(inout) :: buf
       character(len=*), intent(in) :: fname
       integer :: ierr,ftype
+      integer, dimension(MPI_STATUS_SIZE) :: status
 
       call restart_mpiio_view(fh,disp,MPI_DOUBLE_PRECISION,gsizes,lsizes,myoffset,ftype,fname)
       if(lwrite)then
-        call MPI_File_write_all(fh,buf,nx*ny*nz,MPI_DOUBLE_PRECISION,MPI_STATUS_IGNORE,ierr)
+        call MPI_File_write_all(fh,buf,nx*ny*nz,MPI_DOUBLE_PRECISION,status,ierr)
         call check_mpiio(ierr,'write',fname)
+        call check_mpiio_count(status,MPI_DOUBLE_PRECISION,nx*ny*nz,'write',fname)
       else
-        call MPI_File_read_all(fh,buf,nx*ny*nz,MPI_DOUBLE_PRECISION,MPI_STATUS_IGNORE,ierr)
+        call MPI_File_read_all(fh,buf,nx*ny*nz,MPI_DOUBLE_PRECISION,status,ierr)
         call check_mpiio(ierr,'read',fname)
+        call check_mpiio_count(status,MPI_DOUBLE_PRECISION,nx*ny*nz,'read',fname)
       endif
       call MPI_Type_free(ftype,ierr)
+      call check_mpiio(ierr,'type',fname)
 
    end subroutine restart_mpiio_r8
 
@@ -4342,16 +4371,20 @@ contains
       integer(kind=1), dimension(ls(1),ls(2),ls(3)), intent(inout) :: buf
       character(len=*), intent(in) :: fname
       integer :: ierr,ftype
+      integer, dimension(MPI_STATUS_SIZE) :: status
 
       call restart_mpiio_view(fh,disp,MPI_BYTE,gs,ls,st,ftype,fname)
       if(lwrite)then
-        call MPI_File_write_all(fh,buf,ls(1)*ls(2)*ls(3),MPI_BYTE,MPI_STATUS_IGNORE,ierr)
+        call MPI_File_write_all(fh,buf,ls(1)*ls(2)*ls(3),MPI_BYTE,status,ierr)
         call check_mpiio(ierr,'write',fname)
+        call check_mpiio_count(status,MPI_BYTE,ls(1)*ls(2)*ls(3),'write',fname)
       else
-        call MPI_File_read_all(fh,buf,ls(1)*ls(2)*ls(3),MPI_BYTE,MPI_STATUS_IGNORE,ierr)
+        call MPI_File_read_all(fh,buf,ls(1)*ls(2)*ls(3),MPI_BYTE,status,ierr)
         call check_mpiio(ierr,'read',fname)
+        call check_mpiio_count(status,MPI_BYTE,ls(1)*ls(2)*ls(3),'read',fname)
       endif
       call MPI_Type_free(ftype,ierr)
+      call check_mpiio(ierr,'type',fname)
 
    end subroutine restart_mpiio_i1
 
