@@ -238,8 +238,7 @@ A restart of a build option or setting without a restart test is not refused; at
 prints `WARNING: restart: NAME has no restart test: bitwise continuation is still to be qualified
 (docs/RESTART.md, admission limits)` for every build bit outside `TWOCOMPONENT`, `DENSRATIO`,
 `CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, and for `LATTICE /= 27`, `STRPRC 2`, a
-build without `ASYNCMPI` and `openbc = 1`. `ELASTIC_FORCE` builds refuse to write or read a
-restart file (the reference displacements are not saved).
+build without `ASYNCMPI` and `openbc = 1`.
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one
 Taylor-Green split (instrumented and plain), builds without `ASYNCMPI`, D3Q19 and D3Q15

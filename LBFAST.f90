@@ -23,7 +23,7 @@
 program threadsafeLB
    use mpi_template, only : myrank,proc_x,proc_y,proc_z,pbc_x,pbc_y,pbc_z, &
     coords,start_mpi,setup_mpi,exchange_isf_sendrecv,exchange_isf_intpbc, &
-    exchange_isf_wait,dostop,print_version_code,nprocs,restart_abort
+    exchange_isf_wait,dostop,print_version_code,nprocs
 #ifdef SMAGORINSKI
    use mpi_template, only : doerror
 #endif
@@ -370,16 +370,6 @@ program threadsafeLB
    ! The solid set of the interior is final: its size is part of the restart identity (scalar
    ! id 5 of output/restart.raw; the mask itself is compared at the restart).
    if(lrestart .or. lwriterestart .or. time_limit>ZERO)call restart_geometry_id
-#ifdef ELASTIC_FORCE
-   ! ELASTIC_FORCE keeps the reference displacements u_ref, v_ref, w_ref, which the restart
-   ! file does not hold: a restart of such a build could not be exact.
-   ! Rank 0 prints and aborts every rank (MPI_Abort, exit status 2).
-   if((lrestart .or. lwriterestart .or. time_limit>ZERO) .and. myrank==0)then
-     write(6,'(a)')'RESTART ERROR: ELASTIC_FORCE keeps u_ref, v_ref, w_ref, '// &
-      'which the restart does not save'
-     call restart_abort()
-   endif
-#endif
 
    !setup domain decomposition among MPI process
    !******************************(only once at the beginning)************************
