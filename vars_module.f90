@@ -361,6 +361,12 @@ module vars
    ! squared lattice speed of sound, cs^2 = 1/3 for the three lattices, and its inverse
    real(kind=db), parameter :: cssq=real(1.d0/3.d0,kind=db)
    real(kind=db), parameter :: invcssq=real(3.d0,kind=db)
+#ifdef SMAGORINSKI
+   ! SMAGORINSKI: smago_c2 = (C_s Delta)^2 of the eddy viscosity nu_t = smago_c2*|S|, Delta = one lattice
+   ! spacing; 0.053 corresponds to C_s = 0.230. No wall damping. Admission is checked in LBFAST.f90 after
+   ! setup_face_conditions (no open faces; with DENSRATIO only rho_r = rho_b).
+   real(kind=db), parameter :: smago_c2=real(0.053d0,kind=db)
+#endif
 
    ! Lattice velocity sets, selected by LATTICE (15, 19 or 27) in defines.h. nlinks is the number of
    ! moving directions; ex, ey, ez are the integer components of the velocities c_l, l = 0..nlinks,

@@ -210,6 +210,28 @@ incompressible-interface formulation is enabled automatically through
 `INTERFACE_INCOMP`. When the `DOXDMF` macro is defined, XDMF metadata file 
 is also written for each raw output file (see below).
 
+`#define SMAGORINSKI` adds the Smagorinsky eddy viscosity
+$`\nu_t = (C_s\Delta)^2 |S|`$, with $`|S| = \sqrt{2 S:S}`$, to the molecular
+viscosity (`visc1`, or the local two-component viscosity). The strain rate
+comes from the force-shifted non-equilibrium second-order moment,
+$`\Pi^{neq} = -2 c_s^2 \tau S`$, through
+$`Q = \sqrt{\Pi^{neq}:\Pi^{neq}/2} = c_s^2 \tau |S|`$. At every node and time
+step the local equation $`|S| (c_s^2/2 + \nu + (C_s\Delta)^2 |S|) = Q`$ is
+solved in closed form, where $`\nu`$ is the molecular viscosity, then
+$`\tau = \nu_{eff}/c_s^2 + 1/2`$ with $`\nu_{eff} = \nu + (C_s\Delta)^2 |S|`$. This is the
+closure of the generalized-Newtonian rheology of ASTER-LB (commit b100bd63,
+`docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md`, sections 4-6),
+applied to the Smagorinsky law. $`(C_s\Delta)^2 = 0.053`$ ($`C_s = 0.23`$,
+$`\Delta`$ = one lattice spacing) is the parameter `smago_c2` in
+`vars_module.f90`; there is no wall damping. Limits: runs with `openbc=1` stop
+at start-up, also in builds without `INTERNAL_OBSTACLES`, where `openbc=1` has
+no other effect; with `DENSRATIO`, only `rho_r = rho_b` is admitted (start-up
+check); the closure keeps no state, so the output and restart files are
+unchanged; two-component runs were validated on a two-layer channel at equal
+densities. Results obtained with versions up to v1.1.2 used a wrong closure:
+one third of the molecular viscosity (`visc1/3`, or one third of the local
+two-component viscosity) and a wrong eddy term.
+
 Benchmark-specific configurations are also controlled by macros in `defines.h`.
 
 | Macro | Purpose |

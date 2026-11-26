@@ -326,6 +326,10 @@ precision unless stated otherwise. Only round-off differences were found:
 | Taylor--Green `128^3`, single precision | D3Q15, D3Q19 | 2000 | `1.2e-4` |
 | Taylor--Green `128^3`, single precision | high-order D3Q27 | 2000 | `1.3e-4` |
 
+The `SMAGORINSKI` row compares two implementations of the closure as it was up
+to v1.1.2; the closure was corrected afterwards (see the `SMAGORINSKI`
+paragraph of the README).
+
 The relative difference is the largest absolute difference of each moment
 field divided by the largest magnitude of that field. In the Poiseuille cases
 it refers to the nonzero fields `w`, `pzz`, and `pxz`. The fields that vanish

@@ -24,6 +24,9 @@ program threadsafeLB
    use mpi_template, only : myrank,proc_x,proc_y,proc_z,pbc_x,pbc_y,pbc_z, &
     coords,start_mpi,setup_mpi,exchange_isf_sendrecv,exchange_isf_intpbc, &
     exchange_isf_wait,dostop,print_version_code,nprocs,restart_abort
+#ifdef SMAGORINSKI
+   use mpi_template, only : doerror
+#endif
 #ifdef _OPENACC
    use openacc
 #endif
@@ -276,6 +279,18 @@ program threadsafeLB
    ! the checks and constants of the face-wall closure
    call set_face_wetting
 #endif
+#ifdef SMAGORINSKI
+   ! SMAGORINSKI admission. Open faces are refused, as ASTER-LB refuses its strain-dependent viscosity with open
+   ! boundaries: bcs3D rebuilds the face populations with the molecular relaxation rate. With DENSRATIO only
+   ! rho_r = rho_b is admitted (an LBFAST rule; ASTER-LB admits unit densities only): the interfacial viscous
+   ! force of the moment kernels uses the molecular viscosity and is proportional to rho_r - rho_b, so it
+   ! vanishes; smago_c2 = 0 is the molecular closure itself.
+   if(openbc/=0)call doerror(6,'ERROR: SMAGORINSKI is not available with openbc=1')
+#ifdef DENSRATIO
+   if(smago_c2/=ZERO .and. rho_r/=rho_b)call doerror(6, &
+    'ERROR: SMAGORINSKI with DENSRATIO requires rho_r = rho_b')
+#endif
+#endif
      
 
    ! start diagnostic if requested
@@ -512,6 +527,10 @@ program threadsafeLB
       write(6,'(a,g16.8)') 'fy',fy
       write(6,'(a,g16.8)') 'fz',fz
       write(6,'(a,g16.8)') 'cssq',cssq
+#ifdef SMAGORINSKI
+      write(6,'(a,g16.8)') 'smago_c2',smago_c2
+      write(6,'(a,g16.8)') 'C_s',sqrt(smago_c2)
+#endif
       
       write(6,'(a,g16.8)') 'rho_r',rho_r
       write(6,'(a,g16.8)') 'rho_b',rho_b
