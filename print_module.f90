@@ -1158,7 +1158,7 @@ contains
    ! DENSRATIO, the other phi buffer (401) with TWOCOMPONENT and INTERNAL_OBSTACLES (the
    ! obstacle ghosts of phi have memory); lrestart_full writes both buffers whole.
    ! Scalar ids: 1 phase-mass target, 2 BCPHIFLUX inflow, 3 wettab_r (TWOCOMPONENT and
-   ! INTERNAL_OBSTACLES); 4 reserved for smago_c2; 5 number of solid interior nodes; 11-34
+   ! INTERNAL_OBSTACLES); 4 smago_c2 (SMAGORINSKI); 5 number of solid interior nodes; 11-34
    ! open-boundary values (INTERNAL_OBSTACLES, openbc = 1); 41-55 the physical parameters
    ! read in the time step (visc1, fx, fy, fz; visc2, tau_diff, sigma, width; rho_r, rho_b;
    ! A_rep, cosOppT, q_th; mu_max, Ks).
@@ -1436,6 +1436,10 @@ contains
       call add(1,real(global_phi_sum_ini,real64))
       call add(2,real(global_phi_change,real64))
       call add(3,real(wettab_r,real64))
+#endif
+#ifdef SMAGORINSKI
+      ! the Smagorinsky constant (C_s Delta)^2, a compile-time parameter
+      call add(4,real(smago_c2,real64))
 #endif
       call add(5,real(restart_geo_nsolid,real64))
 #ifdef INTERNAL_OBSTACLES
@@ -2269,6 +2273,17 @@ contains
           call notexact('wettab_r: file '//rst_r2s(svals(k))//', input '//rst_r2s(esvals(a)))
         endif
       enddo
+      ! X14: the Smagorinsky constant, required only by a SMAGORINSKI build (a file of another
+      ! build differs in the build bits, X4)
+      do a=1,enscal
+        if(esids(a)/=4)cycle
+        k=sfind(4)
+        if(k==0)then
+          call notexact('smago_c2 (scalar id 4) is not in the file')
+        elseif(differ(svals(k),esvals(a)))then
+          call notexact('smago_c2: file '//rst_r2s(svals(k))//', this build '//rst_r2s(esvals(a)))
+        endif
+      enddo
       needold=.false.
       needphi=.false.
       needtarget=.false.
@@ -2508,6 +2523,8 @@ contains
       qmask=ibset(qmask,3)
       qmask=ibset(qmask,4)
       qmask=ibset(qmask,11)
+      ! SMAGORINSKI: Taylor-Green split runs qualified (constant checked by X14)
+      qmask=ibset(qmask,6)
       do b=0,14
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
       enddo

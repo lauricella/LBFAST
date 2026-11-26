@@ -136,7 +136,7 @@ variable):
 | 1 | `global_phi_sum_ini`, the phase-mass target | `TWOCOMPONENT` and `INTERNAL_OBSTACLES` |
 | 2 | `global_phi_change`, the BCPHIFLUX inflow since the start | same |
 | 3 | `wettab_r` | same |
-| 4 | reserved for the Smagorinsky constant `smago_c2` | not written yet |
+| 4 | `smago_c2`, the Smagorinsky constant `(C_s Delta)^2` (a compile-time parameter, `vars_module.f90`) | `SMAGORINSKI` |
 | 5 | number of solid interior nodes | always |
 | 11-34 | open-boundary values: `10 + 4*(f-1) + q`, face `f` = x-, x+, y-, y+, z-, z+, `q` = 1 pressure, 2-4 `u v w` | `INTERNAL_OBSTACLES` and `openbc = 1` |
 | 41-44 | `visc1`, `fx`, `fy`, `fz` | always |
@@ -197,6 +197,7 @@ failing check prints `RESTART NOT EXACT: ` and:
 | X11 | `previous-step velocity (array ids 202-204) is not in the file`; `other phase-field buffer (array id 401) is not in the file` |
 | X12 | `Lagrange target (scalar ids 1-2) is not in the file` |
 | X13 | `geometry: file N solid nodes, this run M`; `geometry: K nodes differ from the file (first at gi,gj,gk)` |
+| X14 | `smago_c2: file A, this build B` or `smago_c2 (scalar id 4) is not in the file` (only in a `SMAGORINSKI` build; without `SMAGORINSKI` id 4 is neither written nor required, and a `SMAGORINSKI` file differs in the build bits, X4) |
 | X15 | `v1.1.2 layout LN: no identity, no step counter and no previous-step state` |
 | X16 | `physical parameter NAME: file A, this run B` or `physical parameter NAME is not in the file` |
 
@@ -236,7 +237,7 @@ written is format 2.
 A restart of a build option or setting without a restart test is not refused; at load rank 0
 prints `WARNING: restart: NAME has no restart test: bitwise continuation is still to be qualified
 (docs/RESTART.md, admission limits)` for every build bit outside `TWOCOMPONENT`, `DENSRATIO`,
-`CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, and for `LATTICE /= 27`, `STRPRC 2`, a
+`CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, and for `LATTICE /= 27`, `STRPRC 2`, a
 build without `ASYNCMPI` and `openbc = 1`. `ELASTIC_FORCE` builds refuse to write or read a
 restart file (the reference displacements are not saved).
 
@@ -246,8 +247,9 @@ Taylor-Green split (instrumented and plain), builds without `ASYNCMPI`, D3Q19 an
 planes are interior nodes and their `phi` is held by array 401; values checked by X8, no test
 input), `BCPHIFLUX` (inflow saved as scalar 2; compiled), `BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`,
 `MULTIHIT`, `BUOYANCY_FORCING`, `IMPOSED_PRESSURE_GRADIENT`, `WETTABILITY` (no state of their own
-by reading; `REPULSIVE_FLUX` and `MULTIHIT` compiled), `SMAGORINSKI` (compiled; its constant is not
-yet recorded), `CAPILLARYWAVE` (its first rate after a restart is 0 by design), multi-node runs,
+by reading; `REPULSIVE_FLUX` and `MULTIHIT` compiled), `SMAGORINSKI` beyond Taylor-Green (no state
+of its own: the eddy viscosity is recomputed from the moments in every step; the constant is
+checked by X14), `CAPILLARYWAVE` (its first rate after a restart is 0 by design), multi-node runs,
 `lweakscaling`, `lreadinit` (the restart replaces the read fields), F16 on an MPI-IO data read
 (short transfers are detected by `MPI_Get_count`, but not provoked in a test), X8. The benchmark
 references at a restart are computed from the initial condition without the pre-loop wall ghosts
@@ -287,7 +289,8 @@ correction interval).
 | unsaved parts of the buffers and halos poisoned with NaN after the load | bitwise, no non-finite value at a fluid node; poisoning the saved previous-step velocity instead makes the run diverge | - |
 | previous-step velocity or other `phi` buffer dropped from the file (warm start) | the run differs from the uninterrupted one | - |
 | `384^3` Taylor-Green on two ranks, 4- and 8-byte files (2.27 GB, 4.54 GB) | sizes as in section 3, counters on both ranks, split runs bitwise, `nsteps = 0` rewrites byte-identical on two ranks and on one rank (serial stream I/O beyond `2^31` bytes) | split run with 4-byte storage (2.27 GB): final restart file byte-identical |
-| refusals F1-F13, F15, F17 and F16 (open and forced read failure; not on an MPI-IO data read), X1-X7, X9-X13, X15, X16 (X8 not tested; X14 does not exist yet), on one and two ranks | exit status 2, exactly the expected `RESTART` lines, every file of the run directory unchanged; `lrestart_exact = .false.` continues with one `RESTART NOT EXACT` line per difference | the `v1.1.2` migration: refused by default, read with its warnings with `.false.`, next file format 2 |
+| refusals F1-F13, F15, F17 and F16 (open and forced read failure; not on an MPI-IO data read), X1-X7, X9-X16 (X8 not tested), on one and two ranks | exit status 2, exactly the expected `RESTART` lines, every file of the run directory unchanged; `lrestart_exact = .false.` continues with one `RESTART NOT EXACT` line per difference | the `v1.1.2` migration: refused by default, read with its warnings with `.false.`, next file format 2 |
+| `SMAGORINSKI` (Taylor-Green, 1 rank and 1x1x2) | - | split runs: restart file, every `.dat` file and frames byte-identical; scalar 4 written and read; a file with another `smago_c2` refused (X14), continued with one `RESTART NOT EXACT` line with `lrestart_exact = .false.`; a `SMAGORINSKI` file refused by a build without it (X4) |
 | fresh runs (no restart) | fields, frames and `.dat` files bit-identical to the code before this change | - |
 
 The `obst` deck holds NaN that no fluid node reads and that every version writes: in the restart
