@@ -289,6 +289,7 @@ contains
 	  real(kind=db) :: grad_bc_x,grad_bc_y,grad_bc_z
 	  real(kind=db) :: grad_tan_mag,sin_theta,cos_theta,dphi_dn
       integer :: link_dist2,nei_x,nei_y,nei_z,donor_x,donor_y,donor_z
+      logical :: found_donor
     
       i = (blockIdx%x-1) * TILE_DIMx + threadIdx%x
       j = (blockIdx%y-1) * TILE_DIMy + threadIdx%y
@@ -370,6 +371,7 @@ contains
 	  best_shift_x = 0.0_db
 	  best_shift_y = 0.0_db
 	  best_shift_z = 0.0_db
+	  found_donor  = .false.
 	 
 	  do link_id = 1, nlinks
 
@@ -401,6 +403,7 @@ contains
 		link_score = (link_shift_x*wall_nx + link_shift_y*wall_ny + link_shift_z*wall_nz) * link_scale
 
 		if (link_score > best_score) then
+		   found_donor  = .true.
 		   best_score   = link_score
 		   donor_x      = nei_x
 		   donor_y      = nei_y
@@ -412,8 +415,8 @@ contains
 
 	  end do
 
-	  ! fallback: skip
-	  if (donor_x==0 .or. donor_y==0 .or. donor_z==0) return
+	  ! fallback: skip when no neighbour is fluid (a donor at local index 0, a halo node, is valid)
+	  if (.not. found_donor) return
 
 
 	  ! ----------------------------------------------------

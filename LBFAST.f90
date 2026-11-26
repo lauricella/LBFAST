@@ -41,7 +41,7 @@ program threadsafeLB
     get_totram
    
    use initial_condts, only: initial_conditions_all
-   use bcs3D, only: setup_face_conditions
+   use bcs3D, only: setup_face_conditions,set_face_wetting,check_wall_geometry
    use stat_module, only: compare_benchmark
    implicit none
    
@@ -273,6 +273,10 @@ program threadsafeLB
 
    ! check the face inputs (openbc) and echo the open faces
    call setup_face_conditions
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+   ! wetting faces of the phase field (facewall_bits): the non-periodic faces with openbc = 0
+   call set_face_wetting
+#endif
      
 
    ! start diagnostic if requested
@@ -380,7 +384,31 @@ program threadsafeLB
    call exchange_isf_sendrecv
    call exchange_isf_intpbc
    call exchange_isf_wait
-   
+
+#if defined(INTERNAL_OBSTACLES)
+   ! The halo layers beyond a non-periodic outer face are filled by no exchange and keep
+   ! isfluid = 1: mark them solid, tangential halo columns included (ASTER-LB
+   ! wall_wetting_m::mark_exterior_solid). Left fluid, they would cancel the wall normal of the
+   ! face nodes (opposite links) and the contact-angle ghost would never be written there.
+   ! The -1 marks above are unaffected: the face plane itself is already solid.
+   if(pbc_x==0)then
+     if(coords(1)==0)        isfluid(lbound(isfluid,1):0,:,:)=0
+     if(coords(1)==proc_x-1) isfluid(nx+1:ubound(isfluid,1),:,:)=0
+   endif
+   if(pbc_y==0)then
+     if(coords(2)==0)        isfluid(:,lbound(isfluid,2):0,:)=0
+     if(coords(2)==proc_y-1) isfluid(:,ny+1:ubound(isfluid,2),:)=0
+   endif
+   if(pbc_z==0)then
+     if(coords(3)==0)        isfluid(:,:,lbound(isfluid,3):0)=0
+     if(coords(3)==proc_z-1) isfluid(:,:,nz+1:ubound(isfluid,3))=0
+   endif
+#endif
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+   ! fail-closed check of the wall normals and donors of the solid boundary nodes (ASTER-LB
+   ! solid_geometry_m): stops if a face-wall node has a degenerate normal or no fluid donor
+   call check_wall_geometry
+#endif
    
    !*************************************initial conditions ************************
    ! flip and flop are set for step 0 because driver_read_init_raw uses them to choose the buffer

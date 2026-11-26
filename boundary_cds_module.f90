@@ -90,6 +90,163 @@ contains
    end subroutine setup_face_conditions
 
    !***************************************************
+   subroutine set_face_wetting
+      ! Wetting faces of the phase field: facewall_bits gets bit f-1 for every face f (order of
+      ! setup_face_conditions) that is a non-periodic wall, i.e. every non-periodic face with
+      ! openbc = 0; with openbc = 1 the non-periodic faces are open and keep the zero-gradient copy
+      ! of phi (bcs_mesoscopic_phifields). Called once by the main program after
+      ! setup_face_conditions, on every rank, with TWOCOMPONENT and INTERNAL_OBSTACLES.
+      implicit none
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      facewall_bits=0
+      if(openbc==0)then
+        if(pbc_x==0)facewall_bits=ior(facewall_bits,3)      ! faces 1 x-rear, 2 x-front
+        if(pbc_y==0)facewall_bits=ior(facewall_bits,12)     ! faces 3 y-rear, 4 y-front
+        if(pbc_z==0)facewall_bits=ior(facewall_bits,48)     ! faces 5 z-rear, 6 z-front
+      endif
+      if(myrank==0 .and. facewall_bits/=0)write(6,'(a,b6.6)') &
+       'face walls (bits z+ z- y+ y- x+ x-): ',facewall_bits
+#endif
+   end subroutine set_face_wetting
+
+   !***************************************************
+   integer function face_plane_dir_host(gi,gj,gk,lxg,lyg,lzg,bits)
+      ! Face (1 x-rear gi=1, 2 x-front gi=lx, 3 y-rear, 4 y-front, 5 z-rear, 6 z-front) among the
+      ! faces set in bits that holds the global node; 0 on none of them or on two or three
+      ! (edges, corners). Keep identical to face_plane_dir (lb_cuda_boundary_module.f90).
+      implicit none
+      integer, intent(in) :: gi,gj,gk,lxg,lyg,lzg,bits
+      integer :: f,nf
+      f=0; nf=0
+      if(iand(bits,1)/=0 .and. gi==1)  then; f=1; nf=nf+1; endif
+      if(iand(bits,2)/=0 .and. gi==lxg)then; f=2; nf=nf+1; endif
+      if(iand(bits,4)/=0 .and. gj==1)  then; f=3; nf=nf+1; endif
+      if(iand(bits,8)/=0 .and. gj==lyg)then; f=4; nf=nf+1; endif
+      if(iand(bits,16)/=0 .and. gk==1) then; f=5; nf=nf+1; endif
+      if(iand(bits,32)/=0 .and. gk==lzg)then; f=6; nf=nf+1; endif
+      face_plane_dir_host=0
+      if(nf==1)face_plane_dir_host=f
+   end function face_plane_dir_host
+
+   !***************************************************
+   subroutine check_wall_geometry
+      ! Fail-closed check of the wall geometry (ASTER-LB solid_geometry_m: degenerate normal and
+      ! missing donor stop), run once on the host after the isfluid halo is complete. For every
+      ! owned solid node (isfluid = 0) with at least one non-solid neighbour over the links of the
+      ! lattice, as PHI_int_boundary_kernel sees it:
+      !   normal  n_w = -sum s_l c_l over the neighbours with isfluid /= 0 (s_l = 1, 1/2, 1/3 for
+      !           squared link lengths 1, 2, 3), degenerate if |n_w| < 1e-14, the eps_norm below
+      !           which the kernel returns without writing the ghost;
+      !   donor   a neighbour with |isfluid| = 1.
+      ! A face-wall node lies on exactly one wall face of facewall_bits and its inward neighbour
+      ! (the donor of the face closure) is fluid; every other boundary solid node is counted as
+      ! an edge or corner (on two or three non-periodic face planes), another face-plane node
+      ! (openbc = 1, or inward neighbour not fluid) or an obstacle node (on no face plane).
+      ! A degenerate normal or a missing donor stops the run on a face-wall node (the halo beyond
+      ! the face is not solid) and is only reported on the other nodes (thin obstacles from
+      ! isfluid.raw may have them).
+      implicit none
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      integer :: nface,dface,eface,noth,doth,eoth,nedge,nfpl,nobst
+      integer :: f,a,s,l,ii,jj,kk,ldist,nplanes,geobits
+      integer, dimension(3) :: dvec
+      real(kind=db) :: sc,wnx,wny,wnz
+      logical :: lnb,ldonor,ldeg
+      nface=0; dface=0; eface=0; noth=0; doth=0; eoth=0; nedge=0; nfpl=0; nobst=0
+      geobits=0
+      if(pbc_x==0)geobits=ior(geobits,3)
+      if(pbc_y==0)geobits=ior(geobits,12)
+      if(pbc_z==0)geobits=ior(geobits,48)
+      do k=1,nz
+        gk=nz*coords(3)+k
+        do j=1,ny
+          gj=ny*coords(2)+j
+          do i=1,nx
+            gi=nx*coords(1)+i
+            if(isfluid(i,j,k)/=0)cycle
+            lnb=.false.; ldonor=.false.
+            wnx=ZERO; wny=ZERO; wnz=ZERO
+            do l=1,nlinks
+              ldist=ex(l)*ex(l)+ey(l)*ey(l)+ez(l)*ez(l)
+              if(ldist==0)cycle
+              ii=i+ex(l); jj=j+ey(l); kk=k+ez(l)
+              if(isfluid(ii,jj,kk)==0)cycle
+              lnb=.true.
+              if(abs(isfluid(ii,jj,kk))==1)ldonor=.true.
+              if(ldist==1)then
+                sc=ONE
+              elseif(ldist==2)then
+                sc=0.5_db
+              else
+                sc=ONE/3.0_db
+              endif
+              wnx=wnx-sc*real(ex(l),kind=db)
+              wny=wny-sc*real(ey(l),kind=db)
+              wnz=wnz-sc*real(ez(l),kind=db)
+            enddo
+            if(.not. lnb)cycle
+            ldeg=sqrt(wnx*wnx+wny*wny+wnz*wnz) < 1.0e-14_db
+            ! face-wall node: on one wall face, inward neighbour fluid
+            f=face_plane_dir_host(gi,gj,gk,lx,ly,lz,facewall_bits)
+            if(f/=0)then
+              a=(f+1)/2
+              s=1
+              if(mod(f,2)==1)s=-1
+              dvec=(/i,j,k/)
+              dvec(a)=dvec(a)-s
+              if(abs(isfluid(dvec(1),dvec(2),dvec(3)))/=1)f=0
+            endif
+            if(f/=0)then
+              nface=nface+1
+              if(ldeg)dface=dface+1
+              if(.not. ldonor)eface=eface+1
+            else
+              noth=noth+1
+              if(ldeg)doth=doth+1
+              if(.not. ldonor)eoth=eoth+1
+              nplanes=0
+              if(iand(geobits,1)/=0 .and. gi==1)nplanes=nplanes+1
+              if(iand(geobits,2)/=0 .and. gi==lx)nplanes=nplanes+1
+              if(iand(geobits,4)/=0 .and. gj==1)nplanes=nplanes+1
+              if(iand(geobits,8)/=0 .and. gj==ly)nplanes=nplanes+1
+              if(iand(geobits,16)/=0 .and. gk==1)nplanes=nplanes+1
+              if(iand(geobits,32)/=0 .and. gk==lz)nplanes=nplanes+1
+              if(nplanes>=2)then
+                nedge=nedge+1
+              elseif(nplanes==1)then
+                nfpl=nfpl+1
+              else
+                nobst=nobst+1
+              endif
+            endif
+          enddo
+        enddo
+      enddo
+      call sum_world_int(nface)
+      call sum_world_int(dface)
+      call sum_world_int(eface)
+      call sum_world_int(noth)
+      call sum_world_int(doth)
+      call sum_world_int(eoth)
+      call sum_world_int(nedge)
+      call sum_world_int(nfpl)
+      call sum_world_int(nobst)
+      if(myrank==0)then
+        write(6,'(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a)')'wall geometry: face nodes ',nface, &
+         ' (degenerate ',dface,', no donor ',eface,'); other boundary solid nodes ',noth, &
+         ' (degenerate ',doth,', no donor ',eoth,')'
+        write(6,'(a,i0,a,i0,a,i0)')'  other boundary solid nodes: edges and corners ',nedge, &
+         ', other face-plane nodes ',nfpl,', obstacle nodes ',nobst
+        if(doth+eoth>0)write(6,'(a)')'WARNING: boundary solid nodes outside the face walls '// &
+         'with a degenerate normal or no fluid donor keep the phi value they have'
+        call flush(6)
+      endif
+      if(dface+eface>0)call doerror(6,'ERROR: face-wall geometry: degenerate wall normal '// &
+       'or missing donor (halo beyond a face not solid?)')
+#endif
+   end subroutine check_wall_geometry
+
+   !***************************************************
    ! bcs_mesoscopic_hfields: called after the fused kernel (with INTERNAL_OBSTACLES) with
    ! hfields_in = hfields_flip (pre-collision moments), hfields_out = hfields_flop (moments
    ! accumulated at t+1) and phifields_s = phifields_flip.

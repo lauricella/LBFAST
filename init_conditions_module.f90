@@ -2,7 +2,8 @@
 module initial_condts
 
    use vars
-   use mpi_template, only: coords,myoffset,sum_world_float,dostop,myrank
+   use mpi_template, only: coords,myoffset,sum_world_float,dostop,myrank, &
+    pbc_x,pbc_y,pbc_z
    use stat_module, only: Ekin0,Ekin, &
 #if defined(LAMBTEST) && defined(TWOCOMPONENT)   
     lamb_A,lamb_visc, &
@@ -72,6 +73,12 @@ contains
     invdim(1) = ONE/real(lx,kind=db)
     invdim(2) = ONE/real(ly,kind=db)
     invdim(3) = ONE/real(lz,kind=db)
+    ! the minimum image is taken along the periodic directions only: with a wall, the part of a
+    ! sphere that lies beyond it must not reappear at the opposite wall (pbc_images leaves an
+    ! axis with invdim = 0 unshifted)
+    if(pbc_x==0)invdim(1) = ZERO
+    if(pbc_y==0)invdim(2) = ZERO
+    if(pbc_z==0)invdim(3) = ZERO
        
       !*************************************initial conditions ************************
       
@@ -670,7 +677,8 @@ contains
      
    endsubroutine
    
-    ! Minimum-image displacement in the periodic box; aaa holds 1/lx, 1/ly, 1/lz.
+    ! Minimum-image displacement in the periodic box; aaa holds 1/lx, 1/ly, 1/lz, or 0 along a
+    ! non-periodic direction (no image there).
     subroutine pbc_images(aaa,xxs,xout)
       real(kind=db), dimension(3), intent(in) :: aaa,xxs
       real(kind=db), dimension(3), intent(out) :: xout

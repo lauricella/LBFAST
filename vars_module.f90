@@ -850,6 +850,10 @@ module vars
    ! bcs_mesoscopic_phifields): llagrange switches it on, lagrange_every is the step interval
    logical :: llagrange=.true.
    integer :: lagrange_every=100
+   ! wetting faces of the phase field (bcs3D set_face_wetting): bit f-1 set for face f (1 x-rear,
+   ! 2 x-front, 3 y-rear, 4 y-front, 5 z-rear, 6 z-front) when that face is a non-periodic wall
+   ! (openbc = 0)
+   integer :: facewall_bits=0
    real(kind=db) :: mymemory,totmemory
    real(kind=db) :: uwall
    real(kind=db) :: rrx,rry,rrz
