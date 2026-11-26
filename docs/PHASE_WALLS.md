@@ -108,8 +108,11 @@ The correction follows ASTER-LB's phase-mass projection (its D3Q19 phase path):
 
 - target `M_target`: the real64 sum of `phi` over the fluid nodes of the actual initial field,
   taken once before the time loop, after `lreadinit` if used (plus, with `BCPHIFLUX`, the inflow
-  through the non-periodic faces). A restart from a file that does not carry the target adopts
-  the mass of the loaded field and says so;
+  through the non-periodic faces). A restart restores the target and the inflow from the restart
+  file exactly (scalar records 1 and 2, [`RESTART.md`](RESTART.md)) and prints how far the loaded
+  field is from the target; only a restart from a file without target (a `v1.1.2` file, read as a
+  declared migration with `lrestart_exact = .false.`) adopts the mass of the loaded field and says
+  so;
 - every `lagrange_every` steps, at the start of the step, before any stencil reads `phi`: real64
   sums `M = sum phi` and `S = sum w`, `w = max(0, phi (1 - phi))`, over the fluid nodes;
   `lambda = (M_target - M)/S`; with `llagrange`, `phi <- phi + lambda w` on every fluid node and a
@@ -169,9 +172,12 @@ Other limits:
 - Multi-rank corrected runs differ from one-rank runs in the last bits (global sums,
   `<= 1.3e-15` measured); runs without correction are bitwise independent of the layout.
 - With `BCPHIFLUX` the target of a correction at step `n` contains the inflow up to step `n - 1`.
-- Restart: the target is not yet stored in the restart file (separate restart item); a restart
-  adopts the mass of the loaded field; `phase_mass.dat` is appended after a comment line that
-  marks the restart, and the step counter restarts at 0, so its step values repeat.
+- Restart: the target, the BCPHIFLUX inflow, the other `phi` buffer (the obstacle ghosts with
+  memory), `wettab_r`, `llagrange` and `lagrange_every` are in the restart file, and the step is
+  global, so the correction schedule continues exactly ([`RESTART.md`](RESTART.md));
+  `phase_mass.dat` is cut after its rows up to the restart step and continues as in the
+  uninterrupted run. Only a `v1.1.2` restart file, read as a declared migration, has no target:
+  the mass of the loaded field is adopted.
 - Pre-existing, unchanged: the initial `phi` of solid nodes without a fluid neighbour (inside
   thick obstacles, wall nodes under an obstacle) is `0/0 = NaN`, and the moments of all obstacle
   nodes become `NaN`; no fluid node reads them, but outputs and dumps show `NaN` on those solid

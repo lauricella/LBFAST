@@ -45,8 +45,8 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   every contact angle (in `v1.1.2` only when `wettab_r` differed from `90`).
 - **`phase_mass.dat`:** written at step 0 and every `lagrange_every` steps also with the
   correction off; new column 9 = `lambda` (with the correction off, the multiplier that would be
-  applied: the drift), columns 10-11 = minimum and maximum of `phi` over the fluid nodes. The
-  file is appended at a restart.
+  applied: the drift), columns 10-11 = minimum and maximum of `phi` over the fluid nodes. At a
+  restart the file continues on the global step (see the restart section).
 - **Smaller changes that can alter obstacle, edge and open-face results:** a ghost donor at
   local index 0 (a halo node, for instance an obstacle crossing a rank boundary) is now accepted
   by `PHI_int_boundary_kernel` (it was taken as "no donor" and the ghost was skipped); and
@@ -134,5 +134,4 @@ Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
 - `llagrange = .true.` with half-precision storage (`MIXEDPRC`, `STRPRC 2`) now stops at start-up
   (before, only a compile-time `#warning` existed); without the correction such a build runs.
 - Scripts that read `phase_mass.dat` must accept eleven columns (eight in `v1.1.2`). At a
-  restart the file is appended after a comment line that marks it, and the step counter restarts
-  at 0, so step values repeat.
+  restart the rows continue on the global step, with no marker line and no repeated step.
