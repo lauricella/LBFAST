@@ -5,10 +5,13 @@
 ! isfluid = -1; the same holds in y and z.
 !   bcs_mesoscopic_hfields   completes the hydrodynamic moments after the fused collide-and-stream
 !                            kernel: walls, then open boundaries (openbc = 1);
-!   bcs_mesoscopic_phifields sets phi on the solid nodes (contact angle, open faces) and, with a
-!                            non-neutral contact angle, corrects the total amount of phi every
-!                            lagrange_every steps if llagrange is true (with BCPHIFLUX also for the
-!                            inflow through the non-periodic faces).
+!   bcs_mesoscopic_phifields sets phi on the solid nodes (contact angle, open faces) and, with
+!                            BCPHIFLUX, accumulates the inflow of phi through the non-periodic faces;
+!   phase_mass_seed,         target, diagnostics (phase_mass.dat) and, with llagrange, correction
+!   phase_mass_correction    of the total amount of phi (ASTER-LB phase-mass projection);
+!   face_wall_phi_ghost,     face-wall closure of the phase field (walls with openbc = 0): phi, n and
+!   face_wall_aux_ghost      theta ghosts of the single-face wall nodes (ASTER-LB wetting law),
+!                            rewritten from the current field before the stencils of every half step.
 ! The face loops are OpenACC loops (kernels or parallel loop) executed only by the rank whose
 ! sub-domain contains the face plane: the plane gi lies on the rank with coords(1) = (gi-1)/nx.
 ! Tile layout and index arithmetic (xblock, ii, myblock) as in lb_cuda_auxfields_module.f90.
@@ -16,9 +19,10 @@ module bcs3D
 
    use vars
    use mpi_template , only: coords,pbc_x,pbc_y,pbc_z,myoffset,myrank, &
-    sum_world_float,sum_world_int,doerror
+    sum_world_float,sum_world_int,doerror,sum_world_real64,minmax_world_real64, &
+    exchange_phifields_sendrecv,exchange_phifields_intpbc,exchange_phifields_wait
    use lb_cuda_driver, only: PHI_int_boundary_cuda,LB_int_boundary_cuda, &
-    phi_sum_count_cuda,apply_lagrangian_phi_cuda
+    apply_lagrangian_phi_cuda,face_wall_phi_ghost_cuda,face_wall_aux_ghost_cuda
 !   !$if _OPENACC
 !   use openacc
 !   !$endif
@@ -88,6 +92,219 @@ contains
 #endif
       endif
    end subroutine setup_face_conditions
+
+   !***************************************************
+   subroutine set_face_wetting
+      ! Wetting faces of the phase field: facewall_bits gets bit f-1 for every face f (order of
+      ! setup_face_conditions) that is a non-periodic wall, i.e. every non-periodic face with
+      ! openbc = 0; with openbc = 1 the non-periodic faces are open and keep the zero-gradient copy
+      ! of phi (bcs_mesoscopic_phifields). Called once by the main program after
+      ! setup_face_conditions, on every rank, with TWOCOMPONENT and INTERNAL_OBSTACLES.
+      ! The face-wall closure (face_wall_phi_ghost, face_wall_aux_ghost) acts on the wall nodes
+      ! that belong to exactly one wall face (wetclosure_bits = facewall_bits); the nodes shared by
+      ! two or three wall faces (edges, corners) keep the gradient ghost of PHI_int_boundary_kernel.
+      ! The closure is qualified for the planar channel only: exactly one non-periodic axis, walls
+      ! on both faces, the tangential axes periodic (docs/PHASE_WALLS.md); with two or three
+      ! non-periodic axes a warning says that the geometry is not qualified. Wherever the closure
+      ! acts, the contact angle must satisfy 0 < wettab_r < 180 and |cot(wettab_r)| < 1 (the
+      ! characteristic donor must stay within the one-node halo, ASTER-LB wall_wetting_m), and the
+      ! constants of the closure are set here. It also refuses the phase-mass correction with
+      ! half-precision storage (MIXEDPRC, STRPRC 2): near phi = 1 the ulp is about 1e-3 and most
+      ! increments lambda max(0, phi(1-phi)) would be lost.
+      implicit none
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      integer :: nwax
+      real(kind=db) :: th
+#if defined(MIXEDPRC) && STRPRC==2
+      if(llagrange)call doerror(6,'ERROR: llagrange=.true. is not admitted with STRPRC 2: '// &
+       'half-precision storage of phi loses the phase-mass corrections')
+#endif
+      facewall_bits=0
+      if(openbc==0)then
+        if(pbc_x==0)facewall_bits=ior(facewall_bits,3)      ! faces 1 x-rear, 2 x-front
+        if(pbc_y==0)facewall_bits=ior(facewall_bits,12)     ! faces 3 y-rear, 4 y-front
+        if(pbc_z==0)facewall_bits=ior(facewall_bits,48)     ! faces 5 z-rear, 6 z-front
+      endif
+      if(myrank==0 .and. facewall_bits/=0)write(6,'(a,b6.6)') &
+       'face walls (bits z+ z- y+ y- x+ x-): ',facewall_bits
+      nwax=0
+      if(pbc_x==0)nwax=nwax+1
+      if(pbc_y==0)nwax=nwax+1
+      if(pbc_z==0)nwax=nwax+1
+      wetclosure_bits=facewall_bits
+      if(facewall_bits/=0 .and. nwax>1 .and. myrank==0)write(6,'(a)') &
+       'WARNING: face-wall wetting closure applied on the wall nodes of a single face; edges and '// &
+       'corners keep the v1.1.2 gradient ghost; a box with more than one non-periodic axis is not '// &
+       'qualified (docs/PHASE_WALLS.md)'
+      if(wetclosure_bits/=0)then
+        if(wettab_r<=ZERO .or. wettab_r>=180.0_db)call doerror(6, &
+         'ERROR: wetting face walls need 0 < wettab_r < 180 degrees')
+        th=wettab_r*pi_greek/180.0_db
+        wet_sin=sin(th)
+        wet_cos=cos(th)
+        wet_cot=wet_cos/wet_sin
+        ! LBFAST's neutral tolerance (the old gate of the correction); at 90 degrees the ghost is
+        ! the exact donor copy, as on ASTER-LB's planar path
+        iwet_neutral=0
+        if(abs(wettab_r-90.0_db)<=1.0e-6_db)iwet_neutral=1
+        if(iwet_neutral==0 .and. .not.(abs(wet_cot)*(ONE+64.0_db*epsilon(ONE)) < ONE)) &
+         call doerror(6,'ERROR: wetting face walls need |cot(wettab_r)| < 1 (45 < wettab_r < 135):'// &
+         ' the characteristic donor must stay in the one-node halo')
+        wet_cflux=ZERO
+        if(sharp_c>ZERO)wet_cflux=TWO*tau_diff/sharp_c
+        if(myrank==0)write(6,'(a,f10.4,a,i0)')'face-wall wetting: wettab_r = ',wettab_r, &
+         '  neutral copy = ',iwet_neutral
+      endif
+#endif
+   end subroutine set_face_wetting
+
+   !***************************************************
+   integer function face_plane_dir_host(gi,gj,gk,lxg,lyg,lzg,bits)
+      ! Face (1 x-rear gi=1, 2 x-front gi=lx, 3 y-rear, 4 y-front, 5 z-rear, 6 z-front) among the
+      ! faces set in bits that holds the global node; 0 on none of them or on two or three
+      ! (edges, corners). Keep identical to face_plane_dir (lb_cuda_boundary_module.f90).
+      implicit none
+      integer, intent(in) :: gi,gj,gk,lxg,lyg,lzg,bits
+      integer :: f,nf
+      f=0; nf=0
+      if(iand(bits,1)/=0 .and. gi==1)  then; f=1; nf=nf+1; endif
+      if(iand(bits,2)/=0 .and. gi==lxg)then; f=2; nf=nf+1; endif
+      if(iand(bits,4)/=0 .and. gj==1)  then; f=3; nf=nf+1; endif
+      if(iand(bits,8)/=0 .and. gj==lyg)then; f=4; nf=nf+1; endif
+      if(iand(bits,16)/=0 .and. gk==1) then; f=5; nf=nf+1; endif
+      if(iand(bits,32)/=0 .and. gk==lzg)then; f=6; nf=nf+1; endif
+      face_plane_dir_host=0
+      if(nf==1)face_plane_dir_host=f
+   end function face_plane_dir_host
+
+   !***************************************************
+   subroutine check_wall_geometry
+      ! Fail-closed check of the wall geometry (ASTER-LB solid_geometry_m: degenerate normal and
+      ! missing donor stop), run once on the host after the isfluid halo is complete. For every
+      ! owned solid node (isfluid = 0) with at least one non-solid neighbour over the links of the
+      ! lattice, as PHI_int_boundary_kernel sees it:
+      !   normal  n_w = -sum s_l c_l over the neighbours with isfluid /= 0 (s_l = 1, 1/2, 1/3 for
+      !           squared link lengths 1, 2, 3), degenerate if |n_w| < 1e-14, the eps_norm below
+      !           which the kernel returns without writing the ghost;
+      !   donor   a neighbour with |isfluid| = 1.
+      ! A face-wall node lies on exactly one wall face of facewall_bits and its inward neighbour
+      ! (the donor of the face closure) is fluid. With openbc = 1 the nodes on the open face
+      ! planes (edges included) are counted apart as open-face nodes: their halo stays fluid, so
+      ! their normal is degenerate by design and they keep the zero-gradient copy of phi. Every
+      ! other boundary solid node is counted as an edge or corner (on two or three non-periodic
+      ! face planes), another face-plane node (inward neighbour not fluid) or an obstacle node (on
+      ! no face plane). A degenerate normal or a missing donor stops the run on a face-wall node
+      ! (the halo beyond the face is not solid) and is only reported on the other nodes (thin
+      ! obstacles from isfluid.raw may have them). A missing donor cannot occur while isfluid
+      ! takes only the values 0 and +-1; the count guards against other values read from
+      ! isfluid.raw (converted with int()).
+      implicit none
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      integer :: nface,dface,eface,noth,doth,eoth,nedge,nfpl,nobst,nopen
+      integer :: f,a,s,l,ii,jj,kk,ldist,nplanes,geobits
+      integer, dimension(3) :: dvec
+      real(kind=db) :: sc,wnx,wny,wnz
+      logical :: lnb,ldonor,ldeg
+      nface=0; dface=0; eface=0; noth=0; doth=0; eoth=0; nedge=0; nfpl=0; nobst=0; nopen=0
+      geobits=0
+      if(pbc_x==0)geobits=ior(geobits,3)
+      if(pbc_y==0)geobits=ior(geobits,12)
+      if(pbc_z==0)geobits=ior(geobits,48)
+      do k=1,nz
+        gk=nz*coords(3)+k
+        do j=1,ny
+          gj=ny*coords(2)+j
+          do i=1,nx
+            gi=nx*coords(1)+i
+            if(isfluid(i,j,k)/=0)cycle
+            lnb=.false.; ldonor=.false.
+            wnx=ZERO; wny=ZERO; wnz=ZERO
+            do l=1,nlinks
+              ldist=ex(l)*ex(l)+ey(l)*ey(l)+ez(l)*ez(l)
+              if(ldist==0)cycle
+              ii=i+ex(l); jj=j+ey(l); kk=k+ez(l)
+              if(isfluid(ii,jj,kk)==0)cycle
+              lnb=.true.
+              if(abs(isfluid(ii,jj,kk))==1)ldonor=.true.
+              if(ldist==1)then
+                sc=ONE
+              elseif(ldist==2)then
+                sc=0.5_db
+              else
+                sc=ONE/3.0_db
+              endif
+              wnx=wnx-sc*real(ex(l),kind=db)
+              wny=wny-sc*real(ey(l),kind=db)
+              wnz=wnz-sc*real(ez(l),kind=db)
+            enddo
+            if(.not. lnb)cycle
+            ldeg=sqrt(wnx*wnx+wny*wny+wnz*wnz) < 1.0e-14_db
+            ! face-wall node: on one wall face, inward neighbour fluid
+            f=face_plane_dir_host(gi,gj,gk,lx,ly,lz,facewall_bits)
+            if(f/=0)then
+              a=(f+1)/2
+              s=1
+              if(mod(f,2)==1)s=-1
+              dvec=(/i,j,k/)
+              dvec(a)=dvec(a)-s
+              if(abs(isfluid(dvec(1),dvec(2),dvec(3)))/=1)f=0
+            endif
+            if(f/=0)then
+              nface=nface+1
+              if(ldeg)dface=dface+1
+              if(.not. ldonor)eface=eface+1
+            else
+              nplanes=0
+              if(iand(geobits,1)/=0 .and. gi==1)nplanes=nplanes+1
+              if(iand(geobits,2)/=0 .and. gi==lx)nplanes=nplanes+1
+              if(iand(geobits,4)/=0 .and. gj==1)nplanes=nplanes+1
+              if(iand(geobits,8)/=0 .and. gj==ly)nplanes=nplanes+1
+              if(iand(geobits,16)/=0 .and. gk==1)nplanes=nplanes+1
+              if(iand(geobits,32)/=0 .and. gk==lz)nplanes=nplanes+1
+              if(openbc==1 .and. nplanes>=1)then
+                nopen=nopen+1
+              else
+                noth=noth+1
+                if(ldeg)doth=doth+1
+                if(.not. ldonor)eoth=eoth+1
+                if(nplanes>=2)then
+                  nedge=nedge+1
+                elseif(nplanes==1)then
+                  nfpl=nfpl+1
+                else
+                  nobst=nobst+1
+                endif
+              endif
+            endif
+          enddo
+        enddo
+      enddo
+      call sum_world_int(nface)
+      call sum_world_int(dface)
+      call sum_world_int(eface)
+      call sum_world_int(noth)
+      call sum_world_int(doth)
+      call sum_world_int(eoth)
+      call sum_world_int(nedge)
+      call sum_world_int(nfpl)
+      call sum_world_int(nobst)
+      call sum_world_int(nopen)
+      if(myrank==0)then
+        write(6,'(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a)')'wall geometry: face nodes ',nface, &
+         ' (degenerate ',dface,', no donor ',eface,'); other boundary solid nodes ',noth, &
+         ' (degenerate ',doth,', no donor ',eoth,')'
+        write(6,'(a,i0,a,i0,a,i0,a,i0)')'  other boundary solid nodes: edges and corners ',nedge, &
+         ', other face-plane nodes ',nfpl,', obstacle nodes ',nobst,'; open-face nodes ',nopen
+        if(doth+eoth>0)write(6,'(a)')'WARNING: boundary solid nodes outside the face walls '// &
+         'with a degenerate normal or no fluid donor keep the phi value they have'
+        if(nobst>0)write(6,'(a)')'WARNING: wetting at internal obstacles keeps the v1.1.2 gradient '// &
+         'ghost, without wall-flux closure (not qualified: docs/PHASE_WALLS.md)'
+        call flush(6)
+      endif
+      if(dface+eface>0)call doerror(6,'ERROR: face-wall geometry: degenerate wall normal '// &
+       'or missing donor (halo beyond a face not solid?)')
+#endif
+   end subroutine check_wall_geometry
 
    !***************************************************
    ! bcs_mesoscopic_hfields: called after the fused kernel (with INTERNAL_OBSTACLES) with
@@ -1437,10 +1654,8 @@ contains
    ! 1) ghost phi with contact angle on the solid nodes next to the fluid (PHI_int_boundary_cuda);
    ! 2) with openbc = 1, phi on the solid planes gi = 1 and gi = lx (y, z alike; edges excluded) is
    !    copied from the adjacent fluid plane (zero normal gradient), replacing there the value of 1);
-   ! 3) with llagrange and wettab_r /= 90, every lagrange_every steps, correction of the total
-   !    amount of phi,
-   !    which with BCPHIFLUX also accounts for the inflow through the non-periodic faces (see the
-   !    block below).
+   ! 3) with BCPHIFLUX, the inflow of phi through the non-periodic faces is added to
+   !    global_phi_change, which enters the target of phase_mass_correction.
    subroutine bcs_mesoscopic_phifields(hfields_s,phifields_s)
 
      implicit none
@@ -1450,8 +1665,7 @@ contains
      integer :: ii,jj,kk,l,lopp
 	 real(kind=db) :: feq, fneq1,utmp,vtmp,wtmp,rhophi_loc,phi_loc
 #ifdef TWOCOMPONENT	  
-	 real(kind=db) :: phitemp,phi_inflow,sphi_pre,sphi_post,sone
-	 logical :: ldiag,lcorr
+	 real(kind=db) :: phitemp,phi_inflow
 #endif
 #if defined(PHASE_CHANGE) || defined(INTERNAL_OBSTACLES)
 	 real(kind=db) :: visc_loc,omega_loc,tau_loc
@@ -1793,18 +2007,12 @@ contains
 	 endif	
   endif      			
 
-!******************lagrange multiplier
-  ! 3) Global correction of phi (Lagrange multiplier). With BCPHIFLUX the face loops compute at
-  ! every call the net inflow of phi through the non-periodic faces, i.e. the sum of u_n phi over
-  ! the fluid nodes of the first fluid planes (+ at gi = 2, - at gi = lx-1; v and w on the y and z
-  ! faces), summed over the ranks, and add it to global_phi_change, the inflow since the start;
-  ! without BCPHIFLUX global_phi_change stays zero. The correction is applied when llagrange is
-  ! true, only with a non-neutral contact angle (wettab_r /= 90), every lagrange_every steps
-  ! (both from the fluid namelist): phi_sum_count_cuda
-  ! gives the total phi on the fluid nodes (global_phi_sum) and the number of nodes with
-  ! 0.5 < phi < 0.9 (global_count), and dphi = global_phi_sum_ini + global_phi_change -
-  ! global_phi_sum is spread uniformly over these nodes by apply_lagrangian_phi_cuda
-  ! (corr = dphi/global_count).
+!******************inflow of phi for the phase-mass target
+  ! 3) With BCPHIFLUX the face loops compute at every call the net inflow of phi through the
+  ! non-periodic faces, i.e. the sum of u_n phi over the fluid nodes of the first fluid planes
+  ! (+ at gi = 2, - at gi = lx-1; v and w on the y and z faces), summed over the ranks, and add it
+  ! to global_phi_change, the inflow since the start; without BCPHIFLUX global_phi_change stays
+  ! zero. phase_mass_correction, at the start of the next half step, adds it to the target.
 #ifdef BCPHIFLUX
 	 phi_inflow=ZERO
 	 if(pbc_x.eq.0)then
@@ -2001,44 +2209,6 @@ contains
 	 global_phi_change=global_phi_change+phi_inflow
 #endif
         
-      ! Phase masses M1 = rho_r sum(phi) and M2 = rho_b sum(1-phi) on the fluid nodes, written to
-      ! phase_mass.dat at step 0 and every lagrange_every steps, before and after the correction.
-      ldiag = lagrange_every > 0
-      if(ldiag)ldiag = mod(step,lagrange_every) == 0
-      lcorr = ldiag .and. step > 0 .and. llagrange .and. abs(wettab_r-90.0_db) > 1.0e-6_db
-      if(ldiag)call phase_masses(phifields_s,sphi_pre,sone)
-      if(lcorr)then
-        call phi_sum_count_cuda(hfields_s,phifields_s)
-        
-		!$acc wait
-		!$acc update host(global_phi_sum,global_count)
-		!$acc wait
-		call sum_world_float(global_phi_sum)
-		call sum_world_int(global_count)
-		
-		dphi = (global_phi_sum_ini+global_phi_change) - global_phi_sum
-		if(global_count > 0)then
-		  corr = dphi / real(global_count,kind=db)
-		else
-		  corr = ZERO
-		endif
-		
-		global_phi_sum_new=global_phi_sum
-		global_phi_change_new=global_phi_change
-		global_count_new=global_count
-		
-		global_phi_sum=ZERO
-	    global_count=0
-		!$acc wait
-		!$acc update device(corr,global_phi_sum,global_count)
-		
-		call apply_lagrangian_phi_cuda(hfields_s,phifields_s)
-      endif
-      if(ldiag)then
-        sphi_post=sphi_pre
-        if(lcorr)call phase_masses(phifields_s,sphi_post,sone)
-        call write_phase_mass(sphi_pre,sphi_post,sone,lcorr)
-      endif
 
 	
 
@@ -2049,19 +2219,62 @@ contains
    endsubroutine bcs_mesoscopic_phifields
    
 
-   subroutine phase_masses(phifields_s,sphi,sone)
-      ! sum(phi) and number of fluid nodes (|isfluid| = 1) of the global domain: OpenACC reduction
-      ! over the nodes of each rank, then sum over the ranks
+   subroutine face_wall_phi_ghost(phifields_s)
+      ! Phi ghost of the face-wall nodes (closure, wetclosure_bits) from the current
+      ! phifields_s, then the phi halo exchange, so that compute_norm and the other stencils of
+      ! the half step, on every rank, read the new wall values (ASTER-LB order: ghost, then halo).
+      ! The fail-closed counter of the kernel is rank-local: doerror aborts every rank.
       implicit none
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
-      real(kind=db) :: sphi,sone,loc_phi
-      integer :: i,j,k,ii,jj,kk,xblock,yblock,zblock,myblock
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      integer :: ninv
+      character(len=200) :: msg
+      if(wetclosure_bits==0)return
+      call face_wall_phi_ghost_cuda(phifields_s,ninv)
+      if(ninv>0)then
+        write(msg,'(a,i0,a,i0,a)')'ERROR: rank ',myrank,': ',ninv,' face-wall nodes violate '// &
+         'the donor/topology contract of the wetting ghost (empty fluid support or donor beyond '// &
+         'the one-node halo)'
+        call doerror(6,trim(msg))
+      endif
+      call exchange_phifields_sendrecv(phifields_s)
+      call exchange_phifields_intpbc(phifields_s)
+      call exchange_phifields_wait(phifields_s)
+#endif
+   end subroutine face_wall_phi_ghost
+
+   subroutine face_wall_aux_ghost(phifields_s)
+      ! n and theta ghosts of the face-wall nodes (closure, wetclosure_bits), written after the
+      ! compute_norm kernels that cover the face tiles and before the auxfields halo exchange.
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      if(wetclosure_bits==0)return
+      call face_wall_aux_ghost_cuda(phifields_s)
+#endif
+   end subroutine face_wall_aux_ghost
+
+   subroutine phase_sums(phifields_s,msum,wsum,nsum,pmin,pmax)
+      ! Global real64 sums over the fluid nodes (|isfluid| = 1) of phifields_s: msum = sum phi,
+      ! wsum = sum max(0, phi(1-phi)) (the weight of the correction), nsum = number of fluid
+      ! nodes, pmin and pmax = min and max phi. One OpenACC reduction over the owned nodes of each
+      ! rank, then over the ranks (ASTER-LB phase_kernels_m: real64 sums over the fluid cells only,
+      ! so the solid nodes and their ghosts never enter). No halo is read.
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+      real(kind=c_double), intent(out) :: msum,wsum,nsum,pmin,pmax
+      real(kind=c_double) :: p
+      integer :: ii,jj,kk,xblock,yblock,zblock,myblock
+      msum=0.0_c_double
+      wsum=0.0_c_double
+      nsum=0.0_c_double
+      pmin=huge(1.0_c_double)
+      pmax=-huge(1.0_c_double)
 #ifdef TWOCOMPONENT
-      sphi=ZERO
-      sone=ZERO
       !$acc wait
-      !$acc parallel loop collapse(3) reduction(+:sphi,sone) present(isfluid,phifields_s) &
-      !$acc& private(loc_phi,ii,jj,kk,xblock,yblock,zblock,myblock)
+      !$acc parallel loop collapse(3) reduction(+:msum,wsum,nsum) reduction(min:pmin) &
+      !$acc& reduction(max:pmax) present(isfluid,phifields_s) &
+      !$acc& private(p,ii,jj,kk,xblock,yblock,zblock,myblock)
       do k=1,nz
         do j=1,ny
           do i=1,nx
@@ -2073,44 +2286,140 @@ contains
             ii=i-xblock*TILE_DIMx+2*TILE_DIMx
             jj=j-yblock*TILE_DIMy+2*TILE_DIMy
             kk=k-zblock*TILE_DIMz+2*TILE_DIMz
-            loc_phi=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
-            sphi=sphi+loc_phi
-            sone=sone+ONE
+            p=real(phifields_s(ii,jj,kk,1,myblock),kind=c_double)
+            msum=msum+p
+            wsum=wsum+max(0.0_c_double,p*(1.0_c_double-p))
+            nsum=nsum+1.0_c_double
+            pmin=min(pmin,p)
+            pmax=max(pmax,p)
           enddo
         enddo
       enddo
-      call sum_world_float(sphi)
-      call sum_world_float(sone)
+      call sum_world_real64(msum)
+      call sum_world_real64(wsum)
+      call sum_world_real64(nsum)
+      call minmax_world_real64(pmin,pmax)
 #endif
-   end subroutine phase_masses
+   end subroutine phase_sums
 
-   subroutine write_phase_mass(sphi_pre,sphi_post,sone,lcorr)
-      ! Rank 0 appends to phase_mass.dat (opened at the first call): step, the masses
-      ! M1 = rho_r sum(phi) and M2 = rho_b sum(1-phi) of the two components before the correction,
-      ! their relative deviations from the target values before and after the correction, and 1 if
-      ! the correction was applied at this step (0 otherwise). The target is the initial amount of
-      ! phi, plus with BCPHIFLUX the inflow through the non-periodic faces since the start.
+   subroutine phase_mass_seed(phifields_s)
+      ! Target of the phase-mass correction (ASTER-LB phase_state_m: the real64 sum of the actual
+      ! initialised state, seeded once by the initialisation path and never changed afterwards).
+      ! Called by the integrator once before the time loop, when the initial field in phifields_s
+      ! is final (analytic, read with lreadinit, or loaded from a restart file). A target already
+      ! restored from a restart file (phase_mass_target_ready set by the reader) is kept;
+      ! otherwise the target is the mass of the field now in phifields_s: after a restart from a
+      ! file without target, the loaded mass (ASTER-LB legacy adoption).
       implicit none
-      real(kind=db) :: sphi_pre,sphi_post,sone
-      logical :: lcorr
-      real(kind=db) :: sphi_t,m1_t,m2_t
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      real(kind=c_double) :: m,w,n,pmin,pmax
+      if(phase_mass_target_ready)then
+        if(myrank==0)write(6,'(a,es24.16)')'phase mass target restored: ',global_phi_sum_ini
+      else
+        call phase_sums(phifields_s,m,w,n,pmin,pmax)
+        global_phi_sum_ini=m
+        phase_mass_target_ready=.true.
+        if(myrank==0)then
+          if(lrestart)then
+            write(6,'(a,es24.16)') &
+             'phase mass target adopted from the loaded field (file without target): ',m
+          else
+            write(6,'(a,es24.16,a,i0,a,l1)')'phase mass target: ',m,'  lagrange_every=', &
+             lagrange_every,'  llagrange=',llagrange
+          endif
+        endif
+      endif
+      ! the data region copies the device value back to the host at its end
+      !$acc update device(global_phi_sum_ini)
+#endif
+   end subroutine phase_mass_seed
+
+   subroutine phase_mass_correction(phifields_s)
+      ! Phase-mass diagnostics and correction, the recipe of ASTER-LB's D3Q19 phase-mass
+      ! projection (phase_kernels_m.F90) applied to LBFAST's finite-difference phi. Called at the
+      ! start of every half step with the input phi buffer, before any stencil reads it, and once
+      ! before the time loop for the step-0 row. At step 0 and every lagrange_every steps:
+      !  - real64 sums M = sum phi, S = sum w, w = max(0, phi(1-phi)), over the fluid nodes;
+      !  - lambda = (M_target - M)/S, M_target = global_phi_sum_ini + global_phi_change;
+      !  - with llagrange and step > 0: phi <- phi + lambda w on every fluid node, at every contact
+      !    angle (no angle gate), then the phi halo is exchanged so that the stencils of this half
+      !    step read the corrected field, and M is summed again;
+      !  - a row of phase_mass.dat; without the correction lambda is computed but not applied, and
+      !    written as the measure of the drift.
+      ! Every decision depends on global values only, so the halo exchange and the stops are
+      ! collective-safe. Stops (doerror): a correction before the target was seeded, and a zero
+      ! interface weight S <= tiny.
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      real(kind=c_double) :: mpre,wpre,npre,pmin,pmax,mpost,wpost,npost,qmin,qmax
+      real(kind=c_double) :: target,lambda
+      logical :: ldiag,lcorr
+      ldiag = lagrange_every>0
+      if(ldiag) ldiag = mod(step,lagrange_every)==0
+      if(.not.ldiag) return
+      if(.not.phase_mass_target_ready) call doerror(6, &
+       'ERROR: phase-mass correction before the target was seeded')
+      lcorr = step>0 .and. llagrange
+      call phase_sums(phifields_s,mpre,wpre,npre,pmin,pmax)
+      target = global_phi_sum_ini + real(global_phi_change,kind=c_double)
+      lambda = 0.0_c_double
+      if(wpre > tiny(1.0_c_double)) lambda = (target-mpre)/wpre
+      mpost = mpre
+      if(lcorr)then
+        if(wpre <= tiny(1.0_c_double)) call doerror(6, &
+         'ERROR: phase-mass correction: zero interface weight sum(phi(1-phi))')
+        call apply_lagrangian_phi_cuda(phifields_s,lambda)
+        call exchange_phifields_sendrecv(phifields_s)
+        call exchange_phifields_intpbc(phifields_s)
+        call exchange_phifields_wait(phifields_s)
+        call phase_sums(phifields_s,mpost,wpost,npost,qmin,qmax)
+      endif
+      call write_phase_mass(mpre,mpost,npre,lcorr,lambda,pmin,pmax)
+#endif
+   end subroutine phase_mass_correction
+
+   subroutine write_phase_mass(mpre,mpost,nfl,lcorr,lambda,pmin,pmax)
+      ! Rank 0 writes one row of phase_mass.dat (opened at the first call; appended at a restart
+      ! after a comment line that marks it, the step counter having restarted at 0):
+      !  1 step; 2, 3 the masses M1 = rho_r sum(phi) and M2 = rho_b sum(1-phi) on the fluid nodes
+      !  before the correction; 4, 5 their relative deviations from the target before and 6, 7
+      !  after the correction; 8 = 1 if the correction was applied at this step, else 0; 9 lambda,
+      !  the multiplier applied or, without correction, the one that would be applied (to first
+      !  order the interface moves by lambda*width/4); 10, 11 min and max phi over the fluid nodes
+      !  before the correction. The target is the initial amount of phi plus, with BCPHIFLUX, the
+      !  inflow through the non-periodic faces since the start.
+      implicit none
+      real(kind=c_double), intent(in) :: mpre,mpost,nfl,lambda,pmin,pmax
+      logical, intent(in) :: lcorr
+      real(kind=c_double) :: sphi_t,m1_t,m2_t,rr,rb
       integer, save :: iumass
       logical, save :: lopened=.false.
       integer :: icorr
       if(myrank/=0)return
       if(.not. lopened)then
-        open(newunit=iumass,file='phase_mass.dat',status='replace')
+        if(lrestart)then
+          open(newunit=iumass,file='phase_mass.dat',status='unknown',position='append')
+          write(iumass,'(a)')'# restart: the rows below are appended; the step counter of this run '// &
+           'restarted at 0, so their step values repeat those above'
+        else
+          open(newunit=iumass,file='phase_mass.dat',status='replace')
+        endif
         lopened=.true.
-        write(iumass,'(a)')'# step  M1  M2  dM1/M1  dM2/M2 (before correction)  dM1/M1  dM2/M2 (after)  corrected'
+        write(iumass,'(a)')'# step  M1  M2  dM1/M1  dM2/M2 (before correction)  dM1/M1  dM2/M2'// &
+         ' (after)  corrected  lambda  phi_min  phi_max'
       endif
-      sphi_t=global_phi_sum_ini+global_phi_change
-      m1_t=max(abs(rho_r*sphi_t),tiny(ONE))
-      m2_t=max(abs(rho_b*(sone-sphi_t)),tiny(ONE))
+      rr=real(rho_r,kind=c_double)
+      rb=real(rho_b,kind=c_double)
+      sphi_t=global_phi_sum_ini+real(global_phi_change,kind=c_double)
+      m1_t=max(abs(rr*sphi_t),tiny(1.0_c_double))
+      m2_t=max(abs(rb*(nfl-sphi_t)),tiny(1.0_c_double))
       icorr=0
       if(lcorr)icorr=1
-      write(iumass,'(i10,2es24.15,4es13.4,i3)')step,rho_r*sphi_pre,rho_b*(sone-sphi_pre), &
-       (rho_r*sphi_pre-rho_r*sphi_t)/m1_t,(rho_b*(sone-sphi_pre)-rho_b*(sone-sphi_t))/m2_t, &
-       (rho_r*sphi_post-rho_r*sphi_t)/m1_t,(rho_b*(sone-sphi_post)-rho_b*(sone-sphi_t))/m2_t,icorr
+      write(iumass,'(i10,2es24.15,4es13.4,i3,es13.4,2es24.15)')step,rr*mpre,rb*(nfl-mpre), &
+       (rr*mpre-rr*sphi_t)/m1_t,(rb*(nfl-mpre)-rb*(nfl-sphi_t))/m2_t, &
+       (rr*mpost-rr*sphi_t)/m1_t,(rb*(nfl-mpost)-rb*(nfl-sphi_t))/m2_t,icorr,lambda,pmin,pmax
       flush(iumass)
    end subroutine write_phase_mass
 endmodule

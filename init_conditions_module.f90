@@ -2,7 +2,8 @@
 module initial_condts
 
    use vars
-   use mpi_template, only: coords,myoffset,sum_world_float,dostop,myrank
+   use mpi_template, only: coords,myoffset,sum_world_float,dostop,myrank, &
+    pbc_x,pbc_y,pbc_z
    use stat_module, only: Ekin0,Ekin, &
 #if defined(LAMBTEST) && defined(TWOCOMPONENT)   
     lamb_A,lamb_visc, &
@@ -72,6 +73,12 @@ contains
     invdim(1) = ONE/real(lx,kind=db)
     invdim(2) = ONE/real(ly,kind=db)
     invdim(3) = ONE/real(lz,kind=db)
+    ! the minimum image is taken along the periodic directions only: with a wall, the part of a
+    ! sphere that lies beyond it must not reappear at the opposite wall (pbc_images leaves an
+    ! axis with invdim = 0 unshifted)
+    if(pbc_x==0)invdim(1) = ZERO
+    if(pbc_y==0)invdim(2) = ZERO
+    if(pbc_z==0)invdim(3) = ZERO
        
       !*************************************initial conditions ************************
       
@@ -540,34 +547,11 @@ contains
 
 #endif
 
-      ! INTERNAL_OBSTACLES with TWOCOMPONENT: global_phi_sum_ini, the total phi on the fluid nodes of
-      ! all ranks, is the reference of the phase-field conservation correction applied during the run
-      ! (bcs_mesoscopic_phifields). Then phi on every solid node is set to the mean of phi on its
+      ! INTERNAL_OBSTACLES with TWOCOMPONENT: phi on every solid node is set to the mean of phi on its
       ! fluid neighbours inside the local subdomain, with weights 1, 1/sqrt(2) and 1/sqrt(3) for
-      ! links of length 1, sqrt(2) and sqrt(3).
+      ! links of length 1, sqrt(2) and sqrt(3). The target of the phase-mass correction is taken
+      ! later from the final initial field (bcs3D phase_mass_seed, called by the integrator).
 #if defined(INTERNAL_OBSTACLES) && defined(TWOCOMPONENT)     
-		global_phi_sum_ini=ZERO
-		do k=1,nz
-		   gk = nz*coords(3) + k
-		   zblock=(k+2*TILE_DIMz-1)/TILE_DIMz		
-           do j=1,ny
-			  gj = ny*coords(2) + j
-			  yblock=(j+2*TILE_DIMy-1)/TILE_DIMy         
-              do i=1,nx
-				 gi = nx*coords(1) + i
-				 xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-
-                 myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-                 ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-                 jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-                 kk=k-zblock*TILE_DIMz+2*TILE_DIMz
-                 if(abs(isfluid(i,j,k)).eq.1)then
-			       global_phi_sum_ini=global_phi_sum_ini + real(phifields_flip(ii,jj,kk,1,myblock),kind=db)
-                 endif
-              enddo
-           enddo
-      enddo
-      call sum_world_float(global_phi_sum_ini)
       
       do k=1,nz
 		   gk = nz*coords(3) + k
@@ -670,7 +654,8 @@ contains
      
    endsubroutine
    
-    ! Minimum-image displacement in the periodic box; aaa holds 1/lx, 1/ly, 1/lz.
+    ! Minimum-image displacement in the periodic box; aaa holds 1/lx, 1/ly, 1/lz, or 0 along a
+    ! non-periodic direction (no image there).
     subroutine pbc_images(aaa,xxs,xout)
       real(kind=db), dimension(3), intent(in) :: aaa,xxs
       real(kind=db), dimension(3), intent(out) :: xout

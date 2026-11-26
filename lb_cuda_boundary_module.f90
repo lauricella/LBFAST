@@ -238,6 +238,9 @@ contains
    ! neighbours, imposing the contact angle wettab_r (degrees, from the fluid namelist; 90 = neutral
    ! wetting, the default). It reads phi (phifields 1), n and |grad phi| (auxfields 1-4) at a donor
    ! fluid node and overwrites phifields 1 on the solid node, following steps 1)-6) below.
+   ! The face-wall nodes of the wall faces in bits (wetclosure_bits: nodes on exactly one wall face
+   ! with a fluid inward neighbour) are skipped: face_wall_phi_ghost_kernel writes them. Edges,
+   ! corners and obstacles keep this law.
    attributes(global) subroutine PHI_int_boundary_kernel(flop,nx,ny,nz,coords,isfluid &
     ,visc2,rho_r,rho_b,invrho_r,invrho_b,sharp_c,beta,kapp,tau_diff,sigma &
     ,wettab_r,wettab_b &
@@ -245,9 +248,10 @@ contains
     ,mu_max,Ks &
 #endif
     ,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
-       ,hfields_s,phifields_s,auxfields_s,locauxfields_s,forces_s)
+       ,hfields_s,phifields_s,auxfields_s,locauxfields_s,forces_s,bits,lxg,lyg,lzg)
 
       implicit none
+      integer, value :: bits,lxg,lyg,lzg
       integer :: flop,nx,ny,nz
       integer, dimension(3) :: coords
       integer(kind=isf), dimension(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) :: isfluid
@@ -289,6 +293,9 @@ contains
 	  real(kind=db) :: grad_bc_x,grad_bc_y,grad_bc_z
 	  real(kind=db) :: grad_tan_mag,sin_theta,cos_theta,dphi_dn
       integer :: link_dist2,nei_x,nei_y,nei_z,donor_x,donor_y,donor_z
+      logical :: found_donor
+      integer :: fw,aw,sw
+      integer, dimension(3) :: dw
     
       i = (blockIdx%x-1) * TILE_DIMx + threadIdx%x
       j = (blockIdx%y-1) * TILE_DIMy + threadIdx%y
@@ -299,6 +306,19 @@ contains
       gi=nx*coords(1)+i
       gj=ny*coords(2)+j
       gk=nz*coords(3)+k
+
+      ! face-wall node of the closure (on one wall face, inward neighbour fluid): skip
+      fw=face_plane_dir(gi,gj,gk,lxg,lyg,lzg,bits)
+      if(fw/=0)then
+        aw=(fw+1)/2
+        sw=1
+        if(mod(fw,2)==1)sw=-1
+        dw(1)=i
+        dw(2)=j
+        dw(3)=k
+        dw(aw)=dw(aw)-sw
+        if(abs(isfluid(dw(1),dw(2),dw(3)))==1)return
+      endif
       
       myblock=blockIdx%x+blockIdx%y*nxblock_d+blockIdx%z*nxyblock_d+1
       
@@ -370,6 +390,7 @@ contains
 	  best_shift_x = 0.0_db
 	  best_shift_y = 0.0_db
 	  best_shift_z = 0.0_db
+	  found_donor  = .false.
 	 
 	  do link_id = 1, nlinks
 
@@ -401,6 +422,7 @@ contains
 		link_score = (link_shift_x*wall_nx + link_shift_y*wall_ny + link_shift_z*wall_nz) * link_scale
 
 		if (link_score > best_score) then
+		   found_donor  = .true.
 		   best_score   = link_score
 		   donor_x      = nei_x
 		   donor_y      = nei_y
@@ -412,8 +434,8 @@ contains
 
 	  end do
 
-	  ! fallback: skip
-	  if (donor_x==0 .or. donor_y==0 .or. donor_z==0) return
+	  ! fallback: skip when no neighbour is fluid (a donor at local index 0, a halo node, is valid)
+	  if (.not. found_donor) return
 
 
 	  ! ----------------------------------------------------
@@ -484,33 +506,298 @@ contains
       
    endsubroutine PHI_int_boundary_kernel
    
-   ! apply_lagrangian_phi_kernel: Lagrange-multiplier correction of phi (llagrange). Adds the
-   ! uniform correction loc_corr (corr, computed in bcs_mesoscopic_phifields) to phi on the fluid
-   ! nodes with 0.5 < phi < 0.9, the same set counted by phi_sum_count_cuda.
-   attributes(global) subroutine apply_lagrangian_phi_kernel(flop,nx,ny,nz,coords,isfluid &
-    ,visc2,rho_r,rho_b,invrho_r,invrho_b,sharp_c,beta,kapp,tau_diff,sigma &
-    ,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields, &
-       hfields_s,phifields_s,auxfields_s,locauxfields_s,loc_corr)
-
+   ! face_plane_dir: face (1 x-rear gi=1, 2 x-front gi=lxg, 3 y-rear, 4 y-front, 5 z-rear gk=1,
+   ! 6 z-front gk=lzg) among the wall faces set in bits that holds the global node (gi,gj,gk);
+   ! 0 on none of them or on two or three (edges, corners). Keep identical to face_plane_dir_host
+   ! (boundary_cds_module.f90). For face f: axis a = (f+1)/2, side s = -1 (f odd) or +1, wall
+   ! normal n_w = s e_a (fluid -> solid), inward neighbour (donor) d = w - s e_a.
+   attributes(device) integer function face_plane_dir(gi,gj,gk,lxg,lyg,lzg,bits)
       implicit none
-      integer :: flop,nx,ny,nz
+      integer, value :: gi,gj,gk,lxg,lyg,lzg,bits
+      integer :: f,nf
+      f=0; nf=0
+      if(iand(bits,1)/=0 .and. gi==1)  then; f=1; nf=nf+1; endif
+      if(iand(bits,2)/=0 .and. gi==lxg)then; f=2; nf=nf+1; endif
+      if(iand(bits,4)/=0 .and. gj==1)  then; f=3; nf=nf+1; endif
+      if(iand(bits,8)/=0 .and. gj==lyg)then; f=4; nf=nf+1; endif
+      if(iand(bits,16)/=0 .and. gk==1) then; f=5; nf=nf+1; endif
+      if(iand(bits,32)/=0 .and. gk==lzg)then; f=6; nf=nf+1; endif
+      face_plane_dir=0
+      if(nf==1)face_plane_dir=f
+   end function face_plane_dir
+
+   ! node_tile: tile storage of the local node (i,j,k), halo nodes included: local indices
+   ! (ii,jj,kk) and linear tile index mb (tiled layout of lb_cuda_auxfields_module.f90)
+   attributes(device) subroutine node_tile(i,j,k,ii,jj,kk,mb)
+      implicit none
+      integer, value :: i,j,k
+      integer, intent(out) :: ii,jj,kk,mb
+      integer :: xb,yb,zb
+      xb=(i+2*TILE_DIMx-1)/TILE_DIMx
+      yb=(j+2*TILE_DIMy-1)/TILE_DIMy
+      zb=(k+2*TILE_DIMz-1)/TILE_DIMz
+      mb=(xb-1)+(yb-1)*nxblock_d+(zb-1)*nxyblock_d+1
+      ii=i-xb*TILE_DIMx+2*TILE_DIMx
+      jj=j-yb*TILE_DIMy+2*TILE_DIMy
+      kk=k-zb*TILE_DIMz+2*TILE_DIMz
+   end subroutine node_tile
+
+   ! face_wall_phi_ghost_kernel: phi ghost of the face-wall nodes w (solid, on one wall face of
+   ! bits, inward neighbour d fluid), the characteristic law of ASTER-LB's wetting writer
+   ! (phase_wetting_m: stage WR/embedded, with h = 1). For a planar interface phi = f(s - z cot
+   ! theta), s along the tangential gradient direction t and z the height above the wall,
+   ! phi(s, z-1) = phi(s + cot theta, z): the ghost is the donor-plane value at d + cot(theta) t,
+   ! interpolated bilinearly on the donor plane (theta = wettab_r, the angle through phi = 1).
+   !  - at 90 degrees (ineutral = 1) the exact donor copy (ASTER-LB planar shortcut);
+   !  - t from the neutral predictor: the D3Q27 gradient at d with every non-fluid sample replaced
+   !    by phi(d), tangential components only; |grad_t| <= 100 tiny gives the donor copy;
+   !  - a non-fluid interpolation corner is dropped and the fluid weights renormalised; an empty
+   !    support (sum of weights <= 100 eps) or a corner beyond the one-node halo (excluded by the
+   !    |cot| < 1 guard) increments ninvalid and gives the donor copy (fail-closed counter);
+   !  - no weight and no clamp on the ghost.
+   ! It reads fluid nodes only (within one node of d, halo included) and writes face-wall nodes
+   ! only, so there is no race. Arithmetic in db.
+   attributes(global) subroutine face_wall_phi_ghost_kernel(nx,ny,nz,coords,isfluid,phifields_s, &
+       bits,lxg,lyg,lzg,ineutral,cotv,ninvalid)
+      implicit none
+      integer :: nx,ny,nz
       integer, dimension(3) :: coords
       integer(kind=isf), dimension(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) :: isfluid
-      
-      real(kind=db) :: visc2,rho_r,rho_b,invrho_r,invrho_b,sharp_c,beta,kapp,tau_diff,sigma  
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s
+      integer, value :: bits,lxg,lyg,lzg,ineutral
+      real(kind=db), value :: cotv
+      integer :: ninvalid
+      integer :: i,j,k,gi,gj,gk,f,a,s,b,c,m,dx,dy,dz,ib,ic,mb,mc,istat_d
+      integer :: ii,jj,kk,mbk
+      integer, dimension(3) :: w,d,x,cv
+      real(kind=db) :: phid,smp,wq,gb,gc,gpar,obf,ocf,ab,ac,wb,wc,wsum,psum,ghost,p
+      real(kind=db) :: p00,p10,p01,p11
+      logical :: allfluid
 
-      integer :: ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields
-      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_s
+      i = (blockIdx%x-1) * TILE_DIMx + threadIdx%x
+      j = (blockIdx%y-1) * TILE_DIMy + threadIdx%y
+      k = (blockIdx%z-1) * TILE_DIMz + threadIdx%z
+      if(isfluid(i,j,k) /= 0)return
+      gi=nx*coords(1)+i
+      gj=ny*coords(2)+j
+      gk=nz*coords(3)+k
+      f=face_plane_dir(gi,gj,gk,lxg,lyg,lzg,bits)
+      if(f==0)return
+      a=(f+1)/2
+      s=1
+      if(mod(f,2)==1)s=-1
+      b=1
+      if(a==1)b=2
+      c=3
+      if(a==3)c=2
+      w(1)=i
+      w(2)=j
+      w(3)=k
+      d=w
+      d(a)=d(a)-s
+      if(abs(isfluid(d(1),d(2),d(3))) /= 1)return
+      call node_tile(d(1),d(2),d(3),ii,jj,kk,mbk)
+      phid=real(phifields_s(ii,jj,kk,1,mbk),kind=db)
+      if(ineutral==1)then
+        ghost=phid
+      else
+        ! neutral predictor at d: tangential components of the D3Q27 gradient
+        gb=0.0_db
+        gc=0.0_db
+        do dz=-1,1
+          do dy=-1,1
+            do dx=-1,1
+              m=abs(dx)+abs(dy)+abs(dz)
+              if(m==0)cycle
+              if(m==1)then
+                wq=p1d3q27
+              elseif(m==2)then
+                wq=p2d3q27
+              else
+                wq=p3d3q27
+              endif
+              x(1)=d(1)+dx
+              x(2)=d(2)+dy
+              x(3)=d(3)+dz
+              if(abs(isfluid(x(1),x(2),x(3)))==1)then
+                call node_tile(x(1),x(2),x(3),ii,jj,kk,mbk)
+                smp=real(phifields_s(ii,jj,kk,1,mbk),kind=db)
+              else
+                smp=phid
+              endif
+              cv(1)=dx
+              cv(2)=dy
+              cv(3)=dz
+              gb=gb+wq*real(cv(b),kind=db)*smp
+              gc=gc+wq*real(cv(c),kind=db)*smp
+            enddo
+          enddo
+        enddo
+        gb=3.0_db*gb
+        gc=3.0_db*gc
+        gpar=sqrt(gb*gb+gc*gc)
+        if(gpar <= 100.0_db*tiny(1.0_db))then
+          ghost=phid
+        else
+          obf=cotv*gb/gpar
+          ocf=cotv*gc/gpar
+          mb=floor(obf)
+          mc=floor(ocf)
+          ab=obf-real(mb,kind=db)
+          ac=ocf-real(mc,kind=db)
+          if(mb < -1 .or. mb > 0 .or. mc < -1 .or. mc > 0)then
+            istat_d=atomicadd(ninvalid,1)
+            ghost=phid
+          else
+            allfluid=.true.
+            wsum=0.0_db
+            psum=0.0_db
+            p00=0.0_db
+            p10=0.0_db
+            p01=0.0_db
+            p11=0.0_db
+            do ic=0,1
+              do ib=0,1
+                x=d
+                x(b)=d(b)+mb+ib
+                x(c)=d(c)+mc+ic
+                if(ib==1)then
+                  wb=ab
+                else
+                  wb=1.0_db-ab
+                endif
+                if(ic==1)then
+                  wc=ac
+                else
+                  wc=1.0_db-ac
+                endif
+                if(abs(isfluid(x(1),x(2),x(3)))==1)then
+                  call node_tile(x(1),x(2),x(3),ii,jj,kk,mbk)
+                  p=real(phifields_s(ii,jj,kk,1,mbk),kind=db)
+                  wsum=wsum+wb*wc
+                  psum=psum+wb*wc*p
+                  if(ib==0 .and. ic==0)p00=p
+                  if(ib==1 .and. ic==0)p10=p
+                  if(ib==0 .and. ic==1)p01=p
+                  if(ib==1 .and. ic==1)p11=p
+                else
+                  allfluid=.false.
+                endif
+              enddo
+            enddo
+            if(allfluid)then
+              ghost=(1.0_db-ac)*((1.0_db-ab)*p00+ab*p10)+ac*((1.0_db-ab)*p01+ab*p11)
+            elseif(wsum > 100.0_db*epsilon(1.0_db))then
+              ghost=psum/wsum
+            else
+              istat_d=atomicadd(ninvalid,1)
+              ghost=phid
+            endif
+          endif
+        endif
+      endif
+      call node_tile(w(1),w(2),w(3),ii,jj,kk,mbk)
+      phifields_s(ii,jj,kk,1,mbk)=real(ghost,kind=strdb)
+   end subroutine face_wall_phi_ghost_kernel
+
+   ! face_wall_aux_ghost_kernel: n and theta ghosts of the face-wall nodes w (same selection as
+   ! face_wall_phi_ghost_kernel), written after compute_norm and before the auxfields halo
+   ! exchange, so that div theta and the CSF curvature read them at the fluid nodes:
+   !  - theta: tangential components copied from the donor d, normal component
+   !    theta_a(w) = -theta_a(d) + s cflux (phi(w) - phi(d)), cflux = 2 tau_diff/sharp_c. Per
+   !    node, the wall-phi terms of tau_diff lap(phi) cancel against those of -sharp_c div theta,
+   !    so the wall-link terms of the diffusive and sharpening flux do not depend on the wall phi
+   !    (the counterpart of ASTER-LB WR3; the planar half-way sharpening ghost of ASTER-LB moved
+   !    by one plane). The wall phi still enters through n and theta at the fluid nodes and the
+   !    advection gradient. The sum over the wall plane of the
+   !    remaining lateral exchange vanishes with periodic tangential axes. At 90 degrees phi(w) =
+   !    phi(d) and theta_a(w) = -theta_a(d).
+   !  - n (CSF interface normal): n(w) = 2 n_face - n(d), n_face = sin(theta) t + cos(theta) n_w
+   !    with t the tangential direction of n(d); n(d) copied when its tangential part is
+   !    <= 100 eps (ASTER-LB capillary_m / phase_wetting_m, planar tolerance).
+   ! |grad phi| (auxfields 4) is not written on the wall nodes (0 from the allocation).
+   attributes(global) subroutine face_wall_aux_ghost_kernel(nx,ny,nz,coords,isfluid,phifields_s, &
+       auxfields_s,bits,lxg,lyg,lzg,sinv,cosv,cfluxv)
+      implicit none
+      integer :: nx,ny,nz
+      integer, dimension(3) :: coords
+      integer(kind=isf), dimension(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) :: isfluid
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
-      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
-      real(kind=db) :: loc_corr
+      integer, value :: bits,lxg,lyg,lzg
+      real(kind=db), value :: sinv,cosv,cfluxv
+      integer :: i,j,k,gi,gj,gk,f,a,s,b,c,l
+      integer :: di,dj,dk,dmb,wi,wj,wk,wmb
+      integer, dimension(3) :: d
+      real(kind=db), dimension(3) :: nd,thd,thg,nf,ng
+      real(kind=db) :: phiw,phid,tmag
+
+      i = (blockIdx%x-1) * TILE_DIMx + threadIdx%x
+      j = (blockIdx%y-1) * TILE_DIMy + threadIdx%y
+      k = (blockIdx%z-1) * TILE_DIMz + threadIdx%z
+      if(isfluid(i,j,k) /= 0)return
+      gi=nx*coords(1)+i
+      gj=ny*coords(2)+j
+      gk=nz*coords(3)+k
+      f=face_plane_dir(gi,gj,gk,lxg,lyg,lzg,bits)
+      if(f==0)return
+      a=(f+1)/2
+      s=1
+      if(mod(f,2)==1)s=-1
+      b=1
+      if(a==1)b=2
+      c=3
+      if(a==3)c=2
+      d(1)=i
+      d(2)=j
+      d(3)=k
+      d(a)=d(a)-s
+      if(abs(isfluid(d(1),d(2),d(3))) /= 1)return
+      call node_tile(d(1),d(2),d(3),di,dj,dk,dmb)
+      call node_tile(i,j,k,wi,wj,wk,wmb)
+      do l=1,3
+        nd(l)=real(auxfields_s(di,dj,dk,l,dmb),kind=db)
+        thd(l)=real(auxfields_s(di,dj,dk,4+l,dmb),kind=db)
+      enddo
+      phiw=real(phifields_s(wi,wj,wk,1,wmb),kind=db)
+      phid=real(phifields_s(di,dj,dk,1,dmb),kind=db)
+      thg=thd
+      thg(a)=-thd(a)+real(s,kind=db)*cfluxv*(phiw-phid)
+      tmag=sqrt(nd(b)*nd(b)+nd(c)*nd(c))
+      if(tmag > 100.0_db*epsilon(1.0_db))then
+        nf(b)=sinv*nd(b)/tmag
+        nf(c)=sinv*nd(c)/tmag
+        nf(a)=real(s,kind=db)*cosv
+        ng=2.0_db*nf-nd
+      else
+        ng=nd
+      endif
+      do l=1,3
+        auxfields_s(wi,wj,wk,l,wmb)=real(ng(l),kind=strdb)
+        auxfields_s(wi,wj,wk,4+l,wmb)=real(thg(l),kind=strdb)
+      enddo
+   end subroutine face_wall_aux_ghost_kernel
+   
+   ! apply_lagrangian_phi_kernel: phase-mass correction of phi (llagrange; bcs3D
+   ! phase_mass_correction), the site algebra of ASTER-LB's D3Q19 phase-mass projection
+   ! (phase_mass_projection_site.inc): on every fluid node phi <- phi + lambda w with the weight
+   ! w = max(0, phi(1-phi)), evaluated in real64 and rounded once to the storage kind. lambda is
+   ! computed on the host from the global sums (bcs3D phase_sums); solid nodes are not touched.
+   ! For a tanh profile dphi/dd = (4/W) phi(1-phi), so to first order in lambda the correction
+   ! translates the interface by lambda W/4 along its normal.
+   attributes(global) subroutine apply_lagrangian_phi_kernel(nx,ny,nz,coords,isfluid, &
+       phifields_s,loc_lambda)
+
+      implicit none
+      integer :: nx,ny,nz
+      integer, dimension(3) :: coords
+      integer(kind=isf), dimension(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) :: isfluid
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s
+      real(kind=c_double), value :: loc_lambda
       
-      integer :: i,j,k,l
-      integer :: gi,gj,gk
+      integer :: i,j,k
       integer :: myblock,ii,jj,kk
-      real(kind=db) :: gradfix,gradfiy,gradfiz,grad_parallel,modgrad,phi_fluid
-      real(kind=db) :: loc_u,loc_v,loc_w,loc_phi,theta_rad,cot_theta,dphi_dz
+      real(kind=c_double) :: p,w
     
       i = (blockIdx%x-1) * TILE_DIMx + threadIdx%x
       j = (blockIdx%y-1) * TILE_DIMy + threadIdx%y
@@ -518,21 +805,15 @@ contains
       
       if(abs(isfluid(i,j,k)) /= 1)return
       
-      gi=nx*coords(1)+i
-      gj=ny*coords(2)+j
-      gk=nz*coords(3)+k
-      
       myblock=blockIdx%x+blockIdx%y*nxblock_d+blockIdx%z*nxyblock_d+1
       
       ii=threadIdx%x
       jj=threadIdx%y
       kk=threadIdx%z
 
-      loc_phi=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
-      if(loc_phi > 0.5d0 .and. loc_phi < 0.9d0)then
-        phifields_s(ii,jj,kk,1,myblock)=real(loc_phi + loc_corr ,kind=strdb)
-
-      endif
+      p=real(phifields_s(ii,jj,kk,1,myblock),kind=c_double)
+      w=max(0.0_c_double,p*(1.0_c_double-p))
+      phifields_s(ii,jj,kk,1,myblock)=real(p+loc_lambda*w,kind=strdb)
     
       return
     

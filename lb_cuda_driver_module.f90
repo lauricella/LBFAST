@@ -69,6 +69,9 @@ module lb_cuda_driver
 #endif
    use lb_cuda_boundary, only: LB_int_boundary_kernel,PHI_int_boundary_kernel, &
     apply_lagrangian_phi_kernel
+#ifdef TWOCOMPONENT
+   use lb_cuda_boundary, only: face_wall_phi_ghost_kernel,face_wall_aux_ghost_kernel
+#endif
 
    implicit none
    
@@ -2134,7 +2137,7 @@ contains
 	   ,mu_max,Ks &
 #endif      
        ,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
-	   ,hfields_s,phifields_s,auxfields,locauxfields,forces)
+	   ,hfields_s,phifields_s,auxfields,locauxfields,forces,wetclosure_bits,lx,ly,lz)
 !$acc end host_data
       
       istat = cudaGetLastError()
@@ -2150,70 +2153,84 @@ contains
       return
       
    endsubroutine PHI_int_boundary_cuda 
-   
-   ! Global conservation of phi with internal obstacles (called by bcs_mesoscopic_phifields):
-   ! phi_sum_count_cuda sums phi over the fluid nodes into global_phi_sum and counts in
-   ! global_count the nodes with 0.5 < phi < 0.9; apply_lagrangian_phi_cuda adds the correction
-   ! corr, computed on the host from these sums, to the same nodes.
-   ! The sums use an OpenACC reduction, which is fast and gives the same result in every run; the
-   ! results are added to the host values and copied to the device copies of the two variables.
-   subroutine phi_sum_count_cuda(hfields_s,phifields_s)
+
+   ! face_wall_phi_ghost_cuda: launches face_wall_phi_ghost_kernel on phifields_s (the phi ghost
+   ! of the face-wall nodes of the closure, wetclosure_bits) and returns in
+   ! ninvalid_h the number of face-wall nodes of this rank that violated the donor/topology
+   ! contract (device counter). The by-value scalars are host variables.
+   subroutine face_wall_phi_ghost_cuda(phifields_s,ninvalid_h)
 
       implicit none
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_s
-      real(kind=db) :: psum,loc_phi
-      integer :: pcount,i,j,k,ii,jj,kk,xblock,yblock,zblock,myblock
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+      integer, intent(out) :: ninvalid_h
+#ifdef TWOCOMPONENT
+      integer, device :: ninvalid_d
 
+      ninvalid_d=0
+      !$acc wait
+      istat = cudaDeviceSynchronize
+!$acc host_data use_device(nx,ny,nz,coords,isfluid,phifields_s)
+      call face_wall_phi_ghost_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
+       phifields_s,wetclosure_bits,lx,ly,lz,iwet_neutral,wet_cot,ninvalid_d)
+!$acc end host_data
+      istat = cudaGetLastError()
+      if (istat/= cudaSuccess) then
+        if(myrank==0)write(6,*) 'status after at ', __LINE__ ,' of file ', __FILE__ ,' :'
+        if(myrank==0)write(6,*) cudaGetErrorString(istat)
+        call doerror(6,'ERROR in face_wall_phi_ghost_cuda')
+      endif
+      istat = cudaDeviceSynchronize
+      if (istat/= cudaSuccess) call doerror(6,'ERROR in face_wall_phi_ghost_cuda (execution)')
+      ninvalid_h=ninvalid_d
+      !$acc wait
+#else
+      ninvalid_h=0
+#endif
+      return
+   endsubroutine face_wall_phi_ghost_cuda
+
+   ! face_wall_aux_ghost_cuda: launches face_wall_aux_ghost_kernel (n and theta ghosts of the
+   ! face-wall nodes, from the donor values of auxfields and the phi of phifields_s).
+   subroutine face_wall_aux_ghost_cuda(phifields_s)
+
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
 #ifdef TWOCOMPONENT
       !$acc wait
-      psum=ZERO
-      pcount=0
-      !$acc parallel loop collapse(3) reduction(+:psum,pcount) present(isfluid,phifields_s) &
-      !$acc& private(loc_phi,ii,jj,kk,xblock,yblock,zblock,myblock)
-      do k=1,nz
-        do j=1,ny
-          do i=1,nx
-            if(abs(isfluid(i,j,k)) /= 1)cycle
-            xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-            myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-            ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-            jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-            kk=k-zblock*TILE_DIMz+2*TILE_DIMz
-            loc_phi=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
-            psum=psum+loc_phi
-            if(loc_phi > 0.5_db .and. loc_phi < 0.9_db)pcount=pcount+1
-          enddo
-        enddo
-      enddo
-      global_phi_sum=global_phi_sum+psum
-      global_count=global_count+pcount
-      !$acc update device(global_phi_sum,global_count)
+      istat = cudaDeviceSynchronize
+!$acc host_data use_device(nx,ny,nz,coords,isfluid,phifields_s,auxfields)
+      call face_wall_aux_ghost_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
+       phifields_s,auxfields,wetclosure_bits,lx,ly,lz,wet_sin,wet_cos,wet_cflux)
+!$acc end host_data
+      istat = cudaGetLastError()
+      if (istat/= cudaSuccess) then
+        if(myrank==0)write(6,*) 'status after at ', __LINE__ ,' of file ', __FILE__ ,' :'
+        if(myrank==0)write(6,*) cudaGetErrorString(istat)
+        call doerror(6,'ERROR in face_wall_aux_ghost_cuda')
+      endif
+      istat = cudaDeviceSynchronize
+      if (istat/= cudaSuccess) call doerror(6,'ERROR in face_wall_aux_ghost_cuda (execution)')
+      !$acc wait
 #endif
-      
       return
-      
-   endsubroutine phi_sum_count_cuda 
-  
-  subroutine apply_lagrangian_phi_cuda(hfields_s,phifields_s)
+   endsubroutine face_wall_aux_ghost_cuda
+   
+   ! apply_lagrangian_phi_cuda: launches apply_lagrangian_phi_kernel, phi <- phi + lambda
+   ! max(0, phi(1-phi)) on the fluid nodes of phifields_s, with the multiplier lambda computed by
+   ! bcs3D phase_mass_correction from the real64 global sums (passed by value).
+   subroutine apply_lagrangian_phi_cuda(phifields_s,lambda)
 
       implicit none
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_s
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+      real(kind=c_double), intent(in) :: lambda
  
-      
 #ifdef TWOCOMPONENT
       !$acc wait
       istat = cudaDeviceSynchronize
 
-!$acc host_data use_device(flop,nx,ny,nz,coords,isfluid &
-       !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,sharp_c,beta,kapp,tau_diff,sigma &
-       !$acc& ,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields &
-	   !$acc& ,hfields_s,phifields_s,auxfields,locauxfields,corr)
-       call apply_lagrangian_phi_kernel<<<dimGrid, dimBlock>>>(flop,nx,ny,nz,coords,isfluid &
-       ,visc2,rho_r,rho_b,invrho_r,invrho_b,sharp_c,beta,kapp,tau_diff,sigma &
-       ,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields &
-	   ,hfields_s,phifields_s,auxfields,locauxfields,corr)
+!$acc host_data use_device(nx,ny,nz,coords,isfluid,phifields_s)
+       call apply_lagrangian_phi_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
+        phifields_s,lambda)
 !$acc end host_data
       
       istat = cudaGetLastError()

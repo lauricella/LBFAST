@@ -64,7 +64,7 @@ module mpi_template
 #ifdef _OPENACC
       devType, &
 #endif
-      flip,flop,rho_r,rho_b,mydev_c, &
+      flip,flop,rho_r,rho_b,mydev_c,c_double, &
       physic_type,acc_device_radeon, &
       nhfields,nphifields,auxfields,nauxfields,forces,nforces, &
       TILE_DIMx,TILE_DIMy,TILE_DIMz,TILE_DIM,nxblock,nyblock,nzblock,nxyblock,nblocks
@@ -7573,6 +7573,8 @@ contains
    !   or_world_l / or_world_larr        logical OR of a scalar / an array
    !   sum_world_iarr / sum_world_farr   sum of an integer / real(db) array
    !   sum_world_int / sum_world_float   sum of an integer / real(db) scalar
+   !   sum_world_real64                  sum of a real(c_double) scalar
+   !   minmax_world_real64               min and max of two real(c_double) scalars
    subroutine or_world_l(argument)
 
 !***********************************************************************
@@ -7790,6 +7792,46 @@ contains
   return
   
  end subroutine sum_world_float
+
+ subroutine sum_world_real64(argument)
+  ! Sum over the ranks of a real(c_double) scalar, whatever the compute kind db (the phase-mass
+  ! sums of bcs3D); a no-op without MPI.
+  implicit none
+  real(kind=c_double), intent(inout) :: argument
+  real(kind=c_double), dimension(1) :: buffer1,buffer2
+  integer ier
+#ifdef MPI
+      buffer1(1)=argument
+      call MPI_ALLREDUCE(buffer1,buffer2,1,MPI_DOUBLE_PRECISION, &
+       MPI_SUM,MPI_COMM_WORLD,ier)
+      argument=buffer2(1)
+      !$acc wait
+      call MPI_Barrier(MPI_COMM_WORLD,ier)
+#endif
+  return
+ end subroutine sum_world_real64
+
+ subroutine minmax_world_real64(vmin,vmax)
+  ! Minimum of vmin and maximum of vmax over the ranks (real(c_double) scalars); a no-op without
+  ! MPI.
+  implicit none
+  real(kind=c_double), intent(inout) :: vmin,vmax
+  real(kind=c_double), dimension(1) :: buffer1,buffer2
+  integer ier
+#ifdef MPI
+      buffer1(1)=vmin
+      call MPI_ALLREDUCE(buffer1,buffer2,1,MPI_DOUBLE_PRECISION, &
+       MPI_MIN,MPI_COMM_WORLD,ier)
+      vmin=buffer2(1)
+      buffer1(1)=vmax
+      call MPI_ALLREDUCE(buffer1,buffer2,1,MPI_DOUBLE_PRECISION, &
+       MPI_MAX,MPI_COMM_WORLD,ier)
+      vmax=buffer2(1)
+      !$acc wait
+      call MPI_Barrier(MPI_COMM_WORLD,ier)
+#endif
+  return
+ end subroutine minmax_world_real64
  
  subroutine print_version_code
  
