@@ -2155,7 +2155,7 @@ contains
    endsubroutine PHI_int_boundary_cuda 
 
    ! face_wall_phi_ghost_cuda: launches face_wall_phi_ghost_kernel on phifields_s (the phi ghost
-   ! of the face-wall nodes of the planar-channel closure, wetclosure_bits) and returns in
+   ! of the face-wall nodes of the closure, wetclosure_bits) and returns in
    ! ninvalid_h the number of face-wall nodes of this rank that violated the donor/topology
    ! contract (device counter). The by-value scalars are host variables.
    subroutine face_wall_phi_ghost_cuda(phifields_s,ninvalid_h)

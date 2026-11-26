@@ -14,12 +14,13 @@ and its phase-mass projection. Section 8 lists the ASTER-LB sources.
 | geometry | wall treatment of `phi` | status |
 |---|---|---|
 | planar channel: exactly one non-periodic axis, walls on both of its faces (`openbc = 0`), the other two axes periodic | face-wall closure (section 3): wetting ghost of `phi`, closure of the diffusive and sharpening wall flux, CSF normal ghost | qualified (sections 5 and 6) |
-| two or three non-periodic axes (`openbc = 0`): boxes with edges and corners | every wall keeps the gradient ghost of `v1.1.2` (`PHI_int_boundary_kernel`) without flux closure; start-up warning | measured only (section 7) |
+| two or three non-periodic axes (`openbc = 0`): boxes with edges and corners | face-wall closure on the wall nodes of a single face; the edge and corner nodes keep the gradient ghost of `v1.1.2` (`PHI_int_boundary_kernel`) without flux closure; start-up warning | measured only (section 7) |
 | internal obstacles (`lreadisfluid`, `KARMANN`) | gradient ghost of `v1.1.2`; start-up warning | measured only (section 7) |
 | non-periodic faces with `openbc = 1` | zero-gradient copy of `phi` (unchanged) | unchanged |
 
 The gradient ghost of `v1.1.2` never reached the face walls in `v1.1.2` (section 2); with the
-solid halo it now acts on the walls of boxes with two or three non-periodic axes. The phase-mass
+solid halo it now acts on the edge and corner nodes of boxes with two or three non-periodic axes.
+The phase-mass
 correction (section 4) is an explicit option (`llagrange = .true.`, default `.false.`) and acts in
 every geometry.
 
@@ -42,9 +43,11 @@ non-solid neighbours (`s_l = 1, 1/2, 1/3` for squared link lengths 1, 2, 3), deg
 A face-wall node (on exactly one wall face, its inward neighbour fluid) with a degenerate normal
 or no donor stops the run (`doerror`); on the other nodes it is reported only.
 
-## 3. Face-wall closure (planar channel)
+## 3. Face-wall closure
 
-For a face-wall node `w` of face `f` (axis `a`, side `s = -1` on the rear face and `+1` on the
+The closure acts on every face-wall node of the walls with `openbc = 0`, i.e. on the wall nodes
+that belong to exactly one wall face and whose inward neighbour is fluid; it is qualified in the
+planar channel (section 1). For a face-wall node `w` of face `f` (axis `a`, side `s = -1` on the rear face and `+1` on the
 front face, wall normal `n_w = s e_a` pointing from the fluid into the solid) the donor is the
 inward neighbour `d = w - s e_a`, and `b`, `c` are the tangential axes. In every half step:
 
@@ -74,8 +77,8 @@ inward neighbour `d = w - s e_a`, and `b`, `c` are the tangential axes. In every
    - CSF interface normal: `n(w) = 2 n_face - n(d)`, `n_face = sin(theta) t + cos(theta) n_w`,
      `t` the tangential direction of `n(d)`; `n(d)` is copied when its tangential part is below
      `100 eps`;
-5. boundary conditions of `bcs_mesoscopic_phifields` (the gradient ghost on obstacles; it skips
-   the face-wall nodes), `div theta`, CSF force, moments, fused kernel, phase update, `phi` halo.
+5. boundary conditions of `bcs_mesoscopic_phifields` (the gradient ghost on obstacles, edges and
+   corners; it skips the face-wall nodes), `div theta`, CSF force, moments, fused kernel, phase update, `phi` halo.
 
 No stencil reads a face-wall value older than the field it acts on, so the face-wall ghosts carry
 no state between steps.
@@ -87,9 +90,10 @@ stencils and not face fluxes. ASTER-LB's stage WR instead drops every finite-dif
 solid cell; that route would close the flux exactly on edges, corners and obstacles too, at the
 cost of changing the hot stencils (decision O7 of the plan, left for a follow-up).
 
-Admission (start-up, `doerror`): `0 < wettab_r < 180` and `|cot(wettab_r)| < 1`, i.e.
-`45 < wettab_r < 135` (the characteristic donor must stay within the one-node halo); the neutral
-copy is used for `|wettab_r - 90| <= 1e-6`.
+Admission (start-up, `doerror`), wherever the closure acts (every box whose non-periodic faces
+are walls, also with two or three non-periodic axes): `0 < wettab_r < 180` and
+`|cot(wettab_r)| < 1`, i.e. `45 < wettab_r < 135` (the characteristic donor must stay within the
+one-node halo); the neutral copy is used for `|wettab_r - 90| <= 1e-6`.
 
 ## 4. Phase-mass correction (`llagrange`)
 
@@ -129,14 +133,16 @@ correction off:
 
 ## 5. Admission limits
 
-- The face-wall closure needs `openbc = 0` on the faces of the single non-periodic axis, and
-  `45 < wettab_r < 135` (start-up stop otherwise). Faces with `openbc = 1` keep the
-  zero-gradient copy, and the correction then also compensates the outflow.
+- The face-wall closure acts on the faces with `openbc = 0`; there `45 < wettab_r < 135` is
+  required (start-up stop otherwise), also in boxes with two or three non-periodic axes. Faces
+  with `openbc = 1` keep the zero-gradient copy, and the correction then also compensates the
+  outflow.
 - z walls follow ASTER-LB, which has z walls only; x and y walls of a planar channel use the same
   code with the axes exchanged (`twopoiseuille.inp` is an x channel).
-- Not qualified (start-up warning, gradient ghost of `v1.1.2`, no flux closure): every wall of a
-  box with two or three non-periodic axes, and internal obstacles. Section 7 gives the measured
-  behaviour.
+- Not qualified (start-up warning): boxes with two or three non-periodic axes, where the
+  single-face wall nodes get the closure and the edge and corner nodes keep the gradient ghost of
+  `v1.1.2` without flux closure; and internal obstacles (gradient ghost). Section 7 gives the
+  measured behaviour.
 - Multi-rank corrected runs differ from one-rank runs in the last bits (global sums,
   `<= 1.3e-15` measured); runs without correction are bitwise independent of the layout.
 - Storage in single precision (`MIXEDPRC`, `STRPRC 4`): the residual after a correction is about
@@ -226,19 +232,19 @@ than 0.2 %, and every 10 steps instead of 100 gives the same angle within `1e-4`
 Box with x and z walls (y periodic), drop of radius 16 in the edge, `wettab_r = 60`; angles on
 the y-z plane `gi = 9` (z wall) and on the x-y plane `gk = 9` (x wall), `z_w = 1.5`:
 
-| case | `sum(phi)` change in 1000 steps, `sigma = 0` | angle after 20000 steps | drift per 1000 steps, correction off |
-|---|---|---|---|
-| as released (closure not applied, gradient ghost on every wall) | `8.6e-2` | 54.0 | `+1.35e-2` |
-| closure applied on the face walls, gradient ghost on the 256 edge nodes (test build, not released) | `3.4e-4` | 62.2 | `-4.6e-4` |
+| case | `sum(phi)` change in 1000 steps, `sigma = 0` | drift per 1000 steps, correction off |
+|---|---|---|
+| this version: closure on the single-face wall nodes, gradient ghost on the 256 edge nodes | `3.4e-4` | `-4.6e-4` |
+| earlier reading (commit `a53df68`): closure not applied, gradient ghost on every wall | `8.6e-2` | `+1.35e-2` |
 
 Internal obstacle: a floating `20 x 20 x 8` block in the W1 box, drop of radius 8 on its top
 face, `wettab_r = 60`: with `sigma = 0` the total changes by `3.5e-2` in 1000 steps; with the
 drop, by `+3.3e-2` per 1000 steps with the correction off; with the correction every 100 steps
 the multiplier is `|lambda| <= 1.6e-2`.
 
-These walls are not qualified: the gradient ghost of `v1.1.2` has no flux closure and a two-step
-lag, and its mass leak is one to two orders of magnitude larger than the advection drift of the
-planar channel. A follow-up item would port ASTER-LB's solid-aware face fluxes (closure on every
+These geometries are not qualified: the gradient ghost of `v1.1.2` on edges, corners and
+obstacles has no flux closure and a two-step lag. Applied to every wall of the edge box it leaks
+250 times more than with the closure on the single-face wall nodes. A follow-up item would port ASTER-LB's solid-aware face fluxes (closure on every
 geometry) or its embedded wetting machinery for obstacles.
 
 ## 8. ASTER-LB sources

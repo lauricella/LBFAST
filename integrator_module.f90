@@ -311,8 +311,8 @@ contains
       ! Sequence of one time step (FLIP half: 'in' = flip buffers, 'out' = flop buffers):
       !  0. TWOCOMPONENT and INTERNAL_OBSTACLES: every lagrange_every steps, phase-mass diagnostics
       !     (phase_mass.dat) and, with llagrange, correction of phi 'in' and of its halo
-      !     (phase_mass_correction); then, in the planar channel, the phi ghost of the face-wall
-      !     nodes and its halo (face_wall_phi_ghost).
+      !     (phase_mass_correction); then, with wall faces (openbc = 0), the phi ghost of the
+      !     face-wall nodes and its halo (face_wall_phi_ghost).
       !  1. TWOCOMPONENT: unit normal, |grad phi|, phi (1-phi) n and Laplacian of phi
       !     (compute_norm_interface), the n and theta ghosts of the face-wall nodes
       !     (face_wall_aux_ghost) and halo exchange of auxfields; boundary conditions on phi

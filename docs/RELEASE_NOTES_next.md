@@ -16,20 +16,19 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   halo beyond a non-periodic face is now solid (`INTERNAL_OBSTACLES` builds), and a start-up check
   stops the run if a face-wall node still has a degenerate normal or no fluid neighbour; rank 0
   prints the number of wall nodes by class.
-- **Face-wall wetting law in the planar channel.** With exactly one non-periodic axis, walls on
-  both of its faces (`openbc = 0`) and the other two axes periodic, the wall nodes of the two
-  faces get, before every stencil of every step, the wetting ghost of ASTER-LB (characteristic
+- **Face-wall wetting law.** On walls (`openbc = 0`), the wall nodes that belong to a single face
+  get, before every stencil of every step, the wetting ghost of ASTER-LB (characteristic
   interpolation of `phi` at the contact angle, exact donor copy at 90 degrees), a ghost of the
   sharpening flux that closes the diffusive and sharpening wall flux, and the CSF interface-normal
   ghost. The phase field near the wall no longer depends on the wall values (the total of `phi`
   is conserved to round-off by these terms with `sigma = 0`), and the contact angle is imposed.
-  `45 < wettab_r < 135` is required there (the run stops otherwise).
-- **Not qualified, kept as in `v1.1.2`:** internal obstacles, and every wall of a box with two or
-  three non-periodic axes (edges and corners), keep the gradient ghost of `v1.1.2` without flux
-  closure (on the face walls of such boxes it now acts, since the halo beyond the faces is
-  solid); a warning is printed at start-up. Their measured behaviour, a mass leak one to two
-  orders of magnitude above that of the planar channel, is documented in
-  [`PHASE_WALLS.md`](PHASE_WALLS.md).
+  `45 < wettab_r < 135` is required wherever the closure acts (the run stops otherwise). The
+  closure is qualified in the planar channel: exactly one non-periodic axis, walls on both of its
+  faces, the other two axes periodic.
+- **Not qualified:** boxes with two or three non-periodic axes, where the single-face wall nodes
+  get the closure and the edge and corner nodes keep the gradient ghost of `v1.1.2` without flux
+  closure, and internal obstacles (gradient ghost); a warning is printed at start-up. Their
+  measured behaviour is documented in [`PHASE_WALLS.md`](PHASE_WALLS.md).
 - **Phase-mass correction rebuilt** (`llagrange`): the correction follows ASTER-LB's phase-mass
   projection: real64 sums, weight `phi (1 - phi)` on every fluid node, multiplier
   `lambda = (M_target - M)/sum(phi (1 - phi))`, applied at the start of the step and followed by
@@ -58,9 +57,9 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   `llagrange = .true.`, explicitly. Since the correction now acts at every angle,
   `twopoiseuille.inp` is corrected every 100 steps at 90 degrees; its benchmark profile is
   unchanged (see the verification of the branch).
-- With `INTERNAL_OBSTACLES` and two components, a planar channel with `wettab_r` outside
-  `(45, 135)` now stops at start-up; obstacle-only runs and boxes with two or three non-periodic
-  axes accept every angle, as before.
+- With `INTERNAL_OBSTACLES` and two components, a box whose non-periodic faces are walls
+  (`openbc = 0`, one, two or three non-periodic axes) with `wettab_r` outside `(45, 135)` now
+  stops at start-up; runs without wall faces (obstacles only) accept every angle, as before.
 - Two-component runs with non-periodic faces change their results: the walls now impose
   `wettab_r` (they did not in `v1.1.2`). Runs at 90 degrees in a planar channel differ from
   `v1.1.2` only at round-off level when `phi` is uniform next to the walls.

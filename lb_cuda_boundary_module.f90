@@ -238,9 +238,9 @@ contains
    ! neighbours, imposing the contact angle wettab_r (degrees, from the fluid namelist; 90 = neutral
    ! wetting, the default). It reads phi (phifields 1), n and |grad phi| (auxfields 1-4) at a donor
    ! fluid node and overwrites phifields 1 on the solid node, following steps 1)-6) below.
-   ! The face-wall nodes of the wall faces in bits (wetclosure_bits: the planar-channel closure)
-   ! are skipped: face_wall_phi_ghost_kernel writes them. Edges, corners, obstacles, and every wall
-   ! outside the planar channel keep this law.
+   ! The face-wall nodes of the wall faces in bits (wetclosure_bits: nodes on exactly one wall face
+   ! with a fluid inward neighbour) are skipped: face_wall_phi_ghost_kernel writes them. Edges,
+   ! corners and obstacles keep this law.
    attributes(global) subroutine PHI_int_boundary_kernel(flop,nx,ny,nz,coords,isfluid &
     ,visc2,rho_r,rho_b,invrho_r,invrho_b,sharp_c,beta,kapp,tau_diff,sigma &
     ,wettab_r,wettab_b &
