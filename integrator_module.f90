@@ -32,7 +32,8 @@ module integrator_module
 #ifdef _OPENACC
     printdeviceproperties, &
 #endif
-    restart_load,write_restart,restart_isfluid_frame,driver_print_raw_sync2d, &
+    restart_load,write_restart,restart_isfluid_frame,restart_cut_diagnostics, &
+    driver_print_raw_sync2d, &
     driver_print_raw_isfluid,copy_print
 #ifdef FUSED_MOMENTS
    use prints, only : lprint_moments_update
@@ -262,6 +263,8 @@ contains
          ! warm start): the target is adopted from the loaded field
          call phase_mass_seed(phifields_flip)
 #endif
+         ! the diagnostic files continue after their rows up to step0 (rank 0)
+         call restart_cut_diagnostics
          if(lprint)then
             if(lraw)call restart_isfluid_frame
 #if defined(TAYLORGREEN) || defined(LAMBTEST) || defined(LAPLACE) || defined(CAPILLARYWAVE)

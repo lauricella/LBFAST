@@ -2669,6 +2669,160 @@ contains
 
    end subroutine restart_load
 
+   ! At a restart, after the load, rank 0: every diagnostic file that the run appends to is cut
+   ! after its last row of a step at or before step0. This removes the rows that a run which
+   ! started from the same restart file wrote past it before it stopped without writing a new
+   ! one (otherwise appended twice), an incomplete last line, and the summary block that
+   ! compare_benchmark appends to laplace.dat; the file then continues exactly as the
+   ! uninterrupted run wrote it.
+   subroutine restart_cut_diagnostics()
+
+      implicit none
+
+      if(myrank/=0)return
+#if defined(TAYLORGREEN) && !defined(TWOCOMPONENT)
+      call restart_cut_rows('taylorgreen.dat')
+#endif
+#if defined(LAMBTEST) && defined(TWOCOMPONENT)
+      call restart_cut_rows('lamb.dat')
+#endif
+#ifdef LAPLACE
+      call restart_cut_rows('laplace.dat')
+#endif
+#ifdef CAPILLARYWAVE
+      call restart_cut_rows('capillary_wave.dat')
+#endif
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      call restart_cut_rows('phase_mass.dat')
+#endif
+
+   end subroutine restart_cut_diagnostics
+
+   ! Rank 0: keep the bytes of fname before the first line that is either a row (first token an
+   ! integer, the step) of a step after step0, or any other line after the first row (the
+   ! summary block of laplace.dat), or an incomplete last line; the header lines before the first
+   ! row are kept. The kept bytes are written to fname.tmp, which is renamed onto fname (libc
+   ! rename): the file is never left truncated. The file is a diagnostic: a failure prints a
+   ! warning and leaves it as it is.
+   subroutine restart_cut_rows(fname)
+
+      implicit none
+
+      character(len=*), intent(in) :: fname
+      character(len=:), allocatable :: buf
+      character(len=40) :: tok
+      integer(int64) :: sz
+      integer :: u,ios,p,q,e,cut,ival,k
+      logical :: lex,lrow,lseen
+      integer(c_int) :: ret
+      character(len=256) :: msg
+
+      inquire(file=fname,exist=lex,size=sz,iostat=ios,iomsg=msg)
+      if(ios/=0)then
+        call warn('inquire')
+        return
+      endif
+      if(.not. lex .or. sz<=0_int64)return
+      if(sz>int(huge(1)-1,int64))return
+      allocate(character(len=int(sz)) :: buf)
+      open(newunit=u,file=fname,access='stream',form='unformatted',action='read',status='old', &
+       iostat=ios,iomsg=msg)
+      if(ios/=0)then
+        call warn('open')
+        return
+      endif
+      read(u,iostat=ios,iomsg=msg)buf
+      if(ios/=0)then
+        call warn('read')
+        close(u,iostat=ios)
+        return
+      endif
+      close(u,iostat=ios,iomsg=msg)
+      if(ios/=0)then
+        call warn('close')
+        return
+      endif
+      cut=0
+      lseen=.false.
+      p=1
+      do while(p<=len(buf))
+        e=index(buf(p:),achar(10))
+        if(e==0)then
+          cut=p
+          exit
+        endif
+        e=p+e-1
+        ! first token of the line
+        q=p
+        do while(q<e)
+          if(buf(q:q)/=' ')exit
+          q=q+1
+        enddo
+        k=q
+        do while(k<e)
+          if(buf(k:k)==' ')exit
+          k=k+1
+        enddo
+        tok=' '
+        if(k>q .and. k-q<=len(tok))tok=buf(q:k-1)
+        lrow=len_trim(tok)>0 .and. verify(trim(tok),'+-0123456789')==0 .and. &
+         scan(trim(tok),'0123456789')>0
+        if(lrow)then
+          read(tok,*,iostat=ios)ival
+          if(ios/=0)lrow=.false.
+        endif
+        if(lrow)then
+          if(ival>step0)then
+            cut=p
+            exit
+          endif
+          lseen=.true.
+        elseif(lseen)then
+          cut=p
+          exit
+        endif
+        p=e+1
+      enddo
+      if(cut==0)return
+      open(newunit=u,file=fname//'.tmp',access='stream',form='unformatted',action='write', &
+       status='replace',iostat=ios,iomsg=msg)
+      if(ios/=0)then
+        call warn('open')
+        return
+      endif
+      if(cut>1)write(u,iostat=ios,iomsg=msg)buf(1:cut-1)
+      if(ios/=0)then
+        call warn('write')
+        close(u,iostat=ios)
+        return
+      endif
+      close(u,iostat=ios,iomsg=msg)
+      if(ios/=0)then
+        call warn('close')
+        return
+      endif
+      ret=c_rename(fname//'.tmp'//c_null_char,fname//c_null_char)
+      if(ret/=0)then
+        write(msg,'(a,i0)')'return value ',ret
+        call warn('rename')
+        return
+      endif
+      write(6,'(a,i0,a,i0,a)')'restart: '//fname//' continues after its rows up to step ',step0, &
+       ' (',len(buf)-cut+1,' bytes after them removed)'
+
+   contains
+
+      subroutine warn(what)
+         character(len=*), intent(in) :: what
+         integer :: kk
+         kk=index(msg,achar(0))-1
+         if(kk<0)kk=len(msg)
+         write(6,'(a)')'WARNING: '//fname//': '//what//' failed: '//trim(msg(1:kk))// &
+          ' (the file is left as it is)'
+      end subroutine warn
+
+   end subroutine restart_cut_rows
+
    ! At a restart with lraw: write the isfluid frame 0 only if it is missing (after the load).
    subroutine restart_isfluid_frame()
 

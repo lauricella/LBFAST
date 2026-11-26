@@ -640,8 +640,9 @@ contains
    ! At a restart, after the restart file has been loaded (and only then, so that a failed
    ! load leaves every file as it was): rank 0 opens the benchmark file of the build for
    ! appending. No row is written here: the rows continue at the next stamp_term step of the
-   ! global step, as in the uninterrupted run. For LAPLACE the summary block that
-   ! compare_benchmark appended at the end of the previous leg is cut first (laplace_cut_summary).
+   ! global step, as in the uninterrupted run. The file has already been cut after its last row
+   ! at or before the restart step (prints restart_cut_diagnostics), which also removes the
+   ! summary block that compare_benchmark appends to laplace.dat.
    subroutine open_benchmark_append(myio)
 
       implicit none
@@ -656,7 +657,6 @@ contains
       open(unit=myio,file='lamb.dat',status='unknown',position='append',action='write')
 #endif
 #ifdef LAPLACE
-      call laplace_cut_summary
       open(unit=myio,file='laplace.dat',status='unknown',position='append',action='write')
 #endif
 #ifdef CAPILLARYWAVE
@@ -664,62 +664,6 @@ contains
 #endif
 
    end subroutine open_benchmark_append
-
-#ifdef LAPLACE
-   ! Rank 0: cut laplace.dat before the first line that starts with '#' (the summary block of
-   ! compare_benchmark, always at the end of the file). The file is read and rewritten as a byte
-   ! stream, so the rows written with G editing keep their trailing blanks. A failure is a
-   ! warning (a diagnostic file, not a reason to stop) and leaves the file as it is.
-   subroutine laplace_cut_summary
-
-      implicit none
-
-      character(len=:), allocatable :: buf
-      integer(int64) :: sz,p,cut
-      integer :: u,ios
-      logical :: lex
-      character(len=256) :: msg
-
-      inquire(file='laplace.dat',exist=lex,size=sz)
-      if(.not. lex .or. sz<=0_int64)return
-      allocate(character(len=sz) :: buf)
-      open(newunit=u,file='laplace.dat',access='stream',form='unformatted',action='read', &
-       status='old',iostat=ios,iomsg=msg)
-      if(ios/=0)then
-        write(6,'(a)')'WARNING: laplace.dat: open failed: '//trim(msg)
-        return
-      endif
-      read(u,iostat=ios,iomsg=msg)buf
-      close(u)
-      if(ios/=0)then
-        write(6,'(a)')'WARNING: laplace.dat: read failed: '//trim(msg)
-        return
-      endif
-      cut=0_int64
-      do p=1_int64,sz
-        if(buf(p:p)=='#')then
-          if(p==1_int64)then
-            cut=p
-            exit
-          elseif(buf(p-1:p-1)==achar(10))then
-            cut=p
-            exit
-          endif
-        endif
-      enddo
-      if(cut==0_int64)return
-      open(newunit=u,file='laplace.dat',access='stream',form='unformatted',action='write', &
-       status='replace',iostat=ios,iomsg=msg)
-      if(ios/=0)then
-        write(6,'(a)')'WARNING: laplace.dat: open failed: '//trim(msg)
-        return
-      endif
-      if(cut>1_int64)write(u,iostat=ios,iomsg=msg)buf(1:cut-1)
-      if(ios/=0)write(6,'(a)')'WARNING: laplace.dat: write failed: '//trim(msg)
-      close(u)
-
-   end subroutine laplace_cut_summary
-#endif
 
    subroutine close_benchmark(myio)
    
