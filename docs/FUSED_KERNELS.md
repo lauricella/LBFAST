@@ -194,7 +194,7 @@ body force `(fx, fy, fz)`, and the update depends only on the moments of the
 node.
 
 For these flows, `defines.h` defines `FUSED_MOMENTS` when `TWOCOMPONENT`,
-`INTERNAL_OBSTACLES`, `MULTIHIT`, and `ELASTIC_FORCE` are all undefined. The
+`INTERNAL_OBSTACLES`, and `MULTIHIT` are all undefined. The
 time loop then skips `moments_LB_cuda` and the exchange of the force arrays.
 Each fused kernel applies the update when it reads the moments of a fluid node,
 both for the nodes of its tile and for the halo nodes. It uses the same

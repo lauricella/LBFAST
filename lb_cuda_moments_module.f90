@@ -7,7 +7,7 @@
 ! fluid node, add the first half of the forcing to the stored velocity and second-order moments, and
 ! store the force that the fused collide-and-stream kernels (lb_cuda_fused_module.f90) use for the
 ! second half. They are called when FUSED_MOMENTS is not defined, i.e. in two-component flows and
-! with INTERNAL_OBSTACLES, MULTIHIT or ELASTIC_FORCE; otherwise the fused kernels apply the update
+! with INTERNAL_OBSTACLES or MULTIHIT; otherwise the fused kernels apply the update
 ! for the uniform body force themselves (see docs/FUSED_KERNELS.md).
 !
 ! Storage by tiles: field(ii,jj,kk,ifield,myblock), with (ii,jj,kk) the position of the node in a
@@ -46,7 +46,7 @@ contains
     ! Lauricella et al., Phys. Fluids 37, 072111 (2025), Secs. II C-D:
     !  1. velocity-independent part F0: body force, capillary force (CSF or chemical potential),
     !     REPULSIVE_FLUX and MULTIHIT forcing, and with DENSRATIO the pressure force -p* cs^2 grad(rho);
-    !  2. predictor F = F0 + velocity-dependent terms (ELASTIC_FORCE; with DENSRATIO the viscous force)
+    !  2. predictor F = F0 + velocity-dependent terms (with DENSRATIO the viscous force)
     !     evaluated with the velocity of the previous time step, read from hfields_old;
     !  3. half-force update with F: u = u + F/(2 rho) (with INTERFACE_INCOMP also divided by
     !     1 - q/(2 rho), see below) and a2 = a2 + (u F + F u)/(2 rho), written to hfields_s;
@@ -56,8 +56,8 @@ contains
     ! Reads hfields_s(1:10) (moments after streaming), hfields_old(2:4) (hfields_old is the other
     ! buffer of the flip/flop pair, holding the moments updated by this kernel at the previous step),
     ! phifields_s(1), auxfields_s(1:4), locauxfields_s(1:2) (and 6:8 with REPULSIVE_FLUX), forces_s
-    ! (only with CSF). Writes hfields_s(2:10), forces_s(1:3), and with ELASTIC_FORCE u_ref, v_ref,
-    ! w_ref. step, iprobe, jprobe, kprobe, flop, the ntot* sizes, wettab_r, wettab_b, invrho_r,
+    ! (only with CSF). Writes hfields_s(2:10) and forces_s(1:3).
+    ! step, iprobe, jprobe, kprobe, flop, the ntot* sizes, wettab_r, wettab_b, invrho_r,
     ! invrho_b and sigma are not used.
     attributes(global) subroutine moments_LB_kernel(step,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
 #ifdef MULTIHIT
@@ -69,9 +69,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
@@ -97,10 +94,6 @@ contains
       real(kind=db) :: visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff    
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s 
 #endif           
-#if defined(ELASTIC_FORCE)
-      real(kind=db) :: lambda_rel,k_elastic
-      real(kind=db), dimension(1:nx,1:ny,1:nz) :: u_ref,v_ref,w_ref
-#endif
       real(kind=db) :: fx,fy,fz
 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_old,hfields_s
@@ -268,17 +261,6 @@ contains
                   w_loc=real(hfields_old(ii,jj,kk,4,myblock),kind=db)       
                  
 				  
-                  ! ELASTIC_FORCE: force rho*phi*k_elastic*lambda_rel*(u - u_ref), where u_ref is a running
-                  ! average of the velocity (updated below)
-#if defined(ELASTIC_FORCE)
-                  forcex=forcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+   
-                  forcey=forcey + &
-                   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-                  forcez=forcez + &
-                   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc + rhophi_loc*fz !+  	
-#endif
-
                   ! viscous force -mymask*(nu/(tau cs^2)) Pi_neq.grad(rho), with Pi_neq = a2 - u u the
                   ! non-equilibrium second-order moment (Eq. (19) of the article, Eq. (16) of Kumar et al.,
                   ! Phys. Fluids 31, 072103 (2019)). To leading order Pi_neq = -tau cs^2 (grad u + grad u^T),
@@ -393,23 +375,6 @@ contains
                   hfields_s(ii,jj,kk,9,myblock)=real(pxz,kind=strdb)
                   hfields_s(ii,jj,kk,10,myblock)=real(pyz,kind=strdb)              
                   
-                  ! ELASTIC_FORCE: u_ref relaxes towards the updated velocity with rate lambda_rel, and the
-                  ! elastic force evaluated with the updated u and u_ref is added to tforce
-#if defined(ELASTIC_FORCE)
-                  u_ref(i,j,k) = u_ref(i,j,k) + &
-                   lambda_rel*(u_loc - u_ref(i,j,k))
-                  v_ref(i,j,k) = v_ref(i,j,k) + &
-                   lambda_rel*(v_loc - v_ref(i,j,k))
-                  w_ref(i,j,k) = w_ref(i,j,k) + &
-                   lambda_rel*(w_loc - w_ref(i,j,k))
-				  
-                  tforcex = tforcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-                  tforcey = tforcey +&
-                   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-                  tforcez = tforcez + &
-                   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+rhophi_loc*fz  
-#endif               
                   
                   ! corrector: viscous force evaluated with the updated velocity and second-order moments,
                   ! added to tforce
@@ -451,9 +416,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
@@ -479,10 +441,6 @@ contains
       real(kind=db) :: visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff    
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s 
 #endif           
-#if defined(ELASTIC_FORCE)
-      real(kind=db) :: lambda_rel,k_elastic
-      real(kind=db), dimension(1:nx,1:ny,1:nz) :: u_ref,v_ref,w_ref
-#endif
       real(kind=db) :: fx,fy,fz
 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_old,hfields_s
@@ -628,14 +586,6 @@ contains
                   
                  
 				  
-#if defined(ELASTIC_FORCE)
-                  forcex=forcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+   
-		  forcey=forcey + &
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  forcez=forcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc + rhophi_loc*fz !+  	
-#endif
 
 #ifdef DENSRATIO 
 			  
@@ -742,21 +692,6 @@ contains
                   hfields_s(ii,jj,kk,10,myblock)=real(pyz,kind=strdb)
                   
                   
-#if defined(ELASTIC_FORCE)
-		  u_ref(i,j,k) = u_ref(i,j,k) + &
-		   lambda_rel*(u_loc - u_ref(i,j,k))
-		  v_ref(i,j,k) = v_ref(i,j,k) + &
-		   lambda_rel*(v_loc - v_ref(i,j,k))
-		  w_ref(i,j,k) = w_ref(i,j,k) + &
-		   lambda_rel*(w_loc - w_ref(i,j,k))
-				  
-                  tforcex= tforcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcey= tforcey +&
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcez= tforcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+rhophi_loc*fz  
-#endif               
                   
 #if defined(DENSRATIO)	
                   pxx=pxx - u_loc*u_loc 
@@ -792,9 +727,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
@@ -820,10 +752,6 @@ contains
       real(kind=db) :: visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff    
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s 
 #endif           
-#if defined(ELASTIC_FORCE)
-      real(kind=db) :: lambda_rel,k_elastic
-      real(kind=db), dimension(1:nx,1:ny,1:nz) :: u_ref,v_ref,w_ref
-#endif
       real(kind=db) :: fx,fy,fz
 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_old,hfields_s
@@ -968,14 +896,6 @@ contains
                   
                  
 				  
-#if defined(ELASTIC_FORCE)
-                  forcex=forcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+   
-		  forcey=forcey + &
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  forcez=forcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc + rhophi_loc*fz !+  	
-#endif
 
 #ifdef DENSRATIO 
 			  
@@ -1083,21 +1003,6 @@ contains
                   hfields_s(ii,jj,kk,10,myblock)=real(pyz,kind=strdb)
                   
                   
-#if defined(ELASTIC_FORCE)
-		  u_ref(i,j,k) = u_ref(i,j,k) + &
-		   lambda_rel*(u_loc - u_ref(i,j,k))
-		  v_ref(i,j,k) = v_ref(i,j,k) + &
-		   lambda_rel*(v_loc - v_ref(i,j,k))
-		  w_ref(i,j,k) = w_ref(i,j,k) + &
-		   lambda_rel*(w_loc - w_ref(i,j,k))
-				  
-          tforcex= tforcex + &
-           rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcey= tforcey +&
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcez= tforcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+rhophi_loc*fz  
-#endif               
                   
 #if defined(DENSRATIO)	
                   pxx=pxx - u_loc*u_loc 
@@ -1133,9 +1038,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
@@ -1161,10 +1063,6 @@ contains
       real(kind=db) :: visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff    
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s 
 #endif           
-#if defined(ELASTIC_FORCE)
-      real(kind=db) :: lambda_rel,k_elastic
-      real(kind=db), dimension(1:nx,1:ny,1:nz) :: u_ref,v_ref,w_ref
-#endif
       real(kind=db) :: fx,fy,fz
 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_old,hfields_s
@@ -1309,14 +1207,6 @@ contains
                   
                  
 				  
-#if defined(ELASTIC_FORCE)
-                  forcex=forcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+   
-		  forcey=forcey + &
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  forcez=forcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc + rhophi_loc*fz !+  	
-#endif
 
 #ifdef DENSRATIO 
 			  
@@ -1424,21 +1314,6 @@ contains
                   hfields_s(ii,jj,kk,10,myblock)=real(pyz,kind=strdb)
                   
                   
-#if defined(ELASTIC_FORCE)
-		  u_ref(i,j,k) = u_ref(i,j,k) + &
-		   lambda_rel*(u_loc - u_ref(i,j,k))
-		  v_ref(i,j,k) = v_ref(i,j,k) + &
-		   lambda_rel*(v_loc - v_ref(i,j,k))
-		  w_ref(i,j,k) = w_ref(i,j,k) + &
-		   lambda_rel*(w_loc - w_ref(i,j,k))
-				  
-                  tforcex= tforcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcey= tforcey +&
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcez= tforcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+rhophi_loc*fz  
-#endif               
                   
 #if defined(DENSRATIO)	
                   pxx=pxx - u_loc*u_loc 
@@ -1475,9 +1350,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
@@ -1503,10 +1375,6 @@ contains
       real(kind=db) :: visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff    
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s 
 #endif           
-#if defined(ELASTIC_FORCE)
-      real(kind=db) :: lambda_rel,k_elastic
-      real(kind=db), dimension(1:nx,1:ny,1:nz) :: u_ref,v_ref,w_ref
-#endif
       real(kind=db) :: fx,fy,fz
 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_old,hfields_s
@@ -1651,14 +1519,6 @@ contains
                   
                  
 				  
-#if defined(ELASTIC_FORCE)
-                  forcex=forcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+   
-		  forcey=forcey + &
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  forcez=forcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc + rhophi_loc*fz !+  	
-#endif
 
 #ifdef DENSRATIO 
                   pxx=real(hfields_s(ii,jj,kk,5,myblock),kind=db)
@@ -1765,21 +1625,6 @@ contains
                   hfields_s(ii,jj,kk,10,myblock)=real(pyz,kind=strdb)
                   
                   
-#if defined(ELASTIC_FORCE)
-		  u_ref(i,j,k) = u_ref(i,j,k) + &
-		   lambda_rel*(u_loc - u_ref(i,j,k))
-		  v_ref(i,j,k) = v_ref(i,j,k) + &
-		   lambda_rel*(v_loc - v_ref(i,j,k))
-		  w_ref(i,j,k) = w_ref(i,j,k) + &
-		   lambda_rel*(w_loc - w_ref(i,j,k))
-				  
-                  tforcex= tforcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcey= tforcey +&
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcez= tforcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+rhophi_loc*fz  
-#endif               
                   
 #if defined(DENSRATIO)	
                   pxx=pxx - u_loc*u_loc 
@@ -1815,9 +1660,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
@@ -1843,10 +1685,6 @@ contains
       real(kind=db) :: visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff    
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s 
 #endif           
-#if defined(ELASTIC_FORCE)
-      real(kind=db) :: lambda_rel,k_elastic
-      real(kind=db), dimension(1:nx,1:ny,1:nz) :: u_ref,v_ref,w_ref
-#endif
       real(kind=db) :: fx,fy,fz
 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_old,hfields_s
@@ -1991,14 +1829,6 @@ contains
                   
                  
 				  
-#if defined(ELASTIC_FORCE)
-                  forcex=forcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+   
-		  forcey=forcey + &
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  forcez=forcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc + rhophi_loc*fz !+  	
-#endif
 
 #ifdef DENSRATIO 
 			  
@@ -2106,21 +1936,6 @@ contains
                   hfields_s(ii,jj,kk,10,myblock)=real(pyz,kind=strdb)
                   
                   
-#if defined(ELASTIC_FORCE)
-		  u_ref(i,j,k) = u_ref(i,j,k) + &
-		   lambda_rel*(u_loc - u_ref(i,j,k))
-		  v_ref(i,j,k) = v_ref(i,j,k) + &
-		   lambda_rel*(v_loc - v_ref(i,j,k))
-		  w_ref(i,j,k) = w_ref(i,j,k) + &
-		   lambda_rel*(w_loc - w_ref(i,j,k))
-				  
-                  tforcex= tforcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcey= tforcey +&
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcez= tforcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+rhophi_loc*fz  
-#endif               
                   
 #if defined(DENSRATIO)	
                   pxx=pxx - u_loc*u_loc 
@@ -2157,9 +1972,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
@@ -2185,10 +1997,6 @@ contains
       real(kind=db) :: visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff    
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s 
 #endif           
-#if defined(ELASTIC_FORCE)
-      real(kind=db) :: lambda_rel,k_elastic
-      real(kind=db), dimension(1:nx,1:ny,1:nz) :: u_ref,v_ref,w_ref
-#endif
       real(kind=db) :: fx,fy,fz
 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_old,hfields_s
@@ -2333,14 +2141,6 @@ contains
                   
                  
 				  
-#if defined(ELASTIC_FORCE)
-                  forcex=forcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+   
-		  forcey=forcey + &
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  forcez=forcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc + rhophi_loc*fz !+  	
-#endif
 
 #ifdef DENSRATIO 
 			  
@@ -2449,21 +2249,6 @@ contains
                   hfields_s(ii,jj,kk,10,myblock)=real(pyz,kind=strdb) 
                   
                   
-#if defined(ELASTIC_FORCE)
-		  u_ref(i,j,k) = u_ref(i,j,k) + &
-		   lambda_rel*(u_loc - u_ref(i,j,k))
-		  v_ref(i,j,k) = v_ref(i,j,k) + &
-		   lambda_rel*(v_loc - v_ref(i,j,k))
-		  w_ref(i,j,k) = w_ref(i,j,k) + &
-		   lambda_rel*(w_loc - w_ref(i,j,k))
-				  
-                  tforcex= tforcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcey= tforcey +&
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcez= tforcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+rhophi_loc*fz  
-#endif               
                   
 #if defined(DENSRATIO)	
                   pxx=pxx - u_loc*u_loc 
@@ -2499,9 +2284,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
@@ -2527,10 +2309,6 @@ contains
       real(kind=db) :: visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff    
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s 
 #endif           
-#if defined(ELASTIC_FORCE)
-      real(kind=db) :: lambda_rel,k_elastic
-      real(kind=db), dimension(1:nx,1:ny,1:nz) :: u_ref,v_ref,w_ref
-#endif
       real(kind=db) :: fx,fy,fz
 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks_d) :: hfields_old,hfields_s
@@ -2675,14 +2453,6 @@ contains
                   
                  
 				  
-#if defined(ELASTIC_FORCE)
-                  forcex=forcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+   
-		  forcey=forcey + &
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  forcez=forcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc + rhophi_loc*fz !+  	
-#endif
 
 #ifdef DENSRATIO 
 			  
@@ -2790,21 +2560,6 @@ contains
                   hfields_s(ii,jj,kk,10,myblock)=real(pyz,kind=strdb)
                   
                   
-#if defined(ELASTIC_FORCE)
-		  u_ref(i,j,k) = u_ref(i,j,k) + &
-		   lambda_rel*(u_loc - u_ref(i,j,k))
-		  v_ref(i,j,k) = v_ref(i,j,k) + &
-		   lambda_rel*(v_loc - v_ref(i,j,k))
-		  w_ref(i,j,k) = w_ref(i,j,k) + &
-		   lambda_rel*(w_loc - w_ref(i,j,k))
-				  
-                  tforcex= tforcex + &
-                   rhophi_loc*(u_loc - u_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcey= tforcey +&
-		   rhophi_loc*(v_loc - v_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+ 
-		  tforcez= tforcez + &
-		   rhophi_loc*(w_loc - w_ref(i,j,k))*k_elastic*lambda_rel*phi_loc !+rhophi_loc*fz  
-#endif               
                   
 #if defined(DENSRATIO)	
                   pxx=pxx - u_loc*u_loc 

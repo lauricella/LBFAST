@@ -992,11 +992,11 @@ contains
    endsubroutine repulsive_flux_normal_cuda
  
  ! Moment update before the collision (not used with FUSED_MOMENTS). moments_LB_kernel computes
- ! the force on every fluid node (body force and the model-dependent terms of TWOCOMPONENT,
- ! MULTIHIT and ELASTIC_FORCE), adds half the force per unit density to the velocity and
+ ! the force on every fluid node (body force and the model-dependent terms of TWOCOMPONENT
+ ! and MULTIHIT), adds half the force per unit density to the velocity and
  ! (u F + F u)/(2 rho) to the second-order moments of hfields_s in place, and stores in forces the
  ! force used by the fused kernel. hfields_old is the other buffer: only its velocity, the
- ! velocity of the previous time step, is read (DENSRATIO viscous term, ELASTIC_FORCE).
+ ! velocity of the previous time step, is read (DENSRATIO viscous term).
  ! moments_LB_cuda processes all tiles; moments_LB_cuda_int and moments_LB_cuda_ext launch the
  ! interior and face variants used with ASYNCMPI (see the module header).
  subroutine moments_LB_cuda(hfields_old,hfields_s &
@@ -1026,9 +1026,6 @@ contains
 #ifdef TWOCOMPONENT 
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       !$acc& ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)
        call moments_LB_kernel<<<dimGrid, dimBlock>>>(step,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
@@ -1041,9 +1038,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &       
 #endif  
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
 	   ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
@@ -1101,9 +1095,6 @@ contains
 #ifdef TWOCOMPONENT 
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       !$acc& ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)
        
@@ -1118,9 +1109,6 @@ contains
 #ifdef TWOCOMPONENT 
         ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &       
 #endif  
-#if defined(ELASTIC_FORCE)
-        ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
 	    ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
 	    ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
@@ -1179,9 +1167,6 @@ contains
 #ifdef TWOCOMPONENT 
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       !$acc& ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)
        
@@ -1195,9 +1180,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &       
 #endif  
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
 	   ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
@@ -1236,9 +1218,6 @@ contains
 #ifdef TWOCOMPONENT 
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       !$acc& ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)      
       call moments_LB_kernel_zplus<<<dimGridz, dimBlock>>>(step &
@@ -1252,9 +1231,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &       
 #endif  
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
 	   ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
@@ -1294,9 +1270,6 @@ contains
 #ifdef TWOCOMPONENT 
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       !$acc& ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)  
 	    call moments_LB_kernel_yminus<<<dimGridy, dimBlock>>>(step &
@@ -1310,9 +1283,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &       
 #endif  
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
 	   ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
@@ -1352,9 +1322,6 @@ contains
 #ifdef TWOCOMPONENT 
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       !$acc& ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)  
         call moments_LB_kernel_yplus<<<dimGridy, dimBlock>>>(step &
@@ -1368,9 +1335,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &       
 #endif  
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
 	   ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
@@ -1410,9 +1374,6 @@ contains
 #ifdef TWOCOMPONENT 
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       !$acc& ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)  
         call moments_LB_kernel_xminus<<<dimGridx, dimBlock>>>(step &
@@ -1426,9 +1387,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &       
 #endif  
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
 	   ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
@@ -1468,9 +1426,6 @@ contains
 #ifdef TWOCOMPONENT 
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
-#if defined(ELASTIC_FORCE)
-       !$acc& ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)  
         call moments_LB_kernel_xplus<<<dimGridx, dimBlock>>>(step &
@@ -1484,9 +1439,6 @@ contains
 #ifdef TWOCOMPONENT 
        ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &       
 #endif  
-#if defined(ELASTIC_FORCE)
-       ,lambda_rel,k_elastic,u_ref,v_ref,w_ref &
-#endif
 	   ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   

@@ -73,9 +73,6 @@ program threadsafeLB
     rho_r,rho_b, &
 #endif
 #endif    
-#ifdef ELASTIC_FORCE
-    k_elastic,lambda_rel, &
-#endif 
 #ifdef IMPOSED_PRESSURE_GRADIENT
     rhoIN,rhoOUT,&
 #endif 

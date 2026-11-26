@@ -143,9 +143,6 @@ contains
 #ifdef MULTIHIT
 	  !$acc& ABCx,ABCy,ABCz, &
 #endif
-#ifdef ELASTIC_FORCE
-	  !$acc& u_ref,v_ref,w_ref, &
-#endif
       !$acc& b_send_extr,b_recv_extr, &
       !$acc& c_send_extr,c_recv_extr, &
       !$acc& f_send_extr,f_recv_extr, &
@@ -380,8 +377,8 @@ contains
       ! and wait completes the exchange and unpacks the received halo. With FUSED_MOMENTS there is
       ! no moment kernel to overlap with the exchange of step 3.
       !
-      ! FUSED_MOMENTS (single-component flows without INTERNAL_OBSTACLES, MULTIHIT and
-      ! ELASTIC_FORCE, see defines.h): moments_LB_cuda and the exchange of forces are skipped,
+      ! FUSED_MOMENTS (single-component flows without INTERNAL_OBSTACLES and MULTIHIT, see
+      ! defines.h): moments_LB_cuda and the exchange of forces are skipped,
       ! because the fused kernels apply the moment update themselves when they read the moments of
       ! a node; the stored moments are therefore those before the update (docs/FUSED_KERNELS.md).
       !--------------------------------------------------------------------------------------------
