@@ -182,20 +182,24 @@ contains
       !           which the kernel returns without writing the ghost;
       !   donor   a neighbour with |isfluid| = 1.
       ! A face-wall node lies on exactly one wall face of facewall_bits and its inward neighbour
-      ! (the donor of the face closure) is fluid; every other boundary solid node is counted as
-      ! an edge or corner (on two or three non-periodic face planes), another face-plane node
-      ! (openbc = 1, or inward neighbour not fluid) or an obstacle node (on no face plane).
-      ! A degenerate normal or a missing donor stops the run on a face-wall node (the halo beyond
-      ! the face is not solid) and is only reported on the other nodes (thin obstacles from
-      ! isfluid.raw may have them).
+      ! (the donor of the face closure) is fluid. With openbc = 1 the nodes on the open face
+      ! planes (edges included) are counted apart as open-face nodes: their halo stays fluid, so
+      ! their normal is degenerate by design and they keep the zero-gradient copy of phi. Every
+      ! other boundary solid node is counted as an edge or corner (on two or three non-periodic
+      ! face planes), another face-plane node (inward neighbour not fluid) or an obstacle node (on
+      ! no face plane). A degenerate normal or a missing donor stops the run on a face-wall node
+      ! (the halo beyond the face is not solid) and is only reported on the other nodes (thin
+      ! obstacles from isfluid.raw may have them). A missing donor cannot occur while isfluid
+      ! takes only the values 0 and +-1; the count guards against other values read from
+      ! isfluid.raw (converted with int()).
       implicit none
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
-      integer :: nface,dface,eface,noth,doth,eoth,nedge,nfpl,nobst
+      integer :: nface,dface,eface,noth,doth,eoth,nedge,nfpl,nobst,nopen
       integer :: f,a,s,l,ii,jj,kk,ldist,nplanes,geobits
       integer, dimension(3) :: dvec
       real(kind=db) :: sc,wnx,wny,wnz
       logical :: lnb,ldonor,ldeg
-      nface=0; dface=0; eface=0; noth=0; doth=0; eoth=0; nedge=0; nfpl=0; nobst=0
+      nface=0; dface=0; eface=0; noth=0; doth=0; eoth=0; nedge=0; nfpl=0; nobst=0; nopen=0
       geobits=0
       if(pbc_x==0)geobits=ior(geobits,3)
       if(pbc_y==0)geobits=ior(geobits,12)
@@ -244,9 +248,6 @@ contains
               if(ldeg)dface=dface+1
               if(.not. ldonor)eface=eface+1
             else
-              noth=noth+1
-              if(ldeg)doth=doth+1
-              if(.not. ldonor)eoth=eoth+1
               nplanes=0
               if(iand(geobits,1)/=0 .and. gi==1)nplanes=nplanes+1
               if(iand(geobits,2)/=0 .and. gi==lx)nplanes=nplanes+1
@@ -254,12 +255,19 @@ contains
               if(iand(geobits,8)/=0 .and. gj==ly)nplanes=nplanes+1
               if(iand(geobits,16)/=0 .and. gk==1)nplanes=nplanes+1
               if(iand(geobits,32)/=0 .and. gk==lz)nplanes=nplanes+1
-              if(nplanes>=2)then
-                nedge=nedge+1
-              elseif(nplanes==1)then
-                nfpl=nfpl+1
+              if(openbc==1 .and. nplanes>=1)then
+                nopen=nopen+1
               else
-                nobst=nobst+1
+                noth=noth+1
+                if(ldeg)doth=doth+1
+                if(.not. ldonor)eoth=eoth+1
+                if(nplanes>=2)then
+                  nedge=nedge+1
+                elseif(nplanes==1)then
+                  nfpl=nfpl+1
+                else
+                  nobst=nobst+1
+                endif
               endif
             endif
           enddo
@@ -274,12 +282,13 @@ contains
       call sum_world_int(nedge)
       call sum_world_int(nfpl)
       call sum_world_int(nobst)
+      call sum_world_int(nopen)
       if(myrank==0)then
         write(6,'(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a)')'wall geometry: face nodes ',nface, &
          ' (degenerate ',dface,', no donor ',eface,'); other boundary solid nodes ',noth, &
          ' (degenerate ',doth,', no donor ',eoth,')'
-        write(6,'(a,i0,a,i0,a,i0)')'  other boundary solid nodes: edges and corners ',nedge, &
-         ', other face-plane nodes ',nfpl,', obstacle nodes ',nobst
+        write(6,'(a,i0,a,i0,a,i0,a,i0)')'  other boundary solid nodes: edges and corners ',nedge, &
+         ', other face-plane nodes ',nfpl,', obstacle nodes ',nobst,'; open-face nodes ',nopen
         if(doth+eoth>0)write(6,'(a)')'WARNING: boundary solid nodes outside the face walls '// &
          'with a degenerate normal or no fluid donor keep the phi value they have'
         if(nobst>0)write(6,'(a)')'WARNING: wetting at internal obstacles keeps the v1.1.2 gradient '// &
