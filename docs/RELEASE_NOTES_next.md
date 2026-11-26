@@ -105,6 +105,21 @@ Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
   time-limit exit at an odd number of steps they showed the step before). `time.dat` is created
   when the timings are written, at the end of the run.
 
+## Taylor-Green energy diagnostic in real64
+
+Branch `tg-energy-real64`.
+
+- **`taylorgreen.dat` no longer depends on the compute precision.** The kinetic energy of the
+  Taylor-Green diagnostic, `E0` and `E(t)`, was summed in the compute kind `db`, so in binary32
+  in `PRC 4` builds. On the `128^3` deck that sum was low by about `1.4e-3` and drifted by
+  `1e-3` over the fit window, enough to move the viscosity ratio of the Smagorinsky test from
+  `1.002688` to `1.002462`. The sum is now real64 in every build: each velocity component of
+  the output array is converted to real64 before it is squared, the sum is accumulated in real64
+  and reduced over the ranks in real64, and `E/E0` and `log(E/E0)` stay real64 up to the write.
+  The file format is unchanged. `PRC 8` builds write the same numbers as before; `PRC 4` builds
+  now give the energy of their own (binary32) fields to the printed digits. The simulated fields
+  do not change in any build.
+
 ## Upgrade notes
 
 - **Restart files of `v1.1.2` are refused by default.** They carry no identity, no step and no
