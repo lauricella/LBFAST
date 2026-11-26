@@ -276,8 +276,8 @@ restart, probe output, boundary conditions, and optional weak-scaling mode.
 | `stamp2D` | Output interval for 2D planes. |
 | `stepskip` | Stride used for selected output operations. |
 | `stamp_term` | Interval, in time steps, at which probe values are printed to the terminal. |
-| `time_limit` | Wall-clock time limit in seconds. If reached before `nsteps`, the code exits cleanly and writes restart files when restart writing is enabled. |
-| `every_time_check` | Number of time steps between two checks of the wall-clock time limit. |
+| `time_limit` | Wall-clock time limit in seconds, counted from the start of the time loop. The setup before the loop and the final restart write are not included. It is checked every `every_time_check` steps. When it is exceeded, all ranks leave the loop, the restart files are always written (whatever `lwriterestart` says) and the code exits cleanly. Leave a margin to the batch limit for the setup, the restart write and one check interval. |
+| `every_time_check` | Number of time steps between two checks of the wall-clock time limit (default 1000). |
 | `lprint` | If true, prints probe pressure and velocity to the terminal every `stamp_term` steps. |
 | `lvtk` | If true, writes VTK output. |
 | `lraw` | If true, writes RAW output. When `DOXDMF` is defined, matching XDMF metadata files are also written. |

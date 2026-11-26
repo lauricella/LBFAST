@@ -333,7 +333,7 @@ module vars
 
    real(kind=db),parameter :: pi_greek=real(3.1415926535897932384626433832795028841971d0,kind=db)
 
-   real(kind=db)  :: ts1,ts2
+   real(kind=kind(1.d0))  :: ts1,ts2
    real(kind=db), dimension(3) :: center=ZERO
    real(kind=db) :: uu,udotc,omega,omega_diff,radius,width
    real(kind=db) :: tau_diff,fx,fy,fz,temp,tau1,tau2
@@ -855,8 +855,8 @@ module vars
    real(kind=db) :: rrx,rry,rrz
    real(kind=db) :: rho_r=ONE,rho_b=ONE
    real(kind=db) :: invrho_r=ONE,invrho_b=ONE
-   real(kind=db) :: time_init,time_actual,time_limit=-ONE
-   real(kind=db) :: time_actual_old
+   real(kind=kind(1.d0)) :: time_init,time_actual,time_actual_old
+   real(kind=db) :: time_limit=-ONE
    integer :: every_time_check=1000
    integer(c_int) :: mydev_c
 #ifdef _NVML  

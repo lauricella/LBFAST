@@ -133,9 +133,8 @@ when the build directory is configured for the first time. Later edits of
 Passing a macro such as `-DLATTICE=19` while `LBFAST_USE_DEFINES_H=ON` is an
 error, since it would otherwise be ignored silently.
 
-Macros that are not in the user block, such as `BOUNCE_BACK`, `MULTIHIT`,
-`GETPOWER` or `WALLCLOCK`, are given in both modes with
-`LBFAST_EXTRA_DEFINES`.
+Macros that are not in the user block, such as `BOUNCE_BACK`, `MULTIHIT`
+or `GETPOWER`, are given in both modes with `LBFAST_EXTRA_DEFINES`.
 
 ## The executable matrix
 

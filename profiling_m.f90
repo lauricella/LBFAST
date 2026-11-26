@@ -21,20 +21,19 @@ module profiling_m
 !     sections are LB (GPU kernels, boundary conditions and halo exchanges) and IO (field output
 !     and time-limit checks). After the time loop, LBFAST.f90 calls printSimulationTime, which
 !     prints the total times to unit 6, and print_timing_final, which writes the summary to unit
-!     6 and to time.dat. The times are measured by every rank but printed by rank 0 only, without
-!     reduction over the ranks.
+!     6 and to time.dat. All times are wall-clock seconds (current_time: SYSTEM_CLOCK, double
+!     precision in every build). The times are measured by every rank but printed by rank 0 only,
+!     without reduction over the ranks.
 !
 #ifdef MPI
    use mpi_template, only : myrank,nprocs
    use mpi
 #endif
 
-#ifdef CUDA
-   use cudafor
-#endif
 #ifdef _OPENACC
    use openacc
 #endif
+   use, intrinsic :: iso_fortran_env, only : int64
    implicit none
 
 #ifndef MPI
@@ -45,6 +44,9 @@ module profiling_m
 #endif
 
    integer, save :: ier
+
+   ! kind of every time value, independent of PRC
+   integer, parameter :: tk = kind(1.d0)
 
    private
 
@@ -64,8 +66,8 @@ module profiling_m
    ! since the last print_timing_partial; their timer_routine arrays are indexed by isub.
    ! timer_standalone(isub) holds, for routine isub, the sum and the sum of squares of the
    ! per-call times, the minimum and maximum per-call time and the number of calls; it is the
-   ! source of the routine table of print_timing_final. timing_routine(isub) holds the start
-   ! time while the routine is being timed and zero otherwise.
+   ! source of the routine table of print_timing_final. timing_routine(isub) is the start time
+   ! of the running call of routine isub; lrunning(isub) is true while that call is running.
    integer, parameter :: FUNCTION_NAME_LEN=40
 
    integer, save :: nsection = 0
@@ -74,10 +76,10 @@ module profiling_m
    integer, parameter :: mxroutine = 50
 
    type single_routine_timer_t
-      real(kind=PRC) :: timing !< cumulated timing
-      real(kind=PRC) :: sqtiming
-      real(kind=PRC) :: maxtiming !< cumulated timing
-      real(kind=PRC) :: mintiming !< cumulated timing
+      real(kind=tk) :: timing !< cumulated timing
+      real(kind=tk) :: sqtiming
+      real(kind=tk) :: maxtiming !< cumulated timing
+      real(kind=tk) :: mintiming !< cumulated timing
       integer :: icall !< number of calls
       character(len=FUNCTION_NAME_LEN) :: aroutine=' ' !< registered routine names
       character(len=FUNCTION_NAME_LEN) :: asection=' ' !< parent section
@@ -85,16 +87,16 @@ module profiling_m
    end type
 
    type routine_timer_t
-      real(kind=PRC) :: timing(mxroutine) !< cumulated timing
-      real(kind=PRC) :: maxtiming(mxroutine)  !< store max section timing
-      real(kind=PRC) :: mintiming(mxroutine)  !< store min section timing
+      real(kind=tk) :: timing(mxroutine) !< cumulated timing
+      real(kind=tk) :: maxtiming(mxroutine)  !< store max section timing
+      real(kind=tk) :: mintiming(mxroutine)  !< store min section timing
       integer :: icall(mxroutine) !< number of calls
       character(len=FUNCTION_NAME_LEN) :: secname=' ' !< parent section
    end type
 
    type section_t
       character(len=FUNCTION_NAME_LEN) :: name_sec=' ' !< registered section name
-      real(kind=PRC) :: timing             !< cumulated section timing
+      real(kind=tk) :: timing             !< cumulated section timing
       integer :: icall                   !< number of section calls
       character(len=FUNCTION_NAME_LEN) :: aroutine(mxroutine)=' ' !< registered routine names
       integer :: nroutine = 0                                    !< number of routines in list
@@ -108,26 +110,16 @@ module profiling_m
 
    integer :: nroutine_global=0
    integer :: id_routine_global(mxsection*1000)
-#ifdef CUDA
-   type (cudaEvent) :: timing_routine_cuda_i(mxroutine)
-   type (cudaEvent) :: timing_routine_cuda_e(mxroutine)
-#endif
-   logical, dimension(mxroutine), save :: ltiming_routine_i=.false.
-   logical, dimension(mxroutine), save :: ltiming_routine_e=.false.
+   logical, dimension(mxroutine), save :: lrunning=.false.
 
-   real(kind=PRC), dimension(mxroutine) :: timing_routine
+   real(kind=tk), dimension(mxroutine) :: timing_routine
    character(len=FUNCTION_NAME_LEN) :: routine_name_global(mxsection*1000)=''
 
    logical :: lactive_routine=.false.
    integer :: active_level = 2
-   ! tstart0 and tstart: start of the setup and of the time loop. The Makefile targets do not
-   ! define CUDA, so the CUDA-event branches of this module are not compiled.
-#ifdef CUDA
-asd
-   type (cudaEvent), save :: tstart, tend, tstart0
-#else
-   real(kind=PRC), save :: tstart, tend, tstart0
-#endif
+   ! tstart0 and tstart: start of the setup and of the time loop; tend: end of the run
+   ! (printSimulationTime). Wall-clock readings of current_time.
+   real(kind=tk), save :: tstart=0.0_tk, tend=0.0_tk, tstart0=0.0_tk
    integer :: iotiming
    logical :: lwritetime=.true.
 
@@ -139,10 +131,6 @@ asd
    integer, protected, public, save :: idiagnostic = 50 !< make diagnostic every
    logical, protected, public, save :: ldiagnostic = .false.
 
-   integer, save :: clock_max_param=0
-   integer, save :: clock_rate_param=0
-
-   real(kind=PRC), save :: clock_huge=real(0.d0,kind=PRC)
    ! C helpers of get_mem.c and get_ram.c (peak resident set size and total RAM of the node).
 #ifndef CRAY
    INTERFACE
@@ -165,10 +153,6 @@ asd
    public :: print_timing_final,start_timing2,end_timing2
    public :: set_value_idiagnostic,set_value_ldiagnostic,startSimulationTime
    public :: print_memory_registration
-#ifdef CUDA
-   public :: print_memory_registration_cuda
-   public :: get_memory_cuda
-#endif
    public :: get_memory
    public :: get_totram
    public :: current_time
@@ -261,14 +245,7 @@ contains
 !     last modification June 2018
 !
 !***********************************************************************
-      integer :: istat
-      !tstart0 = current_time()
-#ifdef CUDA
-      istat = cudaEventCreate(tstart0)
-      istat = cudaEventRecord(tstart0, 0)
-#else
       tstart0 = current_time()
-#endif
    ENDSUBROUTINE
 
    SUBROUTINE startSimulationTime()
@@ -283,14 +260,7 @@ contains
 !     last modification June 2018
 !
 !***********************************************************************
-      integer :: istat
-      !tstart = current_time()
-#ifdef CUDA
-      istat = cudaEventCreate(tstart)
-      istat = cudaEventRecord(tstart, 0)
-#else
       tstart = current_time()
-#endif
    ENDSUBROUTINE
 
    ! Opens time.dat on rank 0 (if lwritetime), writes the number of MPI processes on its first
@@ -317,18 +287,19 @@ contains
          WRITE(iotiming,*) '# Number of MPI Processes:',nprocs
       ENDIF
 
-      timing_routine(:) = 0
+      timing_routine(:) = 0.0_tk
+      lrunning(:) = .false.
 
       DO isec=1, SIZE(section_cum)
 
          section_cum(isec)%timer_routine%timing(:) = 0.0
          section_cum(isec)%timer_routine%maxtiming(:) = 0.0
-         section_cum(isec)%timer_routine%mintiming(:) = huge(1.0)
+         section_cum(isec)%timer_routine%mintiming(:) = huge(1.0_tk)
          section_cum(isec)%timer_routine%icall(:) = 0
 
          section_blk(isec)%timer_routine%timing(:) = 0.0
          section_blk(isec)%timer_routine%maxtiming(:) = 0.0
-         section_blk(isec)%timer_routine%mintiming(:) = huge(1.0)
+         section_blk(isec)%timer_routine%mintiming(:) = huge(1.0_tk)
          section_blk(isec)%timer_routine%icall(:) = 0
 
       ENDDO
@@ -339,9 +310,9 @@ contains
 
    END SUBROUTINE timer_init
 
-   ! Rank 0 prints the time elapsed since startPreprocessingTime (setup and time loop) and since
-   ! startSimulationTime (time loop). A negative interval is printed as zero; with WALLCLOCK, an
-   ! interval more negative than half the system_clock period is first corrected by one period.
+   ! Rank 0 prints the wall-clock time elapsed since startPreprocessingTime (setup and time loop)
+   ! and since startSimulationTime (time loop). A negative interval (a step of the system clock)
+   ! is printed as zero.
    SUBROUTINE printSimulationTime()
 
 !***********************************************************************
@@ -354,66 +325,16 @@ contains
 !     last modification June 2018
 !
 !***********************************************************************
-      integer :: istat
+      REAL(kind=tk) :: ttt1,ttt2
 
-      REAL(kind=PRC) :: ttt0
-      REAL(kind=PRC), DIMENSION(1) :: ttt1,ttt2
-
-      !ttt = current_time()
-#ifdef CUDA
-      istat = cudaEventCreate(tend)
-      istat = cudaEventRecord(tend, 0)
-
-      istat = cudaEventSynchronize(tend)
-      istat = cudaEventElapsedTime(ttt0, tstart0, tend)
-      ttt1=ttt0/1000.0
-#else
       tend=current_time()
-      ttt0=tend-tstart0
-      ttt1=ttt0
-#endif
-
-
-
-      IF(ttt1(1)< ZERO ) THEN
-#ifdef WALLCLOCK
-         if(abs(ttt1(1))>(clock_huge*0.5d0))then
-            ttt1 = ttt - tstart0 + clock_huge
-            if(ttt1(1)<0)ttt1 = ZERO
-         else
-            ttt1 = ZERO
-         endif
-#else
-         ttt1 = ZERO
-#endif
-      ENDIF
-#ifdef CUDA
-      istat = cudaEventElapsedTime(ttt0, tstart, tend)
-      ttt2=ttt0/1000.0
-#else
-      ttt0=tend-tstart
-      ttt2=ttt0
-#endif
-
-      IF(ttt2(1)< ZERO ) THEN
-#ifdef WALLCLOCK
-         if(abs(ttt2(1))>(clock_huge*0.5d0))then
-            ttt2 = ttt - tstart + clock_huge
-            if(ttt2(1)<0)ttt2 = ZERO
-         else
-            ttt2 = ZERO
-         endif
-#else
-         ttt2 = ZERO
-#endif
-      ENDIF
-
-
+      ttt1=max(tend-tstart0,0.0_tk)
+      ttt2=max(tend-tstart,0.0_tk)
 
       IF(myrank==0) THEN
          WRITE(IOOUT,'(/a/)') '             --------- END OF TIME CYCLE --------- '
-         WRITE(IOOUT,'(a,f16.6,1x,a)') 'TOTAL TIME (PREPARE+SIM)',ttt1(1),'Seconds'
-         WRITE(IOOUT,'(a,f16.6,1x,a)') 'TOTAL TIME (SIM)        ',ttt2(1),'Seconds'
+         WRITE(IOOUT,'(a,f16.6,1x,a)') 'TOTAL TIME (PREPARE+SIM)',ttt1,'Seconds'
+         WRITE(IOOUT,'(a,f16.6,1x,a)') 'TOTAL TIME (SIM)        ',ttt2,'Seconds'
       ENDIF
    ENDSUBROUTINE
 
@@ -445,7 +366,7 @@ contains
          section_cum(isec)%timer_routine%icall(:) = 0 ! number of routine calls
          section_cum(isec)%timer_routine%timing(:) = 0.0 ! timings of routines
          section_cum(isec)%timer_routine%maxtiming(:) = 0.0
-         section_cum(isec)%timer_routine%mintiming(:) = huge(1.0)
+         section_cum(isec)%timer_routine%mintiming(:) = huge(1.0_tk)
 
          section_blk(isec)%timing = 0
          section_blk(isec)%nroutine = 0 ! number of routines called
@@ -454,7 +375,7 @@ contains
          section_blk(isec)%timer_routine%icall(:) = 0 ! number of routine calls
          section_blk(isec)%timer_routine%timing(:) = 0.0 ! timings of routines
          section_blk(isec)%timer_routine%maxtiming(:) = 0.0
-         section_blk(isec)%timer_routine%mintiming(:) = huge(1.0)
+         section_blk(isec)%timer_routine%mintiming(:) = huge(1.0_tk)
 
       ENDDO
 
@@ -486,9 +407,9 @@ contains
       INTEGER,SAVE :: iotempo_partial
       LOGICAL,SAVE :: newjob=.true.
       INTEGER :: i,isec
-      REAL(kind=PRC) :: total_time
+      REAL(kind=tk) :: total_time
 
-      REAL(kind=PRC), parameter :: mymax=real(1.d-6,kind=PRC)
+      REAL(kind=tk), parameter :: mymax=real(1.d-6,kind=tk)
 
       IF(newjob) THEN
          iotempo_partial = new_io_unit()
@@ -541,7 +462,7 @@ contains
          ! for block timers set accumulators to zero
          section_blk(isec)%timer_routine%timing(:) = 0.0
          section_blk(isec)%timer_routine%maxtiming(:) = 0.0
-         section_blk(isec)%timer_routine%mintiming(:) = huge(1.0)
+         section_blk(isec)%timer_routine%mintiming(:) = huge(1.0_tk)
          section_blk(isec)%timer_routine%icall(:) = 0
          section_blk(isec)%timing = 0
          section_blk(isec)%icall = 0
@@ -576,13 +497,13 @@ contains
       INTEGER,INTENT(in) :: ifreq_l,itime,itime_start,natms_l,natms_tot_l,ioout_l
       CHARACTER(len=30),SAVE :: strtmp
       INTEGER :: nmax,nmin,nave,i,j,isec,nrout,itemp,itempa(1)
-      REAL(kind=PRC) :: total_time,dtemp,dtempa(1)
+      REAL(kind=tk) :: total_time,dtemp,dtempa(1)
       LOGICAL,SAVE :: newjob=.true.
-      REAL(kind=PRC), allocatable, dimension(:) :: mytime_sec!,dtemp_temp
+      REAL(kind=tk), allocatable, dimension(:) :: mytime_sec!,dtemp_temp
       INTEGER, allocatable, dimension(:) :: myorder_sec!,tot_calls
       LOGICAL :: lswapped
       LOGICAL :: ltemp
-      REAL(kind=PRC), parameter :: mymax=real(1.d-6,kind=PRC)
+      REAL(kind=tk), parameter :: mymax=real(1.d-6,kind=tk)
 
       IF(myrank==0) THEN
          WRITE(ioout_l,'(/a/)') '********** GLOBAL TIMINGS (full simulation) **********'
@@ -692,15 +613,15 @@ contains
 !***********************************************************************
 
       INTEGER,INTENT(in) :: ifreq,ioout_l,nroutine
-      REAL(kind=PRC),INTENT(in) :: total_time
+      REAL(kind=tk),INTENT(in) :: total_time
 
-      REAL(kind=PRC),DIMENSION(nroutine+2) :: t_routine_max,t_routine_min,t_routine_ave
+      REAL(kind=tk),DIMENSION(nroutine+2) :: t_routine_max,t_routine_min,t_routine_ave
       INTEGER,DIMENSION(nroutine+2) :: ishell
-      REAL(kind=PRC),DIMENSION(nroutine+2) :: tt1
-      REAL(kind=PRC),DIMENSION(nroutine+2) :: tt2
+      REAL(kind=tk),DIMENSION(nroutine+2) :: tt1
+      REAL(kind=tk),DIMENSION(nroutine+2) :: tt2
 
-      REAL(kind=PRC) :: tot_section_ave,tot_section_min
-      REAL(kind=PRC) :: f,ff,tres,rate,stdev
+      REAL(kind=tk) :: tot_section_ave,tot_section_min
+      REAL(kind=tk) :: f,ff,tres,rate,stdev
       INTEGER :: i,j
 
       t_routine_max(1:nroutine) = timer_standalone(1:nroutine)%maxtiming
@@ -761,9 +682,9 @@ contains
 
             ! Population standard deviation of the N per-call times t of the routine:
             ! sqrt(N*sum(t**2) - (sum(t))**2) / N, with abs guarding against round-off.
-            stdev = real(1.d0,kind=PRC)/real(timer_standalone(i)%icall,kind=PRC)* &
-               sqrt(abs(real(timer_standalone(i)%icall,kind=PRC)*timer_standalone(i)%sqtiming- &
-               (timer_standalone(i)%timing)**2.d0))
+            stdev = 1.0_tk/real(timer_standalone(i)%icall,tk)* &
+               sqrt(abs(real(timer_standalone(i)%icall,tk)*timer_standalone(i)%sqtiming- &
+               timer_standalone(i)%timing**2))
 
 !        WRITE(ioout_l,1) t_routine_max(i)*100. / t_routine_max(nroutine+2), &
 !                       TRIM(YELLOW(TRIM(timer_standalone(i)%asection))), &
@@ -822,12 +743,12 @@ contains
       TYPE(section_t) :: section
       INTEGER :: ifreq,ioout_l
 
-      REAL(kind=PRC),DIMENSION(section%nroutine+2) :: t_routine_max,t_routine_min,t_routine_ave
+      REAL(kind=tk),DIMENSION(section%nroutine+2) :: t_routine_max,t_routine_min,t_routine_ave
       INTEGER,DIMENSION(section%nroutine+2) :: ishell
-      REAL(kind=PRC) :: tot_section_ave,tot_section_min
-      REAL(kind=PRC) :: f,ff,tres,rate
-      REAL(kind=PRC),DIMENSION(section%nroutine+2) :: tt1
-      REAL(kind=PRC),DIMENSION(section%nroutine+2) :: tt2
+      REAL(kind=tk) :: tot_section_ave,tot_section_min
+      REAL(kind=tk) :: f,ff,tres,rate
+      REAL(kind=tk),DIMENSION(section%nroutine+2) :: tt1
+      REAL(kind=tk),DIMENSION(section%nroutine+2) :: tt2
       INTEGER :: i,j
 
       t_routine_max(1:section%nroutine) = &
@@ -924,9 +845,9 @@ contains
 
       IMPLICIT NONE
 
-      REAL(kind=PRC) :: rlist(n)
+      REAL(kind=tk) :: rlist(n)
       INTEGER :: ilist(n)
-      REAL(kind=PRC) :: rimax
+      REAL(kind=tk) :: rimax
       INTEGER :: n,nl,nn,i,ix,j,iimax
 
       !
@@ -1052,7 +973,8 @@ contains
    ! registered at its first call; routines are looked up by the concatenation of the section
    ! and routine names, truncated to FUNCTION_NAME_LEN characters. The call counters of the
    ! section are incremented and the start time is read with current_time. Starting a routine
-   ! whose timer is already running stops the program.
+   ! whose timer is already running stops the program, and so does exceeding mxsection sections
+   ! or mxroutine routines.
    SUBROUTINE start_timing(secname,subname)
 
 !***********************************************************************
@@ -1067,7 +989,7 @@ contains
 !***********************************************************************
 
       CHARACTER(len=*) :: secname,subname
-      INTEGER :: isub,j,isec,sec_ilenght,sub_ilenght,myend,istat
+      INTEGER :: isub,j,isec,sec_ilenght,sub_ilenght,myend
       CHARACTER(len=FUNCTION_NAME_LEN) :: reconame
       CHARACTER(len=FUNCTION_NAME_LEN) :: sec_temp,sub_temp
 
@@ -1084,6 +1006,7 @@ contains
 
          IF(nsection>mxsection) THEN
             write(IOOUT,*)'timing limit reached:'//TRIM(secname)
+            error stop
          ENDIF
 
          section_cum(nsection)%name_sec = sec_temp
@@ -1108,9 +1031,9 @@ contains
          section_cum(isec)%nroutine = section_cum(isec)%nroutine + 1
          section_blk(isec)%nroutine = section_blk(isec)%nroutine + 1
 
-         IF(section_cum(isec)%nroutine>mxroutine) THEN
+         IF(nroutine_global>mxroutine) THEN
             write(IOOUT,*)'timing limit reached:'//TRIM(subname)
-            stop
+            error stop
          ENDIF
 
          section_cum(isec)%aroutine(section_cum(isec)%nroutine) = subname
@@ -1128,7 +1051,7 @@ contains
 
       ENDIF
 
-      IF(timing_routine(isub)>ZERO) THEN
+      IF(lrunning(isub)) THEN
          write(IOOUT,*)'timer already running for routine ',TRIM(subname)
          stop
       ENDIF
@@ -1144,27 +1067,18 @@ contains
 
       lactive_routine = .true.
       active_level = active_level + 1
-#ifdef CUDA
-      if(.not. ltiming_routine_i(isub))then
-         ltiming_routine_i(isub)=.true.
-         istat=cudaEventCreate(timing_routine_cuda_i(isub))
-      endif
-
-      istat = cudaEventRecord(timing_routine_cuda_i(isub), 0)
-      !istat = cudaDeviceSynchronize
-#else
       timing_routine(isub)=current_time()
-#endif
-      !timing_routine(isub)=current_time()
+      lrunning(isub)=.true.
 
       RETURN
 
    END SUBROUTINE start_timing
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-   ! Stops the timer of routine subname in section secname and adds the time of this call to
-   ! section_cum, section_blk and timer_standalone (sum, sum of squares, minimum, maximum and
-   ! number of calls). A negative interval is reported and counted as zero; with WALLCLOCK, an
-   ! interval more negative than half the system_clock period is first corrected by one period.
+   ! Stops the timer of routine subname in section secname and adds the wall-clock time of this
+   ! call to section_cum, section_blk and timer_standalone (sum, sum of squares, minimum, maximum
+   ! and number of calls, in double precision in every build). A routine whose timer is not
+   ! running is reported and ignored. A negative interval (a step of the system clock) is
+   ! reported and counted as zero.
    SUBROUTINE end_timing(secname,subname)
 
 !***********************************************************************
@@ -1180,11 +1094,9 @@ contains
 
       CHARACTER(len=*) :: secname,subname
       INTEGER :: isub,j,isec,sec_ilenght,sub_ilenght,myend
-      REAL(kind=PRC) :: ttt
+      REAL(kind=tk) :: ttt
       CHARACTER(len=FUNCTION_NAME_LEN) :: reconame
       CHARACTER(len=FUNCTION_NAME_LEN) :: sec_temp,sub_temp
-
-      integer :: istat
 
 
       sec_ilenght=LEN_TRIM(secname)
@@ -1213,70 +1125,49 @@ contains
          stop
       ENDIF
 
-#ifdef CUDA
-      if(.not. ltiming_routine_e(isub))then
-         ltiming_routine_e(isub)=.true.
-         istat=cudaEventCreate(timing_routine_cuda_e(isub))
-      endif
+      IF(.not.lrunning(isub)) THEN
+         write(IOOUT,*)'timer not running for routine ',TRIM(reconame)
+         RETURN
+      ENDIF
 
-      istat = cudaEventRecord(timing_routine_cuda_e(isub), 0)
-      istat = cudaDeviceSynchronize
-      istat = cudaEventSynchronize(timing_routine_cuda_e(isub))
-      istat = cudaEventElapsedTime(ttt,timing_routine_cuda_i(isub), &
-         timing_routine_cuda_e(isub))
-      ttt=ttt/1000.0
-#else
       ttt = current_time() - timing_routine(isub)
-#endif
+      lrunning(isub) = .false.
 
-      IF(ttt< ZERO ) THEN
+      IF(ttt< 0.0_tk ) THEN
          write(IOOUT,*)'Warning. Negative timing for routine ', &
             TRIM(reconame),timing_routine(isub),ttt
-#ifdef WALLCLOCK
-         if(abs(ttt)>(clock_huge*0.5d0))then
-            timing_routine(isub) = ttt + clock_huge
-            if(timing_routine(isub)<0)timing_routine(isub) = ZERO
-         else
-            timing_routine(isub) = ZERO
-         endif
-#else
-         timing_routine(isub) = ZERO
-#endif
-      else
-         timing_routine(isub) = ttt
+         ttt = 0.0_tk
       ENDIF
 
       ! accumulate times
 
       section_cum(isec)%timer_routine%timing(isub) =  &
-         section_cum(isec)%timer_routine%timing(isub) + timing_routine(isub)
+         section_cum(isec)%timer_routine%timing(isub) + ttt
       section_blk(isec)%timer_routine%timing(isub) =  &
-         section_blk(isec)%timer_routine%timing(isub) + timing_routine(isub)
+         section_blk(isec)%timer_routine%timing(isub) + ttt
 
-      section_cum(isec)%timer_routine%mintiming(isub) = min(timing_routine(isub), &
+      section_cum(isec)%timer_routine%mintiming(isub) = min(ttt, &
          section_cum(isec)%timer_routine%mintiming(isub))
-      section_cum(isec)%timer_routine%maxtiming(isub) = max(timing_routine(isub), &
+      section_cum(isec)%timer_routine%maxtiming(isub) = max(ttt, &
          section_cum(isec)%timer_routine%maxtiming(isub))
-      section_blk(isec)%timer_routine%mintiming(isub) = min(timing_routine(isub), &
+      section_blk(isec)%timer_routine%mintiming(isub) = min(ttt, &
          section_blk(isec)%timer_routine%mintiming(isub))
-      section_blk(isec)%timer_routine%maxtiming(isub) = max(timing_routine(isub), &
+      section_blk(isec)%timer_routine%maxtiming(isub) = max(ttt, &
          section_blk(isec)%timer_routine%maxtiming(isub))
 
       timer_standalone(isub)%icall = timer_standalone(isub)%icall + 1
       timer_standalone(isub)%timing = timer_standalone(isub)%timing + &
-         timing_routine(isub)
+         ttt
       timer_standalone(isub)%sqtiming = timer_standalone(isub)%sqtiming + &
-         timing_routine(isub)*timing_routine(isub)
+         ttt*ttt
       timer_standalone(isub)%mintiming = section_cum(isec)%timer_routine%mintiming(isub)
       timer_standalone(isub)%maxtiming = section_cum(isec)%timer_routine%maxtiming(isub)
       timer_standalone(isub)%aroutine = TRIM(subname)
       timer_standalone(isub)%asection = TRIM(secname)
 
-      section_cum(isec)%timing = section_cum(isec)%timing + timing_routine(isub)
-      section_blk(isec)%timing = section_blk(isec)%timing + timing_routine(isub)
+      section_cum(isec)%timing = section_cum(isec)%timing + ttt
+      section_blk(isec)%timing = section_blk(isec)%timing + ttt
 
-
-      timing_routine(isub) = ZERO ! -99.0
 
       lactive_routine = .false.
       active_level = active_level - 1
@@ -1331,51 +1222,27 @@ contains
 
    END FUNCTION id_timing_sub
 
-   ! Clock of all the timers, in seconds; integrator_module also uses it for the loop time and
-   ! the time limit. It first waits for all queued asynchronous OpenACC operations (acc wait),
-   ! so that the OpenACC work issued so far is included. With WALLCLOCK the clock is MPI_Wtime (MPI
-   ! builds) or system_clock (wtime); otherwise it is the intrinsic CPU_TIME, which returns
-   ! processor time rather than elapsed time. Neither defines.h nor the Makefile targets define
-   ! WALLCLOCK. The first call stores in clock_huge the period of system_clock, used by the
-   ! WALLCLOCK corrections of negative intervals.
+   ! Clock of all the timers: wall-clock seconds since the first call, in double precision in
+   ! every build. SYSTEM_CLOCK with 64-bit counts (no wrap); the difference is taken on the
+   ! integer counts. Waits first for all queued OpenACC operations (acc wait). With nvfortran
+   ! this is the same run-time clock (gettimeofday based) that the timers used before.
+   ! integrator_module also uses it for the loop time (ts1, ts2) and the time limit.
    FUNCTION current_time() RESULT(myout)
-      REAL(kind=PRC) :: myout
-      REAL(kind=8) :: mytemp
-      INTEGER, SAVE :: clock_start, clock_stop,c1
+      REAL(kind=tk) :: myout
+      INTEGER(kind=int64), SAVE :: clock_start=0_int64, clock_rate=0_int64
+      INTEGER(kind=int64) :: clock_now
       LOGICAL, SAVE :: newjob=.true.
-
       IF(newjob) THEN
-
-         CALL system_clock(clock_stop, clock_rate_param, clock_max_param)
-         clock_huge = &
-            real(clock_max_param,kind=PRC)/real(clock_rate_param,kind=PRC)
+         CALL system_clock(clock_start, clock_rate)
+         IF(clock_rate<=0_int64) THEN
+            write(IOOUT,*)'current_time: no system clock available'
+            error stop
+         ENDIF
          newjob=.false.
       ENDIF
-
-      !CALL SYSTEM_CLOCK(c1)
-      !out=real(c1,kind=PRC)/real(clock_rate,kind=PRC)
-
       !$acc wait
-
-#ifdef WALLCLOCK
-
-
-#ifdef MPI
-      mytemp=MPI_Wtime()
-      myout=real(mytemp,kind=PRC)
-#else
-      myout=wtime()
-#endif
-
-#else
-
-
-      CALL CPU_TIME(myout)
-#endif
-
-
-      RETURN
-
+      CALL system_clock(clock_now)
+      myout = real(clock_now-clock_start,kind=tk)/real(clock_rate,kind=tk)
    END FUNCTION current_time
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
@@ -1406,34 +1273,6 @@ contains
       ENDDO
 
    END SUBROUTINE compress_blanks
-
-   function wtime()
-
-!***********************************************************************
-!
-!     LBsoft subroutine for computing the wall-clock time
-!
-!     licensed under the 3-Clause BSD License (BSD-3-Clause)
-!     modified by: M. Lauricella
-!     last modification June 2018
-!
-!***********************************************************************
-
-      implicit none
-
-      integer :: clock_max
-      integer :: clock_rate
-      integer :: clock_reading
-      real(kind=PRC) wtime
-
-      call system_clock ( clock_reading, clock_rate, clock_max )
-
-      wtime = real ( clock_reading, kind = PRC ) &
-         / real ( clock_rate, kind = PRC )
-
-      return
-
-   end function wtime
 
    ! Rank 0 prints the two host-memory values with the labels mybanner and mybanner2, both
    ! marked as MB. LBFAST passes the results of get_memory and get_totram. On CRAY it runs
@@ -1480,85 +1319,6 @@ contains
       return
 
    end subroutine print_memory_registration
-#ifdef CUDA
-   subroutine print_memory_registration_cuda(iu,mybanner,mybanner2,&
-      mymemory,totmem)
-
-!***********************************************************************
-!
-!     LBcuda subroutine for printing the memory registration
-!
-!     licensed under the 3-Clause BSD License (BSD-3-Clause)
-!     author: M. Lauricella
-!     last modification April 2022
-!
-!***********************************************************************
-
-      implicit none
-
-      integer, intent(in) :: iu
-      character(len=*), intent(in) :: mybanner,mybanner2
-      real(kind=PRC), intent(in) :: mymemory,totmem
-
-      character(len=12) :: r_char,r_char2
-
-      character(len=*),parameter :: of='(a)'
-
-
-
-      if(myrank/=0)return
-      write (r_char,'(f12.4)')mymemory
-      write (r_char2,'(f12.4)')totmem
-      write(iu,of)"                                                                               "
-      write(iu,of)"******************************GPU MEMORY MONITOR*******************************"
-      write(iu,of)"                                                                               "
-      write(iu,'(4a)')trim(mybanner)," = ",trim(adjustl(r_char))," (GB)"
-      write(iu,'(4a)')trim(mybanner2)," = ",trim(adjustl(r_char2))," (GB)"
-      write(iu,of)"                                                                               "
-      write(iu,of)"*******************************************************************************"
-      write(iu,of)"                                                                               "
-
-      return
-
-   end subroutine print_memory_registration_cuda
-#endif
-#ifdef CUDA
-   subroutine get_memory_cuda(fout,fout2)
-
-!***********************************************************************
-!
-!     LBsoft subroutine for register the memory usage
-!
-!     licensed under the 3-Clause BSD License (BSD-3-Clause)
-!     modified by: M. Lauricella
-!     last modification July 2018
-!
-!***********************************************************************
-
-      implicit none
-
-      real(kind=PRC), intent(out) :: fout,fout2
-      real(kind=PRC) :: myd(2),myd2(2)
-      integer(kind=cuda_count_kind) :: myfree, total
-      integer :: istat
-
-      istat = cudaMemGetInfo( myfree, total )
-      fout = real(total-myfree,kind=PRC)/(1024.0**3.0)
-      fout2 = real(total,kind=PRC)/(1024.0**3.0)
-
-#ifdef MPI
-      myd(1)=fout
-      myd(2)=fout2
-      call MPI_ALLREDUCE(myd,myd2,2,MPI_REAL, &
-         MPI_SUM,MPI_COMM_WORLD,ier)
-      fout=myd2(1)
-      fout2=myd2(2)
-#endif
-
-      return
-
-   end subroutine get_memory_cuda
-#endif
    ! Peak resident set size of the process (get_mem in get_mem.c), summed over the MPI ranks.
    ! Linux reports ru_maxrss in kilobytes and get_mem divides it by 1024**2, so the value is in
    ! GiB. On CRAY it returns zero.

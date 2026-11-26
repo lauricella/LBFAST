@@ -555,7 +555,7 @@ program threadsafeLB
 
    
    ! Throughput in GLUPS = lx*ly*lz*nsteps / tot_time / 1e9, with tot_time the duration of the time
-   ! loop measured by current_time (profiling_m.f90: CPU_TIME unless WALLCLOCK is defined).
+   ! loop measured by current_time (wall-clock, profiling_m.f90).
    ! nsteps is the requested number of steps: an early stop at time_limit, or the extra step run
    ! when nsteps is odd, is not accounted for. With _NVML, step_energy (computed in
    ! integrator) is the energy per time step summed over all ranks.
