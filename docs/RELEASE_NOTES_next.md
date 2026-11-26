@@ -56,7 +56,13 @@ Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
   previous-step velocity, no wall ghosts of `phi`, and no step counter. The new file holds the
   newest state in the storage kind (4-byte reals with `STRPRC = 2`), the parts of the other
   buffers that the next steps read, the phase-mass target and the global step: a split run is
-  bit-identical to the uninterrupted run on the same build, input and process grid.
+  bit-identical to the uninterrupted run on the same build, input and process grid. Verified on
+  one node with A30 GPUs, 1 and 2 ranks, on instrumented test copies (state of both buffers,
+  loaded state against written state, every `.dat` file, frames, restart file) and on plain
+  builds of the unchanged sources (restart file, every `.dat` file and frames byte for byte), for
+  Taylor-Green, Lamb, Laplace, forced Poiseuille and a two-layer channel with walls, an obstacle
+  and the phase-mass correction, in 8-, 4- and 2-byte storage ([`RESTART.md`](RESTART.md),
+  section 7); `capillary_wave.dat` restarts its rate at 0.
 - **Global step.** The step counter, the output frames, the benchmark `.dat` files and
   `phase_mass.dat` continue after a restart; every schedule runs on the global step. `nsteps`
   still counts the steps of the current run.
@@ -70,10 +76,19 @@ Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
   byte offsets are 64-bit (the 32-bit trailer offset of `v1.1.2` wrapped from `304^3` on: at
   `384^3` the counters were written inside the velocity array), and the file no longer depends on
   the number of ranks (with 8-byte `db` the `v1.1.2` parallel writer left a hole and rank 1 read
-  frame counters 0). `output/` is created whenever a restart file is written (`v1.1.2` crashed
-  without `lraw`).
+  frame counters 0), except for the solid mask, which is written one byte per node instead of one
+  bit when `lx/proc_x` is not a multiple of 8 (tiles narrower than 8 along x). `output/` is
+  created whenever a restart file is written (`v1.1.2` crashed without `lraw`).
+- **Diagnostic files after a restart.** They are appended, and first cut after their last row at
+  or before the restart step, so rows written by a run that stopped before its next restart file
+  are not duplicated when the same file is restarted again.
 - **Errors stop every rank.** Restart refusals and I/O errors end through `MPI_Abort` with exit
   status 2, also in serial builds.
+- **Benchmark comparisons after a time-limit exit.** `taylorgreen_theory.dat` and the rows read
+  from `lamb.dat` end at the step reached (they followed the requested `nsteps`), and the profiles
+  of `plot_poiseuille.dat` and `plot_twopoiseuille.dat` are taken from the newest buffer (after a
+  time-limit exit at an odd number of steps they showed the step before). `time.dat` is created
+  when the timings are written, at the end of the run.
 
 ## Upgrade notes
 

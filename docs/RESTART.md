@@ -21,10 +21,16 @@ a file written at step `S` continues with steps `S+1, S+2, ...`, and every sched
 uninterrupted run. An odd `nsteps` still runs one more step (the time loop advances two steps per
 iteration). Frame numbers continue, and the diagnostic files `taylorgreen.dat`, `lamb.dat`,
 `laplace.dat`, `capillary_wave.dat` and `phase_mass.dat` are appended without a row at the loaded
-step; the summary block that the Laplace comparison writes at the end of `laplace.dat` is removed
-before the file continues. The benchmark references (initial kinetic energy, Laplace and Lamb
-initial values, capillary-wave mass) are recomputed from the initial condition, as in the first
-run; the first capillary-wave rate after a restart is written as 0.
+step. Before a file continues, it is cut after its last row of a step at or before the loaded
+step: this removes the rows that a run which started from the same restart file wrote past it
+before it stopped without writing a new one (they would otherwise appear twice), an incomplete
+last line, and the summary block that the Laplace comparison writes at the end of `laplace.dat`.
+The cut is written to a temporary file that is renamed onto the file, so a failure (a warning:
+the files are diagnostics) leaves the file as it was. The benchmark comparisons at the end of the
+run (`taylorgreen_theory.dat`, the viscosity fit, `lamb_theory.dat`) use the whole global history.
+The benchmark references (initial kinetic energy, Laplace and Lamb initial values, capillary-wave
+mass) are recomputed from the initial condition, as in the first run; the first capillary-wave
+rate after a restart is written as 0.
 
 A typical sequence:
 
@@ -45,7 +51,9 @@ the first step on: on the same build, the same input and the same process grid, 
 frames, the diagnostic files and the final restart file of a split run (`n1` steps, then `n2`) are
 bit-identical to those of one run of `n1 + n2` steps whenever two uninterrupted runs are. This holds
 in every precision (with `STRPRC = 2` the file stores 4-byte reals, a lossless widening), with or
-without `FUSED_MOMENTS`, `DENSRATIO`, walls, internal obstacles and the phase-mass correction.
+without `FUSED_MOMENTS`, `DENSRATIO`, walls, internal obstacles and the phase-mass correction. The
+one exception among the diagnostic files is `capillary_wave.dat`: its first rate after a restart
+is 0 (the rate is a difference with the previous sample, which the restart does not keep).
 
 Across process grids the stored state, the phase-mass target and the counters are copied exactly;
 the continuation then differs from the uninterrupted run only where the run itself depends on the
@@ -75,8 +83,11 @@ of the stored state.
 
 All integers are 4-byte two's complement and all reals IEEE 754, in the native (little-endian)
 byte order. Everything is global: the bytes depend on the state, the grid, the build and the
-input, never on the number of ranks or the process grid, so a 1-rank and an N-rank writer of the
-same state produce identical files.
+input, not on the number of ranks or the process grid, so a 1-rank and an N-rank writer of the
+same state produce identical files. One exception: when the local size `nx = lx/proc_x` is not a
+multiple of 8 (possible only with tiles narrower than 8 along x), the solid mask is written one
+byte per node (`mask_kind = 2`, below) instead of one bit, so the file then depends on the
+process grid; every grid reads either kind.
 
 ```text
 [0, D0)   NARR arrays of lx*ly*lz reals of RB = max(strdb, 4) bytes
@@ -230,51 +241,60 @@ build without `ASYNCMPI` and `openbc = 1`. `ELASTIC_FORCE` builds refuse to writ
 restart file (the reference displacements are not saved).
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one
-Taylor-Green split, builds without `ASYNCMPI`, D3Q19 and D3Q15 (compiled), D3Q27 without
-`HIGHORDER` beyond one Taylor-Green test, `openbc = 1` (the open-face planes are interior nodes and their `phi` is held by array
-401; values checked by X8, no test input), `BCPHIFLUX` (inflow saved as scalar 2; compiled),
-`BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`, `MULTIHIT`, `BUOYANCY_FORCING`,
-`IMPOSED_PRESSURE_GRADIENT`, `WETTABILITY` (no state of their own by reading; `REPULSIVE_FLUX`
-and `MULTIHIT` compiled), `SMAGORINSKI` (compiled; its constant is not yet recorded),
-`CAPILLARYWAVE` and `LAPLACE` appends beyond the smoke suite, multi-node runs, `lweakscaling`,
-`lreadinit` (the restart replaces the read fields), F16 on an MPI-IO data read, X8. The benchmark
+Taylor-Green split (instrumented and plain), builds without `ASYNCMPI`, D3Q19 and D3Q15
+(compiled), D3Q27 without `HIGHORDER` beyond one Taylor-Green test, `openbc = 1` (the open-face
+planes are interior nodes and their `phi` is held by array 401; values checked by X8, no test
+input), `BCPHIFLUX` (inflow saved as scalar 2; compiled), `BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`,
+`MULTIHIT`, `BUOYANCY_FORCING`, `IMPOSED_PRESSURE_GRADIENT`, `WETTABILITY` (no state of their own
+by reading; `REPULSIVE_FLUX` and `MULTIHIT` compiled), `SMAGORINSKI` (compiled; its constant is not
+yet recorded), `CAPILLARYWAVE` (its first rate after a restart is 0 by design), multi-node runs,
+`lweakscaling`, `lreadinit` (the restart replaces the read fields), F16 on an MPI-IO data read
+(short transfers are detected by `MPI_Get_count`, but not provoked in a test), X8. The benchmark
 references at a restart are computed from the initial condition without the pre-loop wall ghosts
 of `phi`, which matters only if a benchmark macro is combined with `INTERNAL_OBSTACLES`.
 
 ## 7. Verification
 
 All runs on NVIDIA A30 GPUs of one node (one MPI rank per GPU), nvfortran 24.3, D3Q27 high order,
-`ASYNCMPI`, 8x8x8 tiles, MPI builds (`make nvfortran-mpi`), on test copies instrumented to dump
-both buffers (state before the write, after the load and at the end of the run) and to zero the
-arrays after allocation. Cases: Taylor-Green `64^3` (`FUSED_MOMENTS`) with 4-byte storage and
-compute (`tg_p4`), 8-byte compute and 4-byte storage (`tg_s4`), 8-byte (`tg_d8`) and 2-byte
-storage (`tg_h2`); Lamb drop `64^3` (`DENSRATIO`, `CSF`) in 4- and 8-byte storage; forced
-Poiseuille `16 x 8 x 16` (walls, no `FUSED_MOMENTS`); two-layer channel `64 x 8 x 8` with x walls,
-`wettab_r = 60`, phase-mass correction every 10 steps and an internal solid block that the
-interface crosses (`obst`, 8-byte and 4-byte compute). A split run is 104 steps plus 96 against
-200 uninterrupted steps (104 is a multiple of no output or correction interval).
+`ASYNCMPI`, 8x8x8 tiles, MPI builds (`make nvfortran-mpi`). Two kinds of builds were used:
 
-| check | result |
-|---|---|
-| split runs, same layout (1 rank, and 1x1x2 or 2x1x1 on two ranks) | every case: final state of both buffers, frames, diagnostic files and final restart file bit-identical to the uninterrupted run |
-| loaded state == written state (all arrays and scalars of the file, counters), 1->1, 2->2, 1->2, 2->1 | bit-identical in every case |
-| restart file == dumped buffers of its roles; trailer, sizes, counters, solid count and mask | exact in every case |
-| restart with `nsteps = 0`, 1->1, 2->2, 1->2, 2->1 | file rewritten byte-identical; 1-rank and 2-rank writers produce identical files |
-| time-limit exits at even and odd steps, continuation, a second time-limit exit at global step 200 | bit-identical to the uninterrupted runs; the file of the second exit equals the reference file |
-| changed process grid (Taylor-Green 1x1x2 -> 1x1x1, 1x1x1 -> 1x1x2, 1x1x2 -> 2x1x1) | bit-identical (the uninterrupted runs on the three grids are bit-identical) |
-| changed process grid with the phase-mass correction (`obst`, 1 rank -> 2x1x1) | stored state, target and counters exact; the continuation differs from the 1-rank run by at most `1.2e-14` relative (the layout changes the order of the global sums), as two uninterrupted runs from the same state do |
-| one-byte mask (`mask_kind = 2`: 4-wide tiles along x, `nx = 36` on 2x1x1; D3Q27 without `HIGHORDER`) | written on 2x1x1 and read on 1x1x1, written on 1x1x1 (one-bit mask) and read on 2x1x1 (unaligned reads), split runs bit-identical; a mask that differs in one node is refused |
-| unsaved parts of the buffers and halos poisoned with NaN after the load | bit-identical, no non-finite value; poisoning the saved previous-step velocity instead makes the run diverge (sensitivity control) |
-| previous-step velocity or other `phi` buffer dropped from the file (warm start) | the run differs from the uninterrupted one (the tests see these arrays) |
-| `384^3` Taylor-Green on two ranks, 4- and 8-byte files (2.27 GB, 4.54 GB) | sizes as in section 3, counters on both ranks, split runs bit-identical, `nsteps = 0` rewrites byte-identical on two ranks and on one rank (serial stream I/O beyond `2^31` bytes) |
-| refusals F1-F17 (except F16 on an MPI-IO data read), X1-X16 (except X8), on one and two ranks | exit status 2, the exact line, every file of the run directory unchanged; `lrestart_exact = .false.` continues with one `RESTART NOT EXACT` line per difference |
-| forced read failure after the first array | exit status 2, every file of the run directory unchanged |
-| `v1.1.2` files of the three layouts | refused by default; with `lrestart_exact = .false.` read with the warnings and counters of section 5, next file format 2 |
-| fresh runs (no restart) | fields, frames and diagnostic files bit-identical to the code before this change |
+- **instrumented test copies**: the arrays zeroed after allocation, a fixed random seed, both
+  buffers dumped before the write, after the load and at the end of the run, and test hooks
+  (poison controls, a forced read failure). They allow the comparisons by buffer role and the
+  check that the loaded state equals the written one;
+- **plain builds** of the repository sources, unchanged: the final restart file, every `.dat`
+  file and every frame are compared byte for byte, and two uninterrupted runs are compared first
+  (repeat control).
 
-The solid nodes of the internal block that have no fluid neighbour hold NaN after the initial fill
-(a `0/0` of the solid fill, present before this change); no fluid node reads them. The comparisons
-accept a non-finite value only on solid nodes and only when both runs hold the same bits there;
+Cases: Taylor-Green `64^3` (`FUSED_MOMENTS`) with 4-byte storage and compute, 8-byte compute and
+4-byte storage, 8-byte, and 2-byte storage; Lamb drop `64^3` (`DENSRATIO`, `CSF`) in 4- and 8-byte
+storage; Laplace drop `32^3`; forced Poiseuille `16 x 8 x 16` (walls, no `FUSED_MOMENTS`);
+two-layer channel `64 x 8 x 8` with x walls, `wettab_r = 60`, phase-mass correction every 10 steps
+and an internal solid block that the interface crosses (`obst`, 8-byte and 4-byte compute). A split
+run is 104 steps plus 96 against 200 uninterrupted steps (104 is a multiple of no output or
+correction interval).
+
+| check | instrumented | plain |
+|---|---|---|
+| split runs on 1 rank and on two ranks (1x1x2, or 2x1x1 for `obst`): final state of both buffers, frames, every `.dat` file and final restart file equal to the uninterrupted run | every case, bitwise | Taylor-Green (4-byte on two ranks, 8-byte, 2-byte storage), Lamb 4-byte storage (1 and 2 ranks), Laplace, `obst` (1 and 2 ranks): byte-identical; repeat controls byte-identical |
+| time-limit exits at even and odd steps, continued without time limit, and a second time-limit exit at global step 200 | Taylor-Green, Lamb (odd): bitwise | Taylor-Green (two ranks), Lamb 4-byte storage (1 and 2 ranks, including the odd-parity write of the previous-step velocity), `obst`: byte-identical |
+| loaded state equal to the written state (every array and scalar of the file, counters), 1->1, 2->2, 1->2, 2->1; a flipped bit in the file is detected | bitwise in every case; the negative control detected | - |
+| restart with `nsteps = 0`, 1->1, 2->2, 1->2, 2->1 | file rewritten byte-identical; 1-rank and 2-rank writers produce identical files | - |
+| a second leg that stops without writing a restart file, then a rerun from the same file (diagnostic rows past the restart step and a torn last line in the files) | Taylor-Green, Lamb, Laplace, `obst`: every `.dat`, frames, state and final restart file equal to the uninterrupted run | - |
+| changed process grid (Taylor-Green 1x1x2 -> 1x1x1, 1x1x1 -> 1x1x2, 1x1x2 -> 2x1x1) | bitwise (the uninterrupted runs on the three grids are bitwise equal) | - |
+| changed process grid with the phase-mass correction (`obst`, 1 rank -> 2x1x1) | stored state, target and counters exact; the continuation differs from the 1-rank run by at most `1.2e-14` relative, as two uninterrupted runs from the same state do on these grids | - |
+| one-byte mask (`mask_kind = 2`: 4-wide tiles along x, `nx = 36` on 2x1x1; D3Q27 without `HIGHORDER`) | written on 2x1x1 and read on 1x1x1, written on 1x1x1 and read on 2x1x1, bitwise; a mask that differs in one node is refused | - |
+| unsaved parts of the buffers and halos poisoned with NaN after the load | bitwise, no non-finite value at a fluid node; poisoning the saved previous-step velocity instead makes the run diverge | - |
+| previous-step velocity or other `phi` buffer dropped from the file (warm start) | the run differs from the uninterrupted one | - |
+| `384^3` Taylor-Green on two ranks, 4- and 8-byte files (2.27 GB, 4.54 GB) | sizes as in section 3, counters on both ranks, split runs bitwise, `nsteps = 0` rewrites byte-identical on two ranks and on one rank (serial stream I/O beyond `2^31` bytes) | split run with 4-byte storage (2.27 GB): final restart file byte-identical |
+| refusals F1-F13, F15, F17 and F16 (open and forced read failure; not on an MPI-IO data read), X1-X7, X9-X13, X15, X16 (X8 not tested; X14 does not exist yet), on one and two ranks | exit status 2, exactly the expected `RESTART` lines, every file of the run directory unchanged; `lrestart_exact = .false.` continues with one `RESTART NOT EXACT` line per difference | the `v1.1.2` migration: refused by default, read with its warnings with `.false.`, next file format 2 |
+| fresh runs (no restart) | fields, frames and `.dat` files bit-identical to the code before this change | - |
+
+The `obst` deck holds NaN that no fluid node reads and that every version writes: in the restart
+files of `v1.1.2`, of the code before this change and of this branch (plain builds), the moments
+are NaN on all 96 nodes of the internal block, 80 of which have fluid neighbours, and `phi` on its
+16 inner nodes. The comparisons accept a non-finite value only on solid nodes (the 224 solid nodes
+of that deck: the block and the two walls) and only when both runs hold the same bits there;
 anywhere else a non-finite value is a failure even when both runs hold it.
 
 The smoke suite (`tests/run_smoke_tests.py`) checks, on the serial build, split runs of four cases
