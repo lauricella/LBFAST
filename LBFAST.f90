@@ -23,7 +23,7 @@
 program threadsafeLB
    use mpi_template, only : myrank,proc_x,proc_y,proc_z,pbc_x,pbc_y,pbc_z, &
     coords,start_mpi,setup_mpi,exchange_isf_sendrecv,exchange_isf_intpbc, &
-    exchange_isf_wait,dostop,print_version_code,nprocs
+    exchange_isf_wait,dostop,print_version_code,nprocs,restart_abort
 #ifdef _OPENACC
    use openacc
 #endif
@@ -31,7 +31,7 @@ program threadsafeLB
    use lb_cuda_driver, only : setup_cuda
 #endif
    use prints, only : intstr,copystring,driver_read_isfluid_raw, &
-    driver_read_init_raw
+    driver_read_init_raw,restart_geometry_id
    use vars
    use allocate_arrays, only : allocate_struct
    use integrator_module, only : integrator
@@ -59,7 +59,8 @@ program threadsafeLB
     openbc_press_x,openbc_press_y,openbc_press_z, &
     openbc_u_x,openbc_u_y,openbc_u_z,openbc_v_x,openbc_v_y,openbc_v_z, &
     openbc_w_x,openbc_w_y,openbc_w_z,&
-    nplanes,stamp_term,time_limit,every_time_check,lwriterestart,lweakscaling
+    nplanes,stamp_term,time_limit,every_time_check,lwriterestart,lweakscaling, &
+    lrestart_exact,lrestart_full
     
    namelist /fluid/ fx,fy,fz,visc1, &
     radius,width,center, &
@@ -354,6 +355,20 @@ program threadsafeLB
    isfluid=1
 #endif
 
+   ! The solid set of the interior is final: its size is part of the restart identity (scalar
+   ! id 5 of output/restart.raw; the mask itself is compared at the restart).
+   if(lrestart .or. lwriterestart .or. time_limit>ZERO)call restart_geometry_id
+#ifdef ELASTIC_FORCE
+   ! ELASTIC_FORCE keeps the reference displacements u_ref, v_ref, w_ref, which the restart
+   ! file does not hold: a restart of such a build could not be exact.
+   ! Rank 0 prints and aborts every rank (MPI_Abort, exit status 2).
+   if((lrestart .or. lwriterestart .or. time_limit>ZERO) .and. myrank==0)then
+     write(6,'(a)')'RESTART ERROR: ELASTIC_FORCE keeps u_ref, v_ref, w_ref, '// &
+      'which the restart does not save'
+     call restart_abort()
+   endif
+#endif
+
    !setup domain decomposition among MPI process
    !******************************(only once at the beginning)************************
    ! Exchange the halo of isfluid with the neighbouring ranks and the periodic images, so that the
@@ -540,6 +555,8 @@ program threadsafeLB
       write(6,'(a,l8)') 'lreadinit',lreadinit
       write(6,'(a,l8)') 'lreadinput',lreadinput
       write(6,'(a,l8)') 'lwriterestart',lwriterestart
+      write(6,'(a,l8)') 'lrestart_exact',lrestart_exact
+      write(6,'(a,l8)') 'lrestart_full',lrestart_full
 #ifdef IMPOSED_PRESSURE_GRADIENT
 	  write(6,'(a,g16.8)') 'rhoIN', rhoIN
 	  write(6,'(a,g16.8)') 'rhoIN', rhoOUT

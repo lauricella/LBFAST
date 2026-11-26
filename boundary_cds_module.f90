@@ -2315,7 +2315,12 @@ contains
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
       real(kind=c_double) :: m,w,n,pmin,pmax
       if(phase_mass_target_ready)then
-        if(myrank==0)write(6,'(a,es24.16)')'phase mass target restored: ',global_phi_sum_ini
+        ! restored from the restart file (never recomputed): print how far the loaded field is
+        ! from it, the drift the next correction removes
+        call phase_sums(phifields_s,m,w,n,pmin,pmax)
+        if(myrank==0)write(6,'(a,es24.16,a,es24.16)')'phase mass target restored: ', &
+         global_phi_sum_ini,'  loaded-field mass minus target: ', &
+         m-(global_phi_sum_ini+real(global_phi_change,kind=c_double))
       else
         call phase_sums(phifields_s,m,w,n,pmin,pmax)
         global_phi_sum_ini=m
@@ -2396,19 +2401,25 @@ contains
       real(kind=c_double) :: sphi_t,m1_t,m2_t,rr,rb
       integer, save :: iumass
       logical, save :: lopened=.false.
+      logical :: lex
       integer :: icorr
       if(myrank/=0)return
       if(.not. lopened)then
+        ! at a restart the file continues (the first call comes after the restart file has
+        ! been loaded); the header is written only when the file is new
+        lex=.false.
         if(lrestart)then
-          open(newunit=iumass,file='phase_mass.dat',status='unknown',position='append')
+          inquire(file='phase_mass.dat',exist=lex)
+          open(newunit=iumass,file='phase_mass.dat',status='unknown',position='append', &
+           action='write')
           write(iumass,'(a)')'# restart: the rows below are appended; the step counter of this run '// &
            'restarted at 0, so their step values repeat those above'
         else
           open(newunit=iumass,file='phase_mass.dat',status='replace')
         endif
         lopened=.true.
-        write(iumass,'(a)')'# step  M1  M2  dM1/M1  dM2/M2 (before correction)  dM1/M1  dM2/M2'// &
-         ' (after)  corrected  lambda  phi_min  phi_max'
+        if(.not. lex)write(iumass,'(a)')'# step  M1  M2  dM1/M1  dM2/M2 (before correction)  '// &
+         'dM1/M1  dM2/M2 (after)  corrected  lambda  phi_min  phi_max'
       endif
       rr=real(rho_r,kind=c_double)
       rb=real(rho_b,kind=c_double)

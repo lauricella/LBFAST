@@ -28,11 +28,12 @@ module integrator_module
            
    use prints, only : get_memory_gpu,print_memory_registration_gpu, &
     driver_print_raw_sync,driver_print_raw_sync, &
-    init_output,driver_print_vtk_sync,read_restart_2c,read_restart_1c, &
+    init_output,driver_print_vtk_sync,set_dir_out,make_dir_out,restart_validate, &
 #ifdef _OPENACC
     printdeviceproperties, &
 #endif
-    write_restart_1c,write_restart_2c,driver_print_raw_sync2d, &
+    restart_load,write_restart,restart_isfluid_frame,restart_cut_diagnostics, &
+    driver_print_raw_sync2d, &
     driver_print_raw_isfluid,copy_print
 #ifdef FUSED_MOMENTS
    use prints, only : lprint_moments_update
@@ -82,7 +83,7 @@ module integrator_module
 #elif defined(CAPILLARYWAVE)
     print_capillary_wave,print_capillary_force_projection, &
 #endif
-    probe_loc,open_taylorgreen,print_taylorgreen,close_benchmark
+    probe_loc,open_taylorgreen,print_taylorgreen,close_benchmark,open_benchmark_append
     
    implicit none
 
@@ -90,9 +91,11 @@ contains
 
    !---------------------------------------------------------------------------------------------
    ! integrator: runs the time loop. It opens an OpenACC data region that keeps the fields on the
-   ! GPU, writes the initial output (or reads the restart files), fills the halos of the initial
+   ! GPU, writes the initial output (or reads the restart file), fills the halos of the initial
    ! fields, performs the time steps (see the description before the loop), and writes the
-   ! restart files when lwriterestart is set (in the input, or when time_limit is reached).
+   ! restart file when lwriterestart is set (in the input, or when time_limit is reached).
+   ! step counts the global steps: from step0 = 0, or from the step stored in the restart file;
+   ! the output, benchmark, phase-mass and time-limit schedules run on it.
    !---------------------------------------------------------------------------------------------
    subroutine integrator
       implicit none
@@ -169,6 +172,16 @@ contains
          call flush(6)
       endif
 
+      ! Restart: output/restart.raw is validated before anything in the run directory is created
+      ! or changed (a refusal stops every rank with exit status 2), and loaded only after the
+      ! benchmark references have been taken from the initial condition; the diagnostic files
+      ! (benchmark .dat, phase_mass.dat) are opened for appending only after a successful load
+      ! (docs/RESTART.md).
+      call set_dir_out
+      step0=0
+      if(lrestart) call restart_validate
+      call make_dir_out
+
       if(lprint)then
          call init_output(1,lvtk,lraw,nplanes,ndir,npoint)
          call string_char(head1,nheadervtk(1),headervtk(1))
@@ -176,66 +189,89 @@ contains
 #if defined(WRITEPRESS)
          call string_char(head3,nheadervtk(3),headervtk(3))
 #endif
-         if(lraw)then
+         if(lraw .and. (.not. lrestart))then
            call driver_print_raw_isfluid(iframe)
          endif
       endif
-      
-      !***********************************read restart************************
-      ! The restart files provide the moments (and phi) in the flip buffers and the frame counters
-      ! iframe and iframe2D; the step counter starts again from zero.
-#ifdef TWOCOMPONENT
-      if(lrestart)then
-         call read_restart_2c(iframe,iframe2D,hfields_flip,phifields_flip)
-      endif
-#else
-      if(lrestart)then
-         call read_restart_1c(iframe,iframe2D,hfields_flip)
-      endif
-#endif      
 
-      ! Phase-mass target from the final initial field (analytic, lreadinit or restart), and the
-      ! step-0 row of phase_mass.dat (not at a restart).
+      ! Phase-mass target from the final initial field (analytic or lreadinit), and the step-0
+      ! row of phase_mass.dat. At a restart the target comes from the file (below).
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
-      call phase_mass_seed(phifields_flip)
-      if(.not. lrestart) call phase_mass_correction(phifields_flip)
+      if(.not. lrestart)then
+         call phase_mass_seed(phifields_flip)
+         call phase_mass_correction(phifields_flip)
+      endif
 #endif
 
       !************ thread-safe boundary condition setup
+      ! Not at a restart: the wall ghosts of phi are part of the stored state (array 301, and
+      ! the other buffer 401), and this call would overwrite them.
 #ifdef TWOCOMPONENT  
-      if(ldiagnostic)call start_timing2("LB","bcs_phi")
-      call bcs_mesoscopic_phifields(hfields_flip,phifields_flip)
-      if(ldiagnostic)call end_timing2("LB","bcs_phi") 
+      if(.not. lrestart)then
+         if(ldiagnostic)call start_timing2("LB","bcs_phi")
+         call bcs_mesoscopic_phifields(hfields_flip,phifields_flip)
+         if(ldiagnostic)call end_timing2("LB","bcs_phi") 
+      endif
 #endif
 
-      ! Initial output (frame 0, not after a restart) and opening of the benchmark files on unit 142.
-      if(lprint .and. (.not. lrestart))then
+      ! Initial output (frame 0, not after a restart) and the benchmark references, computed from
+      ! the initial condition (also at a restart, as in the first leg); the benchmark files on
+      ! unit 142 are opened here only by a fresh run.
+      if(lprint)then
 	     call copy_print(iframe,hfields_flip &
 #ifdef TWOCOMPONENT	      
 	      ,phifields_flip &
 #endif
 	      )
 	      
-         if(lvtk)then
-            call driver_print_vtk_sync(iframe)
-         endif
-         if(lraw)then
-            call driver_print_raw_sync(iframe)
-            !2d planes print
-            call driver_print_raw_sync2D(iframe2D,nplanes,ndir,npoint)
+         if(.not. lrestart)then
+            if(lvtk)then
+               call driver_print_vtk_sync(iframe)
+            endif
+            if(lraw)then
+               call driver_print_raw_sync(iframe)
+               !2d planes print
+               call driver_print_raw_sync2D(iframe2D,nplanes,ndir,npoint)
+            endif
          endif
 #if defined(TAYLORGREEN) && !defined(TWOCOMPONENT)
-         call open_taylorgreen(142)
+         call open_taylorgreen(142,lrestart)
 #endif
 #if defined(LAMBTEST) && defined(TWOCOMPONENT)
-         call open_lamb(142)  
+         call open_lamb(142,lrestart)  
 #endif
 #ifdef LAPLACE
-         call open_laplace(142)  
+         call open_laplace(142,lrestart)  
 #endif
 #ifdef CAPILLARYWAVE
-         call print_capillary_wave(142,.true.)
+         call print_capillary_wave(142,.true.,lrestart)
 #endif
+      endif
+
+      !***********************************read restart************************
+      ! The newest state of the file into the flip buffers, the other-buffer arrays it holds into
+      ! the flop buffers, the frame counters, step0 and, with TWOCOMPONENT and INTERNAL_OBSTACLES,
+      ! the phase-mass target.
+      if(lrestart)then
+#ifdef TWOCOMPONENT
+         call restart_load(iframe,iframe2D,step0,hfields_flip,hfields_flop,phifields_flip,phifields_flop)
+#else
+         call restart_load(iframe,iframe2D,step0,hfields_flip,hfields_flop)
+#endif
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+         ! restored target: prints the drift of the loaded field; a file without target (declared
+         ! warm start): the target is adopted from the loaded field
+         call phase_mass_seed(phifields_flip)
+#endif
+         ! the diagnostic files continue after their rows up to step0 (rank 0)
+         call restart_cut_diagnostics
+         if(lprint)then
+            if(lraw)call restart_isfluid_frame
+#if defined(TAYLORGREEN) || defined(LAMBTEST) || defined(LAPLACE) || defined(CAPILLARYWAVE)
+            ! the benchmark file continues: opened for appending, no row at the loaded step
+            call open_benchmark_append(142)
+#endif
+         endif
       endif
        
       ! Fill the halos of the initial phase field and moments before the first time step.
@@ -300,13 +336,16 @@ contains
       ! from here on copy_print adds the update of moments_LB_kernel to the printed velocity
       lprint_moments_update=.true.
 #endif
+      ! global step of the state in the flip buffers (0, or the step of the restart file)
+      step=step0
+      !$acc update device(step)
       !--------------------------------------------------------------------------------------------
       ! Time loop. Each iteration performs two time steps with double buffering:
       !  - FLIP half (odd step): the kernels read hfields_flip and phifields_flip, and the new
       !    moments and phase field are written into hfields_flop and phifields_flop;
       !  - FLOP half (even step): the same sequence with the roles of the two buffers exchanged.
       ! After a complete iteration the newest fields are again in the flip buffers. If nsteps is
-      ! odd, the last iteration also performs step nsteps+1.
+      ! odd, the last iteration also performs one more step (nsteps counts the steps of this run).
       !
       ! Sequence of one time step (FLIP half: 'in' = flip buffers, 'out' = flop buffers):
       !  0. TWOCOMPONENT and INTERNAL_OBSTACLES: every lagrange_every steps, phase-mass diagnostics
@@ -331,7 +370,8 @@ contains
       !     hfields 'in', followed by the halo exchange of phi 'out'.
       !  7. INTERNAL_OBSTACLES: boundary conditions on hfields 'out' (bcs_mesoscopic_hfields).
       !  8. If time_limit > 0, every every_time_check steps: when the time measured by current_time
-      !     exceeds time_limit, lwriterestart is set and the loop is left (goto 110).
+      !     exceeds time_limit, lwriterestart is set and the loop is left (goto 110); the restart
+      !     file is then always written.
       !
       ! With ASYNCMPI, the halo exchanges of steps 1, 3 and 6 overlap with computation: the _ext
       ! kernels first update the tiles at the faces of the subdomain, the exchange is started
@@ -568,7 +608,7 @@ contains
                  call print_laplace(142)
 #endif
 #ifdef CAPILLARYWAVE
-                 call print_capillary_wave(142,.false.)
+                 call print_capillary_wave(142,.false.,.false.)
 #endif
 
                ! Probe line, printed by the rank that owns the probe node (iprobe,jprobe,kprobe): step,
@@ -592,7 +632,7 @@ contains
                  k=gk/stepskip-skip_myoffset(3)
                  write(6,'(a,4i6,f10.2,a,i2,9g16.8)')'stamp step : ',step, &
                   (gi/stepskip)*stepskip,(gj/stepskip)*stepskip,(gk/stepskip)*stepskip, &
-                  (time_actual-time_actual_old)/real(stamp_term,kind=db)*real(nsteps-step,kind=db), &
+                  (time_actual-time_actual_old)/real(stamp_term,kind=db)*real(step0+nsteps-step,kind=db), &
                   '; probe values : ',isfluid(i,j,k),rhoprint(i,j,k),velprint(1:3,i,j,k)
                  call flush(6)
                endif
@@ -906,7 +946,7 @@ contains
                call print_laplace(142)
 #endif
 #ifdef CAPILLARYWAVE
-               call print_capillary_wave(142,.false.)
+               call print_capillary_wave(142,.false.,.false.)
 #endif
                time_actual=current_time()
                gi=iprobe;gj=jprobe;gk=kprobe
@@ -924,7 +964,7 @@ contains
                  k=gk/stepskip-skip_myoffset(3)
                  write(6,'(a,4i6,f10.2,a,i2,9g16.8)')'stamp step : ',step, &
                   (gi/stepskip)*stepskip,(gj/stepskip)*stepskip,(gk/stepskip)*stepskip, &
-                  (time_actual-time_actual_old)/real(stamp_term,kind=db)*real(nsteps-step,kind=db), &
+                  (time_actual-time_actual_old)/real(stamp_term,kind=db)*real(step0+nsteps-step,kind=db), &
                   '; probe values : ',isfluid(i,j,k),rhoprint(i,j,k),velprint(1:3,i,j,k)
                  call flush(6)
                endif
@@ -1026,15 +1066,23 @@ contains
       ierrc=get_gpu_energy_mJ_u64(mydev_c,energy_2)
 #endif  
       !***********************************write restart************************
-      ! The restart files are written from hfields_flop and phifields_flop. These hold the newest
-      ! fields after a time-limit exit from the FLIP half; after a complete iteration the newest
-      ! fields are in the flip buffers.
+      ! Parity rule: the newest state is in the flop buffers after an odd number of steps of this
+      ! run (a time-limit exit in the FLIP half), in the flip buffers otherwise; the other pair
+      ! holds what the next steps read of the previous step.
       if(lwriterestart)then
+         if(mod(step-step0,2)==0)then
 #ifdef TWOCOMPONENT
-      call write_restart_2c(iframe,iframe2D,hfields_flop,phifields_flop)
+            call write_restart(iframe,iframe2D,step,hfields_flip,hfields_flop,phifields_flip,phifields_flop)
 #else      
-      call write_restart_1c(iframe,iframe2D,hfields_flop)
+            call write_restart(iframe,iframe2D,step,hfields_flip,hfields_flop)
 #endif
+         else
+#ifdef TWOCOMPONENT
+            call write_restart(iframe,iframe2D,step,hfields_flop,hfields_flip,phifields_flop,phifields_flip)
+#else      
+            call write_restart(iframe,iframe2D,step,hfields_flop,hfields_flip)
+#endif
+         endif
       endif
 120   continue
 	  call get_memory_gpu(mymemory,totmemory)

@@ -221,8 +221,8 @@ macros such as `-DMPI`.)
    include paths and module, output and library options, and NVML builds use
    the same `nvml.h` and `libnvidia-ml`;
 3. with `--input`, both executables write byte-identical output, including the
-   final RAW fields and the double-precision restart file, which the check
-   enables in its copy of the input;
+   final RAW fields and the restart file (in the storage precision), which the
+   check enables in its copy of the input;
 4. a configuration with `LBFAST_USE_DEFINES_H=OFF` and no macro given writes a
    `lbfast_config.h` identical to the user block of `defines.h`;
 5. with `--input`, the CMake executable has no `stubs` directory in its

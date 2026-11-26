@@ -56,7 +56,64 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   `LAMBTEST`) is taken along the periodic axes only, so a drop on a wall no longer reappears at
   the opposite wall.
 
+## Exact restart (format 2)
+
+Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
+
+- **A restart continues the run exactly.** In `v1.1.2` the restart file held the buffer of the
+  step before the one the run had reached (and, without `FUSED_MOMENTS`, moments that already
+  carried the force update of the next step), the moments rounded to 4-byte reals, no
+  previous-step velocity, no wall ghosts of `phi`, and no step counter. The new file holds the
+  newest state in the storage kind (4-byte reals with `STRPRC = 2`), the parts of the other
+  buffers that the next steps read, the phase-mass target and the global step: a split run is
+  bit-identical to the uninterrupted run on the same build, input and process grid. Verified on
+  one node with A30 GPUs, 1 and 2 ranks, on instrumented test copies (state of both buffers,
+  loaded state against written state, every `.dat` file, frames, restart file) and on plain
+  builds of the unchanged sources (restart file, every `.dat` file and frames byte for byte), for
+  Taylor-Green, Lamb, Laplace, forced Poiseuille and a two-layer channel with walls, an obstacle
+  and the phase-mass correction, in 8-, 4- and 2-byte storage ([`RESTART.md`](RESTART.md),
+  section 7); `capillary_wave.dat` restarts its rate at 0.
+- **Global step.** The step counter, the output frames, the benchmark `.dat` files and
+  `phase_mass.dat` continue after a restart; every schedule runs on the global step. `nsteps`
+  still counts the steps of the current run.
+- **Self-describing, checked file.** A trailer records the counters, the kinds, the grid, the
+  build options, the lattice, the periodicity, the open faces, the Lagrange settings, the solid
+  mask (one bit per node) and the physical parameters read in the time step. A file that does not
+  match the build and the input is refused before anything in the run directory changes, unless
+  `lrestart_exact = .false.` (a declared warm start). Malformed files are always refused.
+- **Safe writing.** The file is written to `output/restart.raw.tmp`, checked and renamed; a failed
+  write stops the run and keeps the previous file. Every MPI-IO and Fortran I/O call is checked,
+  byte offsets are 64-bit (the 32-bit trailer offset of `v1.1.2` wrapped from `304^3` on: at
+  `384^3` the counters were written inside the velocity array), and the file no longer depends on
+  the number of ranks (with 8-byte `db` the `v1.1.2` parallel writer left a hole and rank 1 read
+  frame counters 0), except for the solid mask, which is written one byte per node instead of one
+  bit when `lx/proc_x` is not a multiple of 8 (tiles narrower than 8 along x). `output/` is
+  created whenever a restart file is written (`v1.1.2` crashed without `lraw`).
+- **Diagnostic files after a restart.** They are appended, and first cut after their last row at
+  or before the restart step, so rows written by a run that stopped before its next restart file
+  are not duplicated when the same file is restarted again.
+- **Errors stop every rank.** Restart refusals and I/O errors end through `MPI_Abort` with exit
+  status 2, also in serial builds.
+- **Benchmark comparisons after a time-limit exit.** `taylorgreen_theory.dat` and the rows read
+  from `lamb.dat` end at the step reached (they followed the requested `nsteps`), and the profiles
+  of `plot_poiseuille.dat` and `plot_twopoiseuille.dat` are taken from the newest buffer (after a
+  time-limit exit at an odd number of steps they showed the step before). `time.dat` is created
+  when the timings are written, at the end of the run.
+
 ## Upgrade notes
+
+- **Restart files of `v1.1.2` are refused by default.** They carry no identity, no step and no
+  previous-step state. With `lrestart_exact = .false.` they are read once as a declared migration
+  (the step counter restarts at 0; the next file written is format 2). `v1.1.2` cannot read the
+  new files.
+- A restart now refuses a changed physical parameter (`visc1`, `fx`, `fy`, `fz`, and where the
+  build uses them `visc2`, `tau_diff`, `sigma`, `width`, `rho_r`, `rho_b` and the `REPULSIVE_FLUX`
+  and `MONOD` parameters), other build options or kinds, another geometry, periodicity, open-face
+  setting, `llagrange` or `lagrange_every`. Set `lrestart_exact = .false.` to continue anyway.
+- The diagnostic files are appended at a restart (they were overwritten), with no row at the
+  restart step; frame numbers continue.
+- The restart file is larger: 8-byte reals with 8-byte storage, plus the previous-step velocity
+  with `DENSRATIO` (three arrays) and the other `phi` buffer with walls (one array).
 
 - **`llagrange` now defaults to `.false.`** (it was `.true.`). In `v1.1.2` the default `.true.`
   had an effect only with `wettab_r` different from `90`, because the correction was skipped at

@@ -52,8 +52,10 @@ module mpi_template
    !   integrator_module.f90; their device addresses are passed to MPI through host_data
    !   use_device, so a CUDA-aware MPI library is required. The isfluid exchange runs on the host.
    !
-   ! The module also contains the MPI-IO writers and readers of the output, restart and input
-   ! files, and global reductions on MPI_COMM_WORLD (or_world_*, sum_world_*).
+   ! The module also contains the MPI-IO writers and readers of the output and input files, the
+   ! checked MPI-IO helpers of the restart file (restart_mpiio_*, check_mpiio), global
+   ! reductions on MPI_COMM_WORLD (or_world_*, sum_world_*, min_world_i8), bcast_world_iarr,
+   ! barrier_world, and the stops dostop (collective), doerror and restart_abort (from any rank).
    !
    
    use vars, only: db,strdb,isf,i,j,k,nx,ny,nz,lx,ly,lz,rho,f,isfluid,l,ll,opp,&
@@ -67,7 +69,7 @@ module mpi_template
       flip,flop,rho_r,rho_b,mydev_c,c_double, &
       physic_type,acc_device_radeon, &
       nhfields,nphifields,auxfields,nauxfields,forces,nforces, &
-      TILE_DIMx,TILE_DIMy,TILE_DIMz,TILE_DIM,nxblock,nyblock,nzblock,nxyblock,nblocks
+      TILE_DIMx,TILE_DIMy,TILE_DIMz,TILE_DIM,nxblock,nyblock,nzblock,nxyblock,nblocks,int64
 #ifdef _OPENACC
    use openacc
 #endif
@@ -4187,1220 +4189,221 @@ contains
 
    end subroutine write_file_vtk_par
 
-   ! Write dir_out/restart.raw with collective MPI-IO: the 10 hfields moments of the interior
-   ! nodes, each as a global lx*ly*lz array of 4-byte reals (Fortran order), in the order
-   ! 1,2,3,4,5,8,9,6,10,7 (components 1-4, then pxx,pxy,pxz,pyy,pyz,pzz). The file view tiles the
-   ! subarray type, so each MPI_FILE_WRITE_ALL fills the next global array. Rank 0 then writes
-   ! iframe and iframe2D as two 4-byte integers at byte offset lx*ly*lz*10*db.
-   subroutine write_restart_parallel_1c(iframe,iframe2D,e_io,hfields_s)
-
-!***********************************************************************
-!
-!     LBsoft subroutine for opening the vtk legacy file
-!     in parallel IO
-!
-!     licensed under the 3-Clause BSD License (BSD-3-Clause)
-!     author: M. Lauricella
-!     last modification October 2019
-!
-!***********************************************************************
+   ! MPI-IO helpers of the restart file (prints write_restart, restart_validate, restart_load;
+   ! format in docs/RESTART.md). Every call is checked by check_mpiio, which prints
+   !    RESTART ERROR: FILE: OPERATION failed: MPI_Error_string (rank R)
+   ! and stops every rank through restart_abort (MPI_Abort). The file handles use the default
+   ! error handler of MPI files (MPI_ERRORS_RETURN), so the error codes reach check_mpiio.
+   ! Displacements are byte offsets in integer(int64), converted to MPI_OFFSET_KIND here.
+#ifdef MPI
+   subroutine check_mpiio(ierr,what,fname)
 
       implicit none
 
-      integer(kind=4), intent(in) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
-      integer, intent(out) :: e_io
-#ifdef MPI
-      integer(kind=MPI_OFFSET_KIND) :: tempoffset,offset_final
-#endif
-
-      integer :: ioffset
-      character(1), parameter :: end_rec = char(10)
-      integer, parameter :: bytechar=kind(end_rec)
-      integer, parameter :: byteint = 4
-      integer, parameter :: byter4  = 4
-      integer, parameter :: byter8  = 8
-      integer, parameter :: nbuffsub = 0
-      integer :: filetypesub,imemtype,filetypesubv,ierr
-      logical :: lexist
-      integer, dimension(3) :: memDims,memOffs
-      integer :: elen,amode
-      integer :: xblock,yblock,zblock,myblock
-      integer :: ii,jj,kk
-
-#ifdef MPI
-      integer :: fdens=MPI_FILE_NULL
+      integer, intent(in) :: ierr
+      character(len=*), intent(in) :: what,fname
       character(len=MPI_MAX_ERROR_STRING) :: emsg
-      
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      
-      sevt1 = trim(dir_out) // 'restart.raw'
-      
-      if (myrank == 0) then
-        inquire(file=trim(sevt1), exist=lexist)
-        if (lexist) then
-          call MPI_File_delete(trim(sevt1), MPI_INFO_NULL, e_io)
-          !write(6,*)'replace ',trim(sevt1)
-        endif
-      endif
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      
-      amode = IOR(MPI_MODE_CREATE, MPI_MODE_WRONLY) 
-      
-      call MPI_File_open(MPI_COMM_WORLD, trim(sevt1),amode, MPI_INFO_NULL, fdens, e_io)   
-         
-      if (e_io /= MPI_SUCCESS) then
-        call MPI_Error_string(e_io, emsg, elen, ierr)
-        write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_open error: ', trim(emsg)
-        write(6,'(A)') 'Path tried: '//trim(sevt1)
-        call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-      endif    
-      
-      call MPI_File_set_size(fdens, 0_MPI_OFFSET_KIND, e_io) 
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      tempoffset=int(0,kind=MPI_OFFSET_KIND)
+      integer :: elen,ier2
 
+      if(ierr==MPI_SUCCESS)return
+      emsg=repeat(' ',MPI_MAX_ERROR_STRING)
+      elen=0
+      call MPI_Error_string(ierr,emsg,elen,ier2)
+      write(6,'(a,i0,a)')'RESTART ERROR: '//trim(fname)//': '//trim(what)//' failed: '// &
+       emsg(1:max(elen,0))//' (rank ',myrank,')'
+      call restart_abort()
 
-      call MPI_Type_create_subarray(3,gsizes,lsizes,myoffset, &
-         MPI_ORDER_FORTRAN,MPI_REAL,filetypesub,e_io)
+   end subroutine check_mpiio
 
-      call MPI_Type_commit(filetypesub, e_io)
-
-      call MPI_File_Set_View(fdens,tempoffset,MPI_REAL,filetypesub, &
-         "native",MPI_INFO_NULL,e_io)
-      
-      ! We need full local sizes: memDims
-      memDims = lsizes + 2*nbuffsub
-      memOffs = [ nbuffsub, nbuffsub, nbuffsub ]
-
-      call MPI_TYPE_CREATE_SUBARRAY(3,memDims,lsizes,memOffs, &
-         MPI_ORDER_FORTRAN,MPI_REAL,imemtype,e_io)
-
-      call MPI_TYPE_COMMIT(imemtype,e_io)
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,1,myblock),kind=4)
-             enddo
-         enddo
-      enddo
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,2,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-           
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,3,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,4,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,5,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,8,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,9,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-       
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,6,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,10,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-       
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,7,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      call MPI_Type_free(imemtype,   e_io)
-      call MPI_Type_free(filetypesub,e_io)
-      call MPI_File_sync(fdens, e_io)
-      
-      call MPI_Barrier(MPI_COMM_WORLD, ierr)
-      call MPI_FILE_CLOSE(fdens, e_io)
-      
-      if (e_io /= MPI_SUCCESS) then
-        call MPI_Error_string(e_io, emsg, elen, ierr)
-        write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_close error: ', trim(emsg)
-        write(6,'(A)') 'Path tried: '//trim(sevt1)
-        call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-      endif  
-      
-      call mpi_barrier(MPI_COMM_WORLD,e_io)
-      fdens = MPI_FILE_NULL
-      if (myrank == 0) then
-        call MPI_FILE_OPEN(MPI_COMM_SELF, trim(sevt1), MPI_MODE_WRONLY, MPI_INFO_NULL, fdens, e_io)
-        if (e_io /= MPI_SUCCESS) then
-          call MPI_Error_string(e_io, emsg, elen, ierr)
-          write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_open error: ', trim(emsg)
-          write(6,'(A)') 'Path tried: '//trim(sevt1)
-          call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-        endif    
-        call MPI_File_set_view(fdens, 0_MPI_OFFSET_KIND, MPI_BYTE, MPI_BYTE, "native", MPI_INFO_NULL, e_io) 
-        offset_final = int(lx * ly * lz * 10 * db, kind=MPI_OFFSET_KIND)
-        call MPI_FILE_WRITE_AT(fdens, offset_final, iframe, 1, MPI_INTEGER, MPI_STATUS_IGNORE, e_io)
-        call MPI_FILE_WRITE_AT(fdens, offset_final + byteint, iframe2D, 1, MPI_INTEGER, MPI_STATUS_IGNORE, e_io)
-        call MPI_File_sync(fdens, e_io)
-        call MPI_FILE_CLOSE(fdens, e_io)
-      endif
-      fdens = MPI_FILE_NULL
-      call mpi_barrier(MPI_COMM_WORLD,e_io)
-#endif
-      return
-
-   end subroutine write_restart_parallel_1c
-
-   ! Read dir_out/restart.raw written by write_restart_parallel_1c (same layout and order) into
-   ! the interior nodes of hfields_s. Only rank 0 reads iframe and iframe2D from the trailer.
-   subroutine read_restart_parallel_1c(iframe,iframe2D,e_io,hfields_s)
-
-!***********************************************************************
-!
-!     LBsoft subroutine for opening the vtk legacy file
-!     in parallel IO
-!
-!     licensed under the 3-Clause BSD License (BSD-3-Clause)
-!     author: M. Lauricella
-!     last modification October 2019
-!
-!***********************************************************************
+   ! After a collective read or write: MPI_Get_count of the status must equal the number of
+   ! elements requested, so that a short transfer is an error (F16) like a failed call.
+   subroutine check_mpiio_count(status,etype,expected,what,fname)
 
       implicit none
 
-      integer(kind=4), intent(out) ::  iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
-      integer, intent(out) :: e_io
-#ifdef MPI
-      integer(kind=MPI_OFFSET_KIND) :: tempoffset,offset_final
-#endif
+      integer, dimension(MPI_STATUS_SIZE), intent(in) :: status
+      integer, intent(in) :: etype,expected
+      character(len=*), intent(in) :: what,fname
+      integer :: cnt,ierr
 
-      integer :: ioffset
-      character(1), parameter :: end_rec = char(10)
-      integer, parameter :: bytechar=kind(end_rec)
-      integer, parameter :: byteint = 4
-      integer, parameter :: byter4  = 4
-      integer, parameter :: byter8  = 8
-      integer, parameter :: nbuffsub = 0
-      integer :: filetypesub,imemtype,filetypesubv,ierr
-      logical :: lexist
-      integer, dimension(3) :: memDims,memOffs
-      integer :: elen,amode
-
-#ifdef MPI
-      integer :: fdens=MPI_FILE_NULL
-      character(len=MPI_MAX_ERROR_STRING) :: emsg
-      logical :: file_exists
-      integer :: ii,jj,kk,myblock,xblock,yblock,zblock
-
-      sevt1 = trim(dir_out) // 'restart.raw'
-      
-      inquire(file=trim(sevt1), exist=file_exists)
-      if (.not. file_exists) then
-         call doerror(6,'ERROR: unable to find the file: '//trim(sevt1))
-      end if    
-
-      call MPI_FILE_OPEN(MPI_COMM_WORLD, trim(sevt1), &
-         MPI_MODE_RDONLY, &
-         MPI_INFO_NULL,fdens,e_io)
-         
-      if (e_io /= MPI_SUCCESS) then
-        call MPI_Error_string(e_io, emsg, elen, ierr)
-        write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_open error: ', trim(emsg)
-        write(6,'(A)') 'Path tried: '//trim(sevt1)
-        call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-      endif   
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-
-      call MPI_Type_create_subarray(3,gsizes,lsizes,myoffset, &
-         MPI_ORDER_FORTRAN,MPI_REAL,filetypesub,e_io)
-
-      call MPI_Type_commit(filetypesub, e_io)
-      
-      tempoffset=int(0,kind=MPI_OFFSET_KIND)
-      
-      call MPI_File_Set_View(fdens,tempoffset,MPI_REAL,filetypesub, &
-         "native",MPI_INFO_NULL,e_io)
-         
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      
-      ! We need full local sizes: memDims
-      memDims = lsizes + 2*nbuffsub
-      memOffs = [ nbuffsub, nbuffsub, nbuffsub ]
-
-      call MPI_TYPE_CREATE_SUBARRAY(3,memDims,lsizes,memOffs, &
-         MPI_ORDER_FORTRAN,MPI_REAL,imemtype,e_io)
-
-      call MPI_TYPE_COMMIT(imemtype,e_io)
-
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,1,myblock)=real(arr_3d(i,j,k),kind=strdb)
-             enddo
-         enddo
-      enddo   
-      
-
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,2,myblock)=real(arr_3d(i,j,k) ,kind=strdb)  
-             enddo
-         enddo
-      enddo   
-       
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,3,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,4,myblock)=real(arr_3d(i,j,k),kind=strdb)
-             enddo
-         enddo
-      enddo   
-      
-
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,5,myblock)=real(arr_3d(i,j,k),kind=strdb)
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,8,myblock)=real(arr_3d(i,j,k),kind=strdb)
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,9,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,6,myblock)=real(arr_3d(i,j,k),kind=strdb)
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,10,myblock)=real(arr_3d(i,j,k),kind=strdb)
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,7,myblock)=real(arr_3d(i,j,k),kind=strdb)  
-             enddo
-         enddo
-      enddo   
-      
-      call MPI_Type_free(imemtype, e_io)
-      call MPI_Type_free(filetypesub, e_io)
-      
-      call MPI_Barrier(MPI_COMM_WORLD, ierr)
-      call MPI_FILE_CLOSE(fdens, e_io)
-      if (e_io /= MPI_SUCCESS) then
-        call MPI_Error_string(e_io, emsg, elen, ierr)
-        write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_close error: ', trim(emsg)
-        write(6,'(A)') 'Path tried: '//trim(sevt1)
-        call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-      endif     
-      fdens = MPI_FILE_NULL
-      call mpi_barrier(MPI_COMM_WORLD,e_io)
-      
-      if(myrank == 0) then
-        call MPI_FILE_OPEN(MPI_COMM_SELF, trim(sevt1), MPI_MODE_RDONLY, MPI_INFO_NULL, fdens, e_io)
-        if (e_io /= MPI_SUCCESS) then
-          call MPI_Error_string(e_io, emsg, elen, ierr)
-          write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_open error: ', trim(emsg)
-          write(6,'(A)') 'Path tried: '//trim(sevt1)
-          call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-        endif  
-        call MPI_File_set_view(fdens, 0_MPI_OFFSET_KIND, MPI_BYTE, MPI_BYTE, "native", MPI_INFO_NULL, e_io)
-
-        offset_final = int(lx * ly * lz * 10 * db, kind=MPI_OFFSET_KIND)
-        call MPI_FILE_READ_AT(fdens, offset_final, iframe, 1, MPI_INTEGER, MPI_STATUS_IGNORE, e_io)
-        call MPI_FILE_READ_AT(fdens, offset_final + byteint, iframe2D, 1, MPI_INTEGER, MPI_STATUS_IGNORE, e_io)
-
-        call MPI_FILE_CLOSE(fdens, e_io)
+      call MPI_Get_count(status,etype,cnt,ierr)
+      call check_mpiio(ierr,what,fname)
+      if(cnt/=expected)then
+        write(6,'(a,i0,a,i0,a,i0,a)')'RESTART ERROR: '//trim(fname)//': '//trim(what)// &
+         ' failed: ',cnt,' of ',expected,' elements transferred (rank ',myrank,')'
+        call restart_abort()
       endif
-      fdens = MPI_FILE_NULL
-      call mpi_barrier(MPI_COMM_WORLD,e_io)
 
-#endif
-      return
+   end subroutine check_mpiio_count
 
-   end subroutine read_restart_parallel_1c
-
-   ! Two-component version of write_restart_parallel_1c: phifields_s(...,1) is appended as an
-   ! eleventh global array and the trailer is at byte offset lx*ly*lz*11*db.
-   subroutine write_restart_parallel_2c(iframe,iframe2D,e_io,hfields_s,phifields_s)
-
-!***********************************************************************
-!
-!     LBsoft subroutine for opening the vtk legacy file
-!     in parallel IO
-!
-!     licensed under the 3-Clause BSD License (BSD-3-Clause)
-!     author: M. Lauricella
-!     last modification October 2019
-!
-!***********************************************************************
+   ! Delete fname (a stale temporary file); called by rank 0 only.
+   subroutine restart_mpiio_delete(fname)
 
       implicit none
 
-      integer(kind=4), intent(in) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_s
-      integer, intent(out) :: e_io
-#ifdef MPI
-      integer(kind=MPI_OFFSET_KIND) :: tempoffset,offset_final
-#endif
+      character(len=*), intent(in) :: fname
+      integer :: ierr
 
-      integer :: ioffset
-      character(1), parameter :: end_rec = char(10)
-      integer, parameter :: bytechar=kind(end_rec)
-      integer, parameter :: byteint = 4
-      integer, parameter :: byter4  = 4
-      integer, parameter :: byter8  = 8
-      integer, parameter :: nbuffsub = 0
-      integer :: filetypesub,imemtype,filetypesubv,ierr
-      logical :: lexist
-      integer, dimension(3) :: memDims,memOffs
-      integer :: elen,amode
-      integer :: xblock,yblock,zblock,myblock
-      integer :: ii,jj,kk
+      call MPI_File_delete(trim(fname),MPI_INFO_NULL,ierr)
+      call check_mpiio(ierr,'delete',fname)
 
-#ifdef MPI
-      integer :: fdens=MPI_FILE_NULL
-      character(len=MPI_MAX_ERROR_STRING) :: emsg
-      
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      
-      sevt1 = trim(dir_out) // 'restart.raw'
-      
-      if (myrank == 0) then
-        inquire(file=trim(sevt1), exist=lexist)
-        if (lexist) then
-          call MPI_File_delete(trim(sevt1), MPI_INFO_NULL, e_io)
-          !write(6,*)'replace ',trim(sevt1)
-        endif
-      endif
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      
-      amode = IOR(MPI_MODE_CREATE, MPI_MODE_WRONLY) 
-      
-      call MPI_File_open(MPI_COMM_WORLD, trim(sevt1),amode, MPI_INFO_NULL, fdens, e_io)   
-         
-      if (e_io /= MPI_SUCCESS) then
-        call MPI_Error_string(e_io, emsg, elen, ierr)
-        write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_open error: ', trim(emsg)
-        write(6,'(A)') 'Path tried: '//trim(sevt1)
-        call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-      endif     
-         
-      call MPI_File_set_size(fdens, 0_MPI_OFFSET_KIND, e_io) 
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      tempoffset=int(0,kind=MPI_OFFSET_KIND)
+   end subroutine restart_mpiio_delete
 
-
-      call MPI_Type_create_subarray(3,gsizes,lsizes,myoffset, &
-         MPI_ORDER_FORTRAN,MPI_REAL,filetypesub,e_io)
-
-      call MPI_Type_commit(filetypesub, e_io)
-
-      call MPI_File_Set_View(fdens,tempoffset,MPI_REAL,filetypesub, &
-         "native",MPI_INFO_NULL,e_io)
-      ! We need full local sizes: memDims
-      memDims = lsizes + 2*nbuffsub
-      memOffs = [ nbuffsub, nbuffsub, nbuffsub ]
-
-      call MPI_TYPE_CREATE_SUBARRAY(3,memDims,lsizes,memOffs, &
-         MPI_ORDER_FORTRAN,MPI_REAL,imemtype,e_io)
-
-      call MPI_TYPE_COMMIT(imemtype,e_io)
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,1,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,2,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,3,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,4,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,5,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,8,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,9,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,6,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,10,myblock),kind=4)
-             enddo
-         enddo
-      enddo 
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz
-               arr_3d(i,j,k)=real(hfields_s(ii,jj,kk,7,myblock),kind=4)
-             enddo
-         enddo
-      enddo
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               arr_3d(i,j,k)=real(phifields_s(ii,jj,kk,1,myblock),kind=4)
-             enddo
-         enddo
-      enddo
-      call MPI_FILE_WRITE_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      
-      call MPI_Type_free(imemtype,   e_io)
-      call MPI_Type_free(filetypesub,e_io)
-      call MPI_File_sync(fdens, e_io)
-      
-      call MPI_Barrier(MPI_COMM_WORLD, ierr)
-      call MPI_FILE_CLOSE(fdens, e_io)
-      
-      if (e_io /= MPI_SUCCESS) then
-        call MPI_Error_string(e_io, emsg, elen, ierr)
-        write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_close error: ', trim(emsg)
-        write(6,'(A)') 'Path tried: '//trim(sevt1)
-        call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-      endif  
-      
-      call mpi_barrier(MPI_COMM_WORLD,e_io)
-      fdens = MPI_FILE_NULL
-      
-      if (myrank == 0) then
-
-        call MPI_FILE_OPEN(MPI_COMM_SELF, trim(sevt1), MPI_MODE_WRONLY, MPI_INFO_NULL, fdens, e_io)
-        if (e_io /= MPI_SUCCESS) then
-          call MPI_Error_string(e_io, emsg, elen, ierr)
-          write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_open error: ', trim(emsg)
-          write(6,'(A)') 'Path tried: '//trim(sevt1)
-          call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-        endif    
-        call MPI_File_set_view(fdens, 0_MPI_OFFSET_KIND, MPI_BYTE, MPI_BYTE, "native", MPI_INFO_NULL, e_io) 
-        offset_final = int(lx * ly * lz * 11 * db, kind=MPI_OFFSET_KIND)
-        call MPI_FILE_WRITE_AT(fdens, offset_final, iframe, 1, MPI_INTEGER, MPI_STATUS_IGNORE, e_io)
-        call MPI_FILE_WRITE_AT(fdens, offset_final + byteint, iframe2D, 1, MPI_INTEGER, MPI_STATUS_IGNORE, e_io)
-        call MPI_File_sync(fdens, e_io)
-        call MPI_FILE_CLOSE(fdens, e_io)
-      endif
-      fdens = MPI_FILE_NULL
-      call mpi_barrier(MPI_COMM_WORLD,e_io)
-
-#endif
-      return
-
-   end subroutine write_restart_parallel_2c
-
-   ! Two-component version of read_restart_parallel_1c (eleventh array: phifields_s(...,1)).
-   subroutine read_restart_parallel_2c(iframe,iframe2D,e_io,hfields_s,phifields_s)
-
-!***********************************************************************
-!
-!     LBsoft subroutine for opening the vtk legacy file
-!     in parallel IO
-!
-!     licensed under the 3-Clause BSD License (BSD-3-Clause)
-!     author: M. Lauricella
-!     last modification October 2019
-!
-!***********************************************************************
+   ! Collective open: lwrite = create (or open) for writing and truncate to 0 bytes; otherwise
+   ! read only.
+   subroutine restart_mpiio_open(fname,lwrite,fh)
 
       implicit none
 
-      integer(kind=4), intent(out) :: iframe,iframe2D
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_s
-      integer, intent(out) :: e_io
-#ifdef MPI
-      integer(kind=MPI_OFFSET_KIND) :: tempoffset,offset_final
-#endif
+      character(len=*), intent(in) :: fname
+      logical, intent(in) :: lwrite
+      integer, intent(out) :: fh
+      integer :: ierr,amode
 
-      integer :: ioffset
-      character(1), parameter :: end_rec = char(10)
-      integer, parameter :: bytechar=kind(end_rec)
-      integer, parameter :: byteint = 4
-      integer, parameter :: byter4  = 4
-      integer, parameter :: byter8  = 8
-      integer, parameter :: nbuffsub = 0
-      integer :: filetypesub,imemtype,filetypesubv,ierr
-
-      logical :: lexist
-      integer, dimension(3) :: memDims,memOffs
-      integer :: elen,amode
-
-#ifdef MPI
-      integer :: fdens = MPI_FILE_NULL
-      logical :: file_exists
-      integer :: ii,jj,kk,myblock,xblock,yblock,zblock
-      character(len=MPI_MAX_ERROR_STRING) :: emsg
-      
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      sevt1 = trim(dir_out) // 'restart.raw'
-      
-      inquire(file=trim(sevt1), exist=file_exists)
-      if (.not. file_exists) then
-         call doerror(6,'ERROR: unable to find the file: '//trim(sevt1))
-      end if   
-
-      call MPI_FILE_OPEN(MPI_COMM_WORLD, trim(sevt1), &
-         MPI_MODE_RDONLY, &
-         MPI_INFO_NULL,fdens,e_io)
-      
-      if (e_io /= MPI_SUCCESS) then
-        call MPI_Error_string(e_io, emsg, elen, ierr)
-        write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_open error: ', trim(emsg)
-        write(6,'(A)') 'Path tried: '//trim(sevt1)
-        call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-      endif     
-      
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      
-      call MPI_Type_create_subarray(3,gsizes,lsizes,myoffset, &
-         MPI_ORDER_FORTRAN,MPI_REAL,filetypesub,e_io)
-
-      call MPI_Type_commit(filetypesub, e_io)
-      
-      tempoffset=int(0,kind=MPI_OFFSET_KIND)
-
-      call MPI_File_Set_View(fdens,tempoffset,MPI_REAL,filetypesub, &
-         "native",MPI_INFO_NULL,e_io)
-      
-      call MPI_Barrier(MPI_COMM_WORLD, e_io)
-      
-      ! We need full local sizes: memDims
-      memDims = lsizes + 2*nbuffsub
-      memOffs = [ nbuffsub, nbuffsub, nbuffsub ]
-
-      call MPI_TYPE_CREATE_SUBARRAY(3,memDims,lsizes,memOffs, &
-         MPI_ORDER_FORTRAN,MPI_REAL,imemtype,e_io)
-
-      call MPI_TYPE_COMMIT(imemtype,e_io)
-
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,1,myblock)=real(arr_3d(i,j,k),kind=strdb)  
-             enddo
-         enddo
-      enddo   
-      
-
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,2,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,3,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-       
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,4,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,5,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-       
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,8,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,9,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,6,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,10,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-      
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz  
-               hfields_s(ii,jj,kk,7,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo   
-      
-
-      call MPI_FILE_READ_ALL(fdens,arr_3d,1,imemtype,MPI_STATUS_IGNORE,e_io)
-      do k=1,nz
-  	     zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
-         do j=1,ny
-            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
-            do i=1,nx
-               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-               kk=k-zblock*TILE_DIMz+2*TILE_DIMz   
-               phifields_s(ii,jj,kk,1,myblock)=real(arr_3d(i,j,k),kind=strdb) 
-             enddo
-         enddo
-      enddo    
-      
-      call MPI_Type_free(imemtype, e_io)
-      call MPI_Type_free(filetypesub, e_io)
-      
-      call MPI_Barrier(MPI_COMM_WORLD, ierr)
-      call MPI_FILE_CLOSE(fdens, e_io)
-      if (e_io /= MPI_SUCCESS) then
-        call MPI_Error_string(e_io, emsg, elen, ierr)
-        write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_close error: ', trim(emsg)
-        write(6,'(A)') 'Path tried: '//trim(sevt1)
-        call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-      endif     
-      fdens = MPI_FILE_NULL
-      call mpi_barrier(MPI_COMM_WORLD,e_io)
-      if(myrank == 0) then
-        call MPI_FILE_OPEN(MPI_COMM_SELF, trim(sevt1), MPI_MODE_RDONLY, MPI_INFO_NULL, fdens, e_io)
-        if (e_io /= MPI_SUCCESS) then
-          call MPI_Error_string(e_io, emsg, elen, ierr)
-          write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_open error: ', trim(emsg)
-          write(6,'(A)') 'Path tried: '//trim(sevt1)
-          call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-        endif  
-        call MPI_File_set_view(fdens, 0_MPI_OFFSET_KIND, MPI_BYTE, MPI_BYTE, "native", MPI_INFO_NULL, e_io)
-
-        offset_final = int(lx * ly * lz * 11 * db, kind=MPI_OFFSET_KIND)
-        call MPI_FILE_READ_AT(fdens, offset_final, iframe, 1, MPI_INTEGER, MPI_STATUS_IGNORE, e_io)
-        call MPI_FILE_READ_AT(fdens, offset_final + byteint, iframe2D, 1, MPI_INTEGER, MPI_STATUS_IGNORE, e_io)
-
-        call MPI_FILE_CLOSE(fdens, e_io)
-        if (e_io /= MPI_SUCCESS) then
-          call MPI_Error_string(e_io, emsg, elen, ierr)
-          write(6,'(A,I6,2A)') 'Rank', myrank, ' MPI_File_close error: ', trim(emsg)
-          write(6,'(A)') 'Path tried: '//trim(sevt1)
-          call MPI_Abort(MPI_COMM_WORLD, e_io, ierr)
-        endif 
+      if(lwrite)then
+        amode=IOR(MPI_MODE_CREATE,MPI_MODE_WRONLY)
+      else
+        amode=MPI_MODE_RDONLY
       endif
-      fdens = MPI_FILE_NULL
-      call mpi_barrier(MPI_COMM_WORLD,e_io)
-#endif
-      return
+      call MPI_File_open(MPI_COMM_WORLD,trim(fname),amode,MPI_INFO_NULL,fh,ierr)
+      call check_mpiio(ierr,'open',fname)
+      if(lwrite)then
+        call MPI_File_set_size(fh,0_MPI_OFFSET_KIND,ierr)
+        call check_mpiio(ierr,'set_size',fname)
+      endif
 
-   end subroutine read_restart_parallel_2c
+   end subroutine restart_mpiio_open
+
+   ! File view at byte disp: the subarray (gs, ls, st: global sizes, local sizes, 0-based start)
+   ! of elements of type etype, global arrays in Fortran order. Returns the committed filetype,
+   ! which the caller frees after the transfer.
+   subroutine restart_mpiio_view(fh,disp,etype,gs,ls,st,ftype,fname)
+
+      implicit none
+
+      integer, intent(in) :: fh,etype
+      integer(int64), intent(in) :: disp
+      integer, dimension(3), intent(in) :: gs,ls,st
+      integer, intent(out) :: ftype
+      character(len=*), intent(in) :: fname
+      integer :: ierr
+
+      call MPI_Type_create_subarray(3,gs,ls,st,MPI_ORDER_FORTRAN,etype,ftype,ierr)
+      call check_mpiio(ierr,'type',fname)
+      call MPI_Type_commit(ftype,ierr)
+      call check_mpiio(ierr,'type',fname)
+      call MPI_File_set_view(fh,int(disp,kind=MPI_OFFSET_KIND),etype,ftype,'native', &
+       MPI_INFO_NULL,ierr)
+      call check_mpiio(ierr,'set_view',fname)
+
+   end subroutine restart_mpiio_view
+
+   ! Collective write (lwrite) or read of one global array of 4-byte reals at byte disp: the
+   ! subdomain of this rank, buf(nx,ny,nz).
+   subroutine restart_mpiio_r4(fh,lwrite,disp,buf,fname)
+
+      implicit none
+
+      integer, intent(in) :: fh
+      logical, intent(in) :: lwrite
+      integer(int64), intent(in) :: disp
+      real(kind=4), dimension(nx,ny,nz), intent(inout) :: buf
+      character(len=*), intent(in) :: fname
+      integer :: ierr,ftype
+      integer, dimension(MPI_STATUS_SIZE) :: status
+
+      call restart_mpiio_view(fh,disp,MPI_REAL,gsizes,lsizes,myoffset,ftype,fname)
+      if(lwrite)then
+        call MPI_File_write_all(fh,buf,nx*ny*nz,MPI_REAL,status,ierr)
+        call check_mpiio(ierr,'write',fname)
+        call check_mpiio_count(status,MPI_REAL,nx*ny*nz,'write',fname)
+      else
+        call MPI_File_read_all(fh,buf,nx*ny*nz,MPI_REAL,status,ierr)
+        call check_mpiio(ierr,'read',fname)
+        call check_mpiio_count(status,MPI_REAL,nx*ny*nz,'read',fname)
+      endif
+      call MPI_Type_free(ftype,ierr)
+      call check_mpiio(ierr,'type',fname)
+
+   end subroutine restart_mpiio_r4
+
+   ! As restart_mpiio_r4 for 8-byte reals.
+   subroutine restart_mpiio_r8(fh,lwrite,disp,buf,fname)
+
+      implicit none
+
+      integer, intent(in) :: fh
+      logical, intent(in) :: lwrite
+      integer(int64), intent(in) :: disp
+      real(kind=8), dimension(nx,ny,nz), intent(inout) :: buf
+      character(len=*), intent(in) :: fname
+      integer :: ierr,ftype
+      integer, dimension(MPI_STATUS_SIZE) :: status
+
+      call restart_mpiio_view(fh,disp,MPI_DOUBLE_PRECISION,gsizes,lsizes,myoffset,ftype,fname)
+      if(lwrite)then
+        call MPI_File_write_all(fh,buf,nx*ny*nz,MPI_DOUBLE_PRECISION,status,ierr)
+        call check_mpiio(ierr,'write',fname)
+        call check_mpiio_count(status,MPI_DOUBLE_PRECISION,nx*ny*nz,'write',fname)
+      else
+        call MPI_File_read_all(fh,buf,nx*ny*nz,MPI_DOUBLE_PRECISION,status,ierr)
+        call check_mpiio(ierr,'read',fname)
+        call check_mpiio_count(status,MPI_DOUBLE_PRECISION,nx*ny*nz,'read',fname)
+      endif
+      call MPI_Type_free(ftype,ierr)
+      call check_mpiio(ierr,'type',fname)
+
+   end subroutine restart_mpiio_r8
+
+   ! Collective write (lwrite) or read of bytes at byte disp: the block ls of the global byte
+   ! array gs starting at st (0-based), buf(ls(1),ls(2),ls(3)). Used for the solid mask.
+   subroutine restart_mpiio_i1(fh,lwrite,disp,gs,ls,st,buf,fname)
+
+      implicit none
+
+      integer, intent(in) :: fh
+      logical, intent(in) :: lwrite
+      integer(int64), intent(in) :: disp
+      integer, dimension(3), intent(in) :: gs,ls,st
+      integer(kind=1), dimension(ls(1),ls(2),ls(3)), intent(inout) :: buf
+      character(len=*), intent(in) :: fname
+      integer :: ierr,ftype
+      integer, dimension(MPI_STATUS_SIZE) :: status
+
+      call restart_mpiio_view(fh,disp,MPI_BYTE,gs,ls,st,ftype,fname)
+      if(lwrite)then
+        call MPI_File_write_all(fh,buf,ls(1)*ls(2)*ls(3),MPI_BYTE,status,ierr)
+        call check_mpiio(ierr,'write',fname)
+        call check_mpiio_count(status,MPI_BYTE,ls(1)*ls(2)*ls(3),'write',fname)
+      else
+        call MPI_File_read_all(fh,buf,ls(1)*ls(2)*ls(3),MPI_BYTE,status,ierr)
+        call check_mpiio(ierr,'read',fname)
+        call check_mpiio_count(status,MPI_BYTE,ls(1)*ls(2)*ls(3),'read',fname)
+      endif
+      call MPI_Type_free(ftype,ierr)
+      call check_mpiio(ierr,'type',fname)
+
+   end subroutine restart_mpiio_i1
+
+   ! Collective close; after a write, MPI_File_sync first.
+   subroutine restart_mpiio_close(fh,fname,lwrite)
+
+      implicit none
+
+      integer, intent(inout) :: fh
+      character(len=*), intent(in) :: fname
+      logical, intent(in) :: lwrite
+      integer :: ierr
+
+      if(lwrite)then
+        call MPI_File_sync(fh,ierr)
+        call check_mpiio(ierr,'sync',fname)
+      endif
+      call MPI_File_close(fh,ierr)
+      call check_mpiio(ierr,'close',fname)
+
+   end subroutine restart_mpiio_close
+#endif
    
    ! Read isfluid.raw from the working directory (global lx*ly*lz array of 4-byte reals) with
    ! collective MPI-IO and store it, converted to integer(kind=isf), in the interior of isfluid.
@@ -7569,12 +6572,97 @@ contains
 
    end subroutine doerror
    
+   ! Stop every rank after a refusal or an I/O error of the restart file: flush the output of the
+   ! calling rank, MPI_Abort with error code 2, and a nonzero exit status (2) also in a serial
+   ! build. Unlike the collective dostop it may be called by one rank alone; when every rank
+   ! calls it (a refusal decided on rank 0 and broadcast), rank 0 has already printed its lines.
+   subroutine restart_abort()
+
+      implicit none
+
+      integer :: ierr
+
+      call flush(6)
+#ifdef MPI
+      call MPI_Abort(MPI_COMM_WORLD,2,ierr)
+#endif
+      stop 2
+
+   end subroutine restart_abort
+
+   ! Broadcast n default integers from rank 0 (no-op in a serial build).
+   subroutine bcast_world_iarr(n,arr)
+
+      implicit none
+
+      integer, intent(in) :: n
+      integer, dimension(n), intent(inout) :: arr
+      integer :: ierr
+
+#ifdef MPI
+      call MPI_Bcast(arr,n,MPI_INTEGER,0,MPI_COMM_WORLD,ierr)
+#endif
+
+   end subroutine bcast_world_iarr
+
+   ! MPI_Barrier on MPI_COMM_WORLD (no-op in a serial build).
+   subroutine barrier_world()
+
+      implicit none
+
+      integer :: ierr
+
+#ifdef MPI
+      !$acc wait
+      call MPI_Barrier(MPI_COMM_WORLD,ierr)
+#endif
+
+   end subroutine barrier_world
+
    ! Global reductions on MPI_COMM_WORLD, each followed by a barrier (no-ops in a serial build):
    !   or_world_l / or_world_larr        logical OR of a scalar / an array
    !   sum_world_iarr / sum_world_farr   sum of an integer / real(db) array
+   !   sum_world_i8arr                   sum of an integer(int64) array
+   !   min_world_i8                      minimum of an integer(int64) scalar
    !   sum_world_int / sum_world_float   sum of an integer / real(db) scalar
    !   sum_world_real64                  sum of a real(c_double) scalar
    !   minmax_world_real64               min and max of two real(c_double) scalars
+   subroutine sum_world_i8arr(narr,argument)
+
+      implicit none
+
+      integer, intent(in) :: narr
+      integer(int64), dimension(narr), intent(inout) :: argument
+      integer(int64), dimension(narr) :: ibuffer
+      integer :: ierr
+
+#ifdef MPI
+      call MPI_ALLREDUCE(argument,ibuffer,narr,MPI_INTEGER8,MPI_SUM,MPI_COMM_WORLD,ierr)
+      argument(1:narr)=ibuffer(1:narr)
+      !$acc wait
+      call MPI_Barrier(MPI_COMM_WORLD,ierr)
+#endif
+
+   end subroutine sum_world_i8arr
+
+   subroutine min_world_i8(argument)
+
+      implicit none
+
+      integer(int64), intent(inout) :: argument
+      integer(int64), dimension(1) :: b1,b2
+      integer :: ierr
+
+#ifdef MPI
+      b1(1)=argument
+      call MPI_ALLREDUCE(b1,b2,1,MPI_INTEGER8,MPI_MIN,MPI_COMM_WORLD,ierr)
+      argument=b2(1)
+      !$acc wait
+      call MPI_Barrier(MPI_COMM_WORLD,ierr)
+#endif
+
+   end subroutine min_world_i8
+
    subroutine or_world_l(argument)
 
 !***********************************************************************

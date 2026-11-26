@@ -25,8 +25,35 @@ configuration: it builds the solver with `make` and with CMake (in
 outputs, as described in [`CMAKE.md`](CMAKE.md). It is reported as `SKIP` when
 `cmake` is not available.
 
-All dimensions are multiples of the default `8 x 8 x 8` GPU tile. Field,
-restart, and visualization output is disabled in the reduced inputs.
+All dimensions are multiples of the default `8 x 8 x 8` GPU tile. Field and
+visualization output is disabled in the reduced inputs.
+
+### Restart split checks
+
+Four cases also check the exact restart ([`RESTART.md`](RESTART.md)). The
+script switches `lwriterestart` on in its copy of the input (this does not
+change the metric) and, after the case has passed its own check, runs the same
+binary twice more below the case directory: `restart_leg1` for `n1` steps, and
+`restart_leg2`, a copy of `restart_leg1` that restarts from its
+`output/restart.raw` for `n2` steps. The split passes when both legs exit with
+status 0, no `output/restart.raw.tmp` is left, and the restart file and every
+`.dat` file of the uninterrupted run (but `time.dat`, which holds timings) are
+byte-identical in `restart_leg2`; the file named below must be among them:
+
+| Test | Split | Diagnostic file |
+|---|---|---|
+| Taylor--Green | 14 + 16 | `taylorgreen.dat` (and `taylorgreen_theory.dat`) |
+| Lamb oscillation | 8 + 12 | `lamb.dat` (previous-step velocity in the file) |
+| CSF Laplace | 12 + 8 | `laplace.dat` (the summary block of the first leg is cut before the file continues) |
+| Forced Poiseuille | 46 + 54 | `plot_poiseuille.dat` (walls, no `FUSED_MOMENTS`) |
+
+The Taylor--Green case also restarts `restart_leg1` with `lx = 40`
+(`restart_refusal`): the run must stop with a nonzero status, print the line
+`RESTART ERROR: output/restart.raw: grid 32 32 32 differs from the input grid
+40 32 32`, and leave every file of `restart_refusal` unchanged (md5 sums before
+and after). The smoke builds are
+serial and use 8-byte reals, so these checks exercise the serial path of the
+restart file.
 
 ## Running the suite
 

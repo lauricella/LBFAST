@@ -158,6 +158,7 @@ module vars
    use openacc
 #endif
    use iso_c_binding, only: c_long_long,c_int,c_float,c_double
+   use, intrinsic :: iso_fortran_env, only: int64, real64
    implicit none
 
    ! Precision kinds, selected in defines.h. db (PRC = 4 or 8) is the compute precision: the
@@ -277,6 +278,19 @@ module vars
    logical, save :: lreadisfluid=.false.
    logical, save :: lreadinit=.false.
    logical, save :: lwriterestart=.false.
+   ! Restart file output/restart.raw, format 2 (prints restart_*, docs/RESTART.md).
+   ! lrestart_exact (simulation namelist, default .true.): a restart that the checks cannot prove
+   ! exact is refused; .false. continues it as a declared warm start, one log line per accepted
+   ! difference. lrestart_full: write both buffers whole (a validation aid, up to twice the
+   ! file). step0: the global step the run started from (0, or the step of the restart file);
+   ! step counts from it. restart_geo_nsolid: number of solid interior nodes (scalar id 5).
+   logical, save :: lrestart_exact=.true.
+   logical, save :: lrestart_full=.false.
+   integer, save :: step0=0
+   integer(int64), save :: restart_geo_nsolid=-1
+   integer, parameter :: RESTART_VERSION=2, RESTART_MAGIC=1397899852, &
+    RESTART_MAGIC_SWAPPED=1279414867, RESTART_FIXED_BYTES=104, RESTART_MAX_NARR=22, &
+    RESTART_MAX_NSCAL=64
    logical, parameter :: lreadinput=.true.
    logical, save :: lweakscaling=.false.
    

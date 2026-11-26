@@ -293,8 +293,9 @@ contains
 #endif
    ENDSUBROUTINE
 
-   ! Opens time.dat on rank 0 (if lwritetime), writes the number of MPI processes on its first
-   ! line, and resets the timers.
+   ! Reserves the unit of time.dat and resets the timers. time.dat itself is created by
+   ! print_timing_final, when the timings are written: a run refused at start-up (for instance by
+   ! the restart checks, docs/RESTART.md) leaves no file of the run directory created or changed.
    SUBROUTINE timer_init()
 
 !***********************************************************************
@@ -312,10 +313,6 @@ contains
 
 
       iotiming = new_io_unit()
-      IF(myrank==0 .and. lwritetime)THEN
-         OPEN(iotiming,FILE='time.dat')
-         WRITE(iotiming,*) '# Number of MPI Processes:',nprocs
-      ENDIF
 
       timing_routine(:) = 0
 
@@ -584,6 +581,11 @@ contains
       LOGICAL :: ltemp
       REAL(kind=PRC), parameter :: mymax=real(1.d-6,kind=PRC)
 
+      IF(myrank==0 .and. lwritetime)THEN
+         ! time.dat: the number of MPI processes on its first line, then the summary below
+         OPEN(iotiming,FILE='time.dat')
+         WRITE(iotiming,*) '# Number of MPI Processes:',nprocs
+      ENDIF
       IF(myrank==0) THEN
          WRITE(ioout_l,'(/a/)') '********** GLOBAL TIMINGS (full simulation) **********'
          IF(lwritetime)&
