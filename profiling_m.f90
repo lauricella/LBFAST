@@ -630,12 +630,14 @@ contains
 
       f = SUM(t_routine_ave(1:nroutine))
 
-      ! residual time of untimed regions
+      ! residual time of untimed regions. print_timing_final passes as total_time the sum of the
+      ! same per-routine times, added in another order (a loop there, SUM here), so the residual
+      ! is zero up to round-off: only a negative value beyond round-off is reported.
       t_routine_max(nroutine+1) = total_time - f
       t_routine_min(nroutine+1) = total_time - f
       t_routine_ave(nroutine+1) = total_time - f
 
-      IF(t_routine_max(nroutine+1) < 0) THEN
+      IF(t_routine_max(nroutine+1) < -1.0e-9_tk*abs(total_time)) THEN
          write(ioout_l,*)myrank,'negative time for untimed routine',total_time,f
       ENDIF
 
