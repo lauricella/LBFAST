@@ -184,8 +184,10 @@ At the end of the run, rank 0 prints the following quantities:
 
 | Log entry | Meaning |
 |---|---|
-| `glups:` | Giga lattice updates per second, `lx*ly*lz*nsteps / (t_loop * 1e9)`. |
-| `time elapsed:` | `t_loop`, the wall-clock time of the time loop only, excluding setup and final I/O. |
+| `steps executed:` | Steps run by this execution, `step - step0` (one more than `nsteps` when `nsteps` is odd, fewer at a `time_limit` exit; `step0` is the step of the restart file). |
+| `time loop over the ranks` | Minimum and maximum over the ranks of the local wall-clock duration of the time loop. |
+| `glups:` | Giga lattice updates per second, `lx*ly*lz*(step - step0) / (t_loop * 1e9)`. |
+| `time elapsed:` | `t_loop`, the maximum over the ranks of the wall-clock time of the time loop only, excluding setup and final I/O. |
 | `J_per_LUP:` | Energy per lattice update in joules. |
 | `E_tot:` | Total energy of the time loop in joules, summed over all GPUs. |
 | `Pavg:` | Average power in watts, summed over all GPUs. |

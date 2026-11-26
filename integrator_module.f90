@@ -1079,15 +1079,17 @@ contains
 	  call print_memory_registration_gpu(6,'DEVICE memory occupied at the end', &
       'total DEVICE memory',mymemory,totmemory)
       ! step_energy: energy per time step summed over all ranks, from the power sampled once every
-      ! stamp_term steps (GETPOWER) or from the energy counters read before and after the loop.
-#ifdef _NVML 
+      ! stamp_term steps (GETPOWER) or from the energy counters read before and after the loop,
+      ! divided by the steps executed by this run (step - step0).
+#ifdef _NVML
 #ifdef GETPOWER
       call sum_world_float(tot_energy)
       step_energy=tot_energy/real(num_p_w*stamp_term,kind=db)
 #else
       tot_energy=u64_delta_J(energy_1,energy_2)
       call sum_world_float(tot_energy)
-      step_energy=tot_energy/real(nsteps,kind=db)
+      step_energy=ZERO
+      if(step>step0)step_energy=tot_energy/real(step-step0,kind=db)
 #endif
 #endif 
 #if defined(TAYLORGREEN) || defined(LAMBTEST) || defined(LAPLACE) || defined(CAPILLARYWAVE)

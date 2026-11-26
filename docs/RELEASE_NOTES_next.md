@@ -105,6 +105,16 @@ Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
   time-limit exit at an odd number of steps they showed the step before). `time.dat` is created
   when the timings are written, at the end of the run.
 
+## Throughput
+
+- **GLUPS from the steps actually executed and from the slowest rank.** `glups:` was
+  `lx*ly*lz*nsteps` over the time loop of rank 0. It is now `lx*ly*lz*(step - step0)` over the
+  maximum, across the ranks, of the local duration of the time loop. The count is right after an
+  early `time_limit` exit, with an odd `nsteps` (the loop runs one more step) and after a restart.
+  Two new log lines give the steps executed and the minimum and maximum loop time over the ranks;
+  `time elapsed:` is now that maximum. With NVML, the energy per step uses the same step count.
+  For a single rank, an even `nsteps` and no early exit, the value is unchanged.
+
 ## Upgrade notes
 
 - **Restart files of `v1.1.2` are refused by default.** They carry no identity, no step and no
