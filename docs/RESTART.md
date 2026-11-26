@@ -230,8 +230,8 @@ build without `ASYNCMPI` and `openbc = 1`. `ELASTIC_FORCE` builds refuse to writ
 restart file (the reference displacements are not saved).
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one
-Taylor-Green split, builds without `ASYNCMPI`, D3Q19 and D3Q15 and D3Q27 without `HIGHORDER`
-(compiled), `openbc = 1` (the open-face planes are interior nodes and their `phi` is held by array
+Taylor-Green split, builds without `ASYNCMPI`, D3Q19 and D3Q15 (compiled), D3Q27 without
+`HIGHORDER` beyond one Taylor-Green test, `openbc = 1` (the open-face planes are interior nodes and their `phi` is held by array
 401; values checked by X8, no test input), `BCPHIFLUX` (inflow saved as scalar 2; compiled),
 `BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`, `MULTIHIT`, `BUOYANCY_FORCING`,
 `IMPOSED_PRESSURE_GRADIENT`, `WETTABILITY` (no state of their own by reading; `REPULSIVE_FLUX`
@@ -262,6 +262,8 @@ interface crosses (`obst`, 8-byte and 4-byte compute). A split run is 104 steps 
 | restart with `nsteps = 0`, 1->1, 2->2, 1->2, 2->1 | file rewritten byte-identical; 1-rank and 2-rank writers produce identical files |
 | time-limit exits at even and odd steps, continuation, a second time-limit exit at global step 200 | bit-identical to the uninterrupted runs; the file of the second exit equals the reference file |
 | changed process grid (Taylor-Green 1x1x2 -> 1x1x1, 1x1x1 -> 1x1x2, 1x1x2 -> 2x1x1) | bit-identical (the uninterrupted runs on the three grids are bit-identical) |
+| changed process grid with the phase-mass correction (`obst`, 1 rank -> 2x1x1) | stored state, target and counters exact; the continuation differs from the 1-rank run by at most `1.2e-14` relative (the layout changes the order of the global sums), as two uninterrupted runs from the same state do |
+| one-byte mask (`mask_kind = 2`: 4-wide tiles along x, `nx = 36` on 2x1x1; D3Q27 without `HIGHORDER`) | written on 2x1x1 and read on 1x1x1, written on 1x1x1 (one-bit mask) and read on 2x1x1 (unaligned reads), split runs bit-identical; a mask that differs in one node is refused |
 | unsaved parts of the buffers and halos poisoned with NaN after the load | bit-identical, no non-finite value; poisoning the saved previous-step velocity instead makes the run diverge (sensitivity control) |
 | previous-step velocity or other `phi` buffer dropped from the file (warm start) | the run differs from the uninterrupted one (the tests see these arrays) |
 | `384^3` Taylor-Green on two ranks, 4- and 8-byte files (2.27 GB, 4.54 GB) | sizes as in section 3, counters on both ranks, split runs bit-identical, `nsteps = 0` rewrites byte-identical on two ranks and on one rank (serial stream I/O beyond `2^31` bytes) |
