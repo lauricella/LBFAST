@@ -353,6 +353,21 @@ def same_bits(a, b):
     return ndiff == 0 and nonfinite == 0, ndiff, nonfinite
 
 
+def bit_equal(a, b):
+    """(identical, number of values whose bit patterns differ, number of non-finite values).
+    Identity is decided on the bit patterns alone: two files that hold the same NaN payload at
+    the same node are identical (the non-finite count is reported, not judged)."""
+    import numpy as np
+    a = np.ascontiguousarray(a)
+    b = np.ascontiguousarray(b)
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False, -1, -1
+    uint = {4: np.uint32, 8: np.uint64, 2: np.uint16}[a.dtype.itemsize]
+    ndiff = int(np.count_nonzero(a.view(uint) != b.view(uint)))
+    nonfinite = int(np.count_nonzero(~np.isfinite(a)))
+    return ndiff == 0, ndiff, nonfinite
+
+
 def guard(path, suffixes):
     if not any(str(path).endswith(s) for s in suffixes):
         raise SystemExit("refusing to modify {}: only copies named *{} are allowed".format(
@@ -484,8 +499,8 @@ def compare(path_a, path_b, nf=None, grid=None):
         return False
     aa, ab = arrays(path_a, da, grid, ra), arrays(path_b, db_, grid, rb_)
     for ident in da["ids"]:
-        same, ndiff, nonfinite = same_bits(aa[ident], ab[ident])
-        print("array {:4d}: {} ({} values differ, {} non-finite)".format(
+        same, ndiff, nonfinite = bit_equal(aa[ident], ab[ident])
+        print("array {:4d}: {} ({} values differ in their bits; {} non-finite values in A)".format(
             ident, "identical" if same else "DIFFERENT", ndiff, nonfinite))
         ok = ok and same
     if da["layout"] == "v2":
@@ -510,6 +525,9 @@ def selftest():
 
     def check(name, condition):
         checks.append((name, bool(condition)))
+
+    import contextlib
+    import io
 
     # a two-component file with walls: narr 15, ids 1, 2, 3, 5 and the physical parameters
     ids = [100 + c for c in H_ORDER] + [301, 202, 203, 204, 401]
@@ -675,6 +693,21 @@ def selftest():
     check("wrap 384^3 db4", wrap32(384 ** 3 * 10 * 4) == -2030043136)
     check("wrap 1024^3", wrap32(1024 ** 3 * 10 * 8) == 0)
 
+    # compare decides on bit patterns: equal NaN payloads are identical, different ones are not
+    nanarr = {i: arr[i].copy() for i in ids}
+    nanarr[101][0, 0, 0] = np.nan
+    fa, fb = tmp / "nan_a.raw", tmp / "nan_b.raw"
+    write_v2(fa, meta, ids, nanarr, scalars, pack_mask(solid, 1))
+    write_v2(fb, meta, ids, nanarr, scalars, pack_mask(solid, 1))
+    with contextlib.redirect_stdout(io.StringIO()):
+        same_nan = compare(fa, fb)
+    check("compare: equal NaN payloads are identical", same_nan)
+    other = bytearray(fb.read_bytes())
+    struct.pack_into("<Q", other, 0, struct.unpack_from("<Q", other, 0)[0] ^ 1)   # other NaN payload
+    fb.write_bytes(bytes(other))
+    with contextlib.redirect_stdout(io.StringIO()):
+        other_nan = compare(fa, fb)
+    check("compare: a different NaN payload is a difference", not other_nan)
     for kind in (np.float32, np.float64):
         z = np.zeros(4, dtype=kind)
         check("equal values " + kind.__name__, same_bits(z, z.copy())[0])
