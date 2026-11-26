@@ -1144,11 +1144,12 @@ contains
        integer :: stepfit
  
        ! theoretical decay E/E0 = exp(-6 nu k^2 t), k = 2 pi/lx, written every stamp_term steps up to
-       ! the global step step0+nsteps (after a restart the whole history of taylorgreen.dat); the
-       ! viscosity is fitted over the steps with theoretical log(E/E0) >= -0.25 (stepfit is the last one)
+       ! the global step reached (step: the whole history of taylorgreen.dat after a restart, and the
+       ! step of a time-limit exit); the viscosity is fitted over the steps with theoretical
+       ! log(E/E0) >= -0.25 (stepfit is the last one)
        if(myrank==0)then   
          open(unit=42,file='taylorgreen_theory.dat',status='replace',action='write')
-         do i = 0, (step0+nsteps)/stamp_term
+         do i = 0, step/stamp_term
            mytime   = real(i*stamp_term,kind=db)
            k2 = (TWO*pi_greek/real(lx,db))**2
            eth     = exp(-6.0_db*visc1*k2*mytime)
@@ -1222,8 +1223,8 @@ contains
 		  period_th = TWO*pi_greek / myfreq_corr
 		  freq_th   = ONE / period_th
 		
-		  ! rows of lamb.dat up to the global step step0+nsteps (after a restart, the whole history)
-		  maxn = (step0+nsteps)/stamp_term + 1
+		  ! rows of lamb.dat up to the global step reached (after a restart, the whole history)
+		  maxn = step/stamp_term + 1
 		
 		  allocate(mystep(maxn), dosc(maxn))
 		  allocate(pstep(maxn), pval(maxn))
