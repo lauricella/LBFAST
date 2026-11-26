@@ -26,7 +26,7 @@ extern "C" {
 
 /*
  * get_mem: peak resident set size of the calling process, from getrusage(RUSAGE_SELF).
- * Linux reports ru_maxrss in kilobytes, so the returned value ru_maxrss/(1024*1024) is in GiB.
+ * Linux reports ru_maxrss in kilobytes, so the returned value ru_maxrss/1024 is in MiB.
  * Called from Fortran through the bind(C) interface of profiling_m (get_memory, which sums
  * the value over the MPI ranks). When compiled with -DPGI it returns 0.
  */
@@ -34,14 +34,14 @@ double get_mem()
 {
     struct rusage usg2;       // for memory leaks..
     double mem;
-    const double megabyte = 1024 * 1024;
+    const double kib_per_mib = 1024;
 //    long time;
 #ifdef PGI
 // do nothing
     mem = 0;
 #else
     getrusage(RUSAGE_SELF,&usg2);
-    mem = ((double)usg2.ru_maxrss) / megabyte;
+    mem = ((double)usg2.ru_maxrss) / kib_per_mib;
 //    time = usg2.ru_utime.tv_sec;
 //    fprintf(stdout," time --> %ld\n ",time);
 #endif

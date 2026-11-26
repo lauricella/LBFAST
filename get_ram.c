@@ -52,11 +52,11 @@ extern "C" {
 #endif
 
 /*
- * get_totalram and get_freeram: total and free main memory of the node, from sysinfo(),
- * divided by 1024*1024. sysinfo gives these sizes in units of mem_unit bytes, which is not
- * applied here, so the result is in MiB when mem_unit is 1. get_totalram is called from
- * Fortran through the bind(C) interface of profiling_m (get_totram); get_freeram has no
- * Fortran interface. When compiled with -DPGI both return 0.
+ * get_totalram and get_freeram: total and free main memory of the node, in MiB, from
+ * sysinfo(). sysinfo gives these sizes in units of mem_unit bytes, so they are multiplied by
+ * mem_unit and divided by 1024*1024. get_totalram is called from Fortran through the bind(C)
+ * interface of profiling_m (get_totram); get_freeram has no Fortran interface. When compiled
+ * with -DPGI both return 0.
  */
 double get_totalram()
 {
@@ -70,7 +70,7 @@ double get_totalram()
     mem = 0;
 #else
     sysinfo (&usg2);
-    mem = ((double)usg2.totalram) / megabyte;
+    mem = ((double)usg2.totalram * usg2.mem_unit) / megabyte;
 //    time = usg2.ru_utime.tv_sec;
 //    fprintf(stdout," time --> %ld\n ",time);
 #endif
@@ -89,7 +89,7 @@ double get_freeram()
     mem = 0;
 #else
     sysinfo (&usg2);
-    mem = ((double)usg2.freeram) / megabyte;
+    mem = ((double)usg2.freeram * usg2.mem_unit) / megabyte;
 //    time = usg2.ru_utime.tv_sec;
 //    fprintf(stdout," time --> %ld\n ",time);
 #endif

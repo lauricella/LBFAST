@@ -58,12 +58,7 @@ module integrator_module
       print_timing_final,itime_counter,idiagnostic, &
       ldiagnostic,start_timing2,end_timing2, &
       startSimulationTime,print_memory_registration, &
-      get_memory,current_time, &
-#ifdef CUDA
-      get_totram,get_memory_cuda,print_memory_registration_cuda
-#else
-   get_totram
-#endif
+      get_memory,current_time,get_totram
    use stat_module, only: Ekin0,Ekin, &
 #if defined(LAMBTEST) && defined(TWOCOMPONENT)
     lamb_z,lamb_cm_z,lamb_x,lamb_cm_x, &
@@ -322,7 +317,6 @@ contains
       ierrc=get_gpu_energy_mJ_u64(mydev_c,energy_1)
 #endif  
       ts1=current_time()
-      !call cpu_time(ts1)
     
 #if 0
       call dostop('debug',__FILE__,__LINE__)
@@ -366,9 +360,9 @@ contains
       !  6. TWOCOMPONENT: update_phifields computes phi 'out' from phi 'in' and the velocity of
       !     hfields 'in', followed by the halo exchange of phi 'out'.
       !  7. INTERNAL_OBSTACLES: boundary conditions on hfields 'out' (bcs_mesoscopic_hfields).
-      !  8. If time_limit > 0, every every_time_check steps: when the time measured by current_time
-      !     exceeds time_limit, lwriterestart is set and the loop is left (goto 110); the restart
-      !     file is then always written.
+      !  8. If time_limit > 0, every every_time_check steps: when the wall-clock time since
+      !     time_init (current_time) exceeds time_limit, lwriterestart is set and the loop is left
+      !     (goto 110); the restart file is then always written.
       !
       ! With ASYNCMPI, the halo exchanges of steps 1, 3 and 6 overlap with computation: the _ext
       ! kernels first update the tiles at the faces of the subdomain, the exchange is started
@@ -1057,7 +1051,6 @@ contains
 	 
       enddo
 110   continue      
-      !call cpu_time(ts2)
       ts2=current_time()
 #if defined(_NVML) && !defined(GETPOWER)      
       ierrc=get_gpu_energy_mJ_u64(mydev_c,energy_2)
