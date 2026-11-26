@@ -1275,8 +1275,9 @@ contains
    END SUBROUTINE compress_blanks
 
    ! Rank 0 prints the two host-memory values with the labels mybanner and mybanner2, both
-   ! marked as MB. LBFAST passes the results of get_memory and get_totram. On CRAY it runs
-   ! free -m instead.
+   ! marked as MB. LBFAST passes the results of get_memory and get_totram: the first value is
+   ! the peak resident set size summed over the ranks, in MiB; the second is the RAM of rank
+   ! 0's node, in MiB. On CRAY it runs free -m instead.
    subroutine print_memory_registration(iu,mybanner,mybanner2,mymemory,totmem)
 
 !***********************************************************************
@@ -1319,9 +1320,9 @@ contains
       return
 
    end subroutine print_memory_registration
-   ! Peak resident set size of the process (get_mem in get_mem.c), summed over the MPI ranks.
-   ! Linux reports ru_maxrss in kilobytes and get_mem divides it by 1024**2, so the value is in
-   ! GiB. On CRAY it returns zero.
+   ! Peak resident set size of the process (get_mem in get_mem.c), summed over the MPI ranks,
+   ! in MiB (Linux reports ru_maxrss in kilobytes and get_mem divides it by 1024). On CRAY it
+   ! returns zero.
    subroutine get_memory(fout)
 
 !***********************************************************************
@@ -1358,9 +1359,8 @@ contains
 
    end subroutine get_memory
 
-   ! Total RAM of the node of the calling rank (get_totalram in get_ram.c, MiB when the sysinfo
-   ! memory unit is one byte). The return before the MPI block makes the sum over the ranks
-   ! unreachable. On CRAY it returns zero.
+   ! Total RAM of the node of the calling rank, in MiB (get_totalram in get_ram.c). It is not
+   ! summed over the ranks: ranks on the same node share that RAM. On CRAY it returns zero.
    subroutine get_totram(fout)
 
 !***********************************************************************
@@ -1378,20 +1378,10 @@ contains
       implicit none
 
       real(kind=PRC), intent(out) :: fout
-      real(kind=PRC) :: myd(1),myd2(1)
 #ifdef CRAY
       fout = 0.0
 #else
       fout = real( get_totalram() ,kind=PRC)
-#endif      
-      return
-#ifdef MPI
-      if(nprocs>1)then
-         myd(1)=fout
-         call MPI_ALLREDUCE(myd,myd2,1,MPI_MYFLOAT, &
-            MPI_SUM,MPI_COMM_WORLD,ier)
-         fout=myd2(1)
-      endif
 #endif
 
       return
