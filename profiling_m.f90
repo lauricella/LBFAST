@@ -122,6 +122,8 @@ module profiling_m
    real(kind=tk), save :: tstart=0.0_tk, tend=0.0_tk, tstart0=0.0_tk
    integer :: iotiming
    logical :: lwritetime=.true.
+   ! .true. once time.dat has been created (open_time_file)
+   logical, save :: ltimefile_open=.false.
 
    integer, save ::            n_io_unit = 0  ! counter for extra units
    integer, save ::            io_unit = 14   ! starting no. for extra units
@@ -382,6 +384,20 @@ contains
 
    END SUBROUTINE reset_timing_partial
 
+   ! Rank 0 (if lwritetime) creates time.dat at the first call, with the number of MPI processes
+   ! on its first line. Called by the routines that write to time.dat, so that the file is
+   ! created only when timings are written: a run stopped at start-up (for instance by the restart
+   ! checks or a failed load of the restart file, docs/RESTART.md) creates no file.
+   SUBROUTINE open_time_file()
+
+      IF(myrank==0 .and. lwritetime .and. (.not. ltimefile_open))THEN
+         OPEN(iotiming,FILE='time.dat')
+         WRITE(iotiming,*) '# Number of MPI Processes:',nprocs
+         ltimefile_open=.true.
+      ENDIF
+
+   END SUBROUTINE open_time_file
+
    ! Rank 0 prints the block timings accumulated in section_blk since the previous call
    ! (ifreq_l steps), per section and per routine (print_routine_timing), then section_blk is
    ! reset. Not called by the current time loop.
@@ -408,6 +424,7 @@ contains
 
       REAL(kind=tk), parameter :: mymax=real(1.d-6,kind=tk)
 
+      call open_time_file()
       IF(newjob) THEN
          iotempo_partial = new_io_unit()
          IF(myrank==0)WRITE(strtmp,'(a,i6)') 'tempo_',myrank
@@ -502,11 +519,7 @@ contains
       LOGICAL :: ltemp
       REAL(kind=tk), parameter :: mymax=real(1.d-6,kind=tk)
 
-      IF(myrank==0 .and. lwritetime)THEN
-         ! time.dat: the number of MPI processes on its first line, then the summary below
-         OPEN(iotiming,FILE='time.dat')
-         WRITE(iotiming,*) '# Number of MPI Processes:',nprocs
-      ENDIF
+      call open_time_file()
       IF(myrank==0) THEN
          WRITE(ioout_l,'(/a/)') '********** GLOBAL TIMINGS (full simulation) **********'
          IF(lwritetime)&
