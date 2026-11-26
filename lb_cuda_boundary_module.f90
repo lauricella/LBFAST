@@ -93,7 +93,7 @@ contains
 #endif
       real(kind=db) :: omega_loc,phi_loc,visc_loc
 #ifdef SMAGORINSKI
-	  real(kind=db) :: QQ
+	  real(kind=db) :: QQ,gdot_loc
 #endif
 
       integer :: i,j,k,l,lopp
@@ -171,12 +171,20 @@ contains
 #endif
 
 #ifdef SMAGORINSKI
-	  QQ=pxx*pxx + pyy*pyy + pzz*pzz + &
-	   TWO*(pxy*pxy + pxz*pxz + pyz*pyz)  !QQ i sused to store the double contraction of flux tensor (Frobenius norm) 
-	  !!!smago
-	  omega_loc= 0.5_db + (1.0_db/6.0_db)*(3.0_db*visc_loc + &   !visc_loc it is used to store the local viscosity
-	   sqrt((3.0*visc_loc)**2.0 + 0.053*18.0*sqrt(2.0*QQ)/rhophi_loc)) !it is tau
-	  omega_loc=1.0_db/omega_loc !it is omega
+	  ! Smagorinsky closure nu_eff = visc_loc + smago_c2*|S|, |S| = sqrt(2 S:S), closed as the
+	  ! generalized-Newtonian closure of ASTER-LB (commit b100bd63,
+	  ! docs/numerics/ASTER_LB_R0_PI_NEQ_STRAIN_DERIVATION.md, sections 4-6). hfields 5-10 are
+	  ! velocity moments shifted by the force, so Pi_neq = -2 cs^2 tau S with tau, not tau - 1/2,
+	  ! and no density factor, and QQ = Q = sqrt(Pi_neq:Pi_neq/2) = cs^2 tau |S|. The positive
+	  ! root of |S| (cs^2/2 + visc_loc + smago_c2 |S|) = Q is taken in rationalised form (no
+	  ! cancellation; defined for cs^2/2 + visc_loc > 0), then tau = nu_eff/cs^2 + 1/2.
+	  ! Q = 0 or smago_c2 = 0 give tau0 = visc_loc/cs^2 + 1/2 exactly.
+	  QQ=sqrt(HALF*(pxx*pxx + pyy*pyy + pzz*pzz + &
+	   TWO*(pxy*pxy + pxz*pxz + pyz*pyz)))
+	  omega_loc=HALF*cssq + visc_loc !it is cs^2/2 + visc_loc
+	  gdot_loc=TWO*QQ/(omega_loc + sqrt(omega_loc*omega_loc + FOUR*smago_c2*QQ)) !it is |S|
+	  omega_loc=(visc_loc + smago_c2*gdot_loc)*invcssq + HALF !it is tau
+	  omega_loc=ONE/omega_loc !it is omega
 
 #else
 #ifdef TWOCOMPONENT
