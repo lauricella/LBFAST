@@ -266,6 +266,7 @@ contains
       implicit none
 
       integer:: ierr
+      character(len=128) :: gpu_msg
 
 
 #ifdef MPI
@@ -300,8 +301,10 @@ contains
       ! ranks 1..N subsequently create a second context on their assigned GPU.
       ndev = acc_get_num_devices(devType)
       if (ndev == 0) then
-         if (myrank == 0) write(6,*) 'WARNING: No GPUs found:', ndev
-         call dostop
+         ! Node-local condition (a rank can be placed on a node without visible GPUs): stop through
+         ! doerror, which aborts every rank, not through the collective dostop.
+         write(gpu_msg,'(a,i0,a)') 'ERROR: rank ',myrank,': no GPU visible to this rank'
+         call doerror(6,trim(gpu_msg))
       endif
       mydev = mod(node_rank, ndev)
       call acc_set_device_num(mydev, devType)
@@ -498,8 +501,9 @@ contains
     ndev = acc_get_num_devices(devType)
     !if(node_rank==0)write(6,'(a,2i8)') "number of device on each node: ", ndev, myrank
     if (ndev == 0) then
-        if (myrank == 0) write(6,*) 'WARNING: No GPUs found:', ndev
-        call dostop
+        ! Node-local condition: doerror (MPI_Abort of every rank), not the collective dostop.
+        write(gpu_env,'(a,i0,a)') 'ERROR: rank ',myrank,': no GPU visible to this rank'
+        call doerror(6,trim(gpu_env))
     endif
 
 #ifdef CRAY
@@ -7510,7 +7514,9 @@ contains
    end function GET_RANK_POINT
 
    ! Print an optional message on rank 0, then synchronise, finalise MPI and stop. Must be called
-   ! by all ranks (MPI_Barrier on MPI_COMM_WORLD); doerror stops from a single rank.
+   ! by all ranks (MPI_Barrier on MPI_COMM_WORLD), so only for conditions that are the same on
+   ! every rank (input checks, the normal end). A condition met by some ranks only (a device or
+   ! file problem of one rank) must call doerror, which stops from a single rank.
    subroutine dostop(mystring,mystring2,inumber)
 
       implicit none
@@ -7560,7 +7566,9 @@ contains
 #ifdef MPI
       call MPI_Abort(MPI_COMM_WORLD, errcode, ierr)
 #endif
-      stop
+      ! A nonzero stop code, so that a serial build reports the failure in its exit status (a
+      ! bare stop exits 0); with MPI, MPI_Abort has already ended the job with errcode.
+      stop errcode
 
    end subroutine doerror
    
