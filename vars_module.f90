@@ -824,16 +824,17 @@ module vars
    ! auxfields: 1-3 unit normal n = grad phi/|grad phi|, 4 |grad phi|, 5-7 phi (1-phi) n;
    ! locauxfields: 1 Laplacian of phi, 2 divergence of phi (1-phi) n; with REPULSIVE_FLUX also
    !   3-5 indices of the paired node and 6-8 repulsive flux vector (lb_cuda_repulsive_module.f90);
-   !   with PHASE_LINK_CLOSURE and without CSF also ilapmu (the last slot), see below.
+   !   without CSF also ilapmu (the last slot), see below.
    integer, parameter :: nhfields=10
    integer, parameter :: nforces=3
    integer, parameter :: nphifields=1
 #ifdef TWOCOMPONENT
    integer, parameter :: nauxfields=7    ! 3 norm unit vec ! 1 modgrad ! 3 arr_
-#if defined(PHASE_LINK_CLOSURE) && !defined(CSF)
-   ! PHASE_LINK_CLOSURE without CSF: slot ilapmu keeps the Laplacian closed by the wall ghosts
-   ! (compute_norm_interface) for the Jacqmin chemical potential of the moment kernels, while
-   ! slot 1 holds, next to the solids, the link-closed Laplacian (phase_link_closure_kernel)
+#ifndef CSF
+   ! without CSF: slot ilapmu keeps the Laplacian closed by the wall ghosts
+   ! (compute_norm_interface) for the Jacqmin chemical potential of the moment kernels, while on
+   ! the link-closure path (lplc) slot 1 holds, next to the solids, the link-closed Laplacian
+   ! (phase_link_closure_kernel); on the previous-closure path the two slots are equal
 #ifdef REPULSIVE_FLUX
    integer, parameter :: nlocauxfields=9 !1 lap_phi !1 div_thetan ! 3 pair_i ! 3 Jx vector !1 lap mu
 #else
@@ -896,13 +897,22 @@ module vars
    integer :: wetclosure_bits=0
    real(kind=db) :: wet_cot=ZERO,wet_sin=ONE,wet_cos=ZERO,wet_cflux=ZERO
    integer :: iwet_neutral=1
-#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
-   ! link closure of the phase field (PHASE_LINK_CLOSURE; bcs3D setup_phase_link_closure,
-   ! phase_link_closure_kernel): the nplc owned fluid nodes (|isfluid| = 1) with a non-fluid node
+#ifdef TWOCOMPONENT
+   ! closure of the diffusion and sharpening of the phase update at the solids (bcs3D
+   ! setup_phase_link_closure, phase_link_closure_kernel; docs/PHASE_WALLS.md section 3b).
+   ! phase_link_closure (fluid namelist): 1 = link closure, 0 = previous closure (the wall ghosts
+   ! of v1.1.2 and of the face-wall law), -1 (default) = automatic: the link closure in a closed
+   ! domain (openbc = 0) with at least one fluid node next to a solid, the previous closure
+   ! otherwise. lplc = .true. on the link-closure path, the path in use, resolved once at
+   ! start-up and recorded in the restart file (build bit 15).
+   ! On the link-closure path: the nplc owned fluid nodes (|isfluid| = 1) with a non-fluid node
    ! among their 26 D3Q27 neighbours, whatever LATTICE is; plc_node(1:3,n) = local i, j, k and
    ! plc_node(4,n) = bits 0-25 set for the non-fluid neighbours, numbered in the order of the
    ! loops dz, dy, dx = -1..1 (dx fastest) without the centre. Allocated with at least one column;
-   ! the nodes are in tile-major order (the order of the field storage).
+   ! the nodes are in tile-major order (the order of the field storage). nplc = 0 on the
+   ! previous-closure path.
+   integer :: phase_link_closure=-1
+   logical :: lplc=.false.
    integer :: nplc=0
    integer(kind=4), allocatable, dimension(:,:) :: plc_node
 #endif

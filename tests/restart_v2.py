@@ -69,7 +69,7 @@ HASH_P = 2 ** 31 - 1
 BUILD_BITS = ["TWOCOMPONENT", "DENSRATIO", "CSF", "INTERNAL_OBSTACLES", "FUSED_MOMENTS",
               "BOUNCE_BACK", "SMAGORINSKI", "REPULSIVE_FLUX", "MONOD", "MULTIHIT",
               "BCPHIFLUX", "HIGHORDER", "BUOYANCY_FORCING", "IMPOSED_PRESSURE_GRADIENT",
-              "WETTABILITY", "PHASE_LINK_CLOSURE"]
+              "WETTABILITY", "LINK_CLOSURE_PATH"]  # bit 15: phase_link_closure path in use
 
 
 class FormatError(Exception):

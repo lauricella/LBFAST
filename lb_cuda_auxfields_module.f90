@@ -17,7 +17,7 @@
 ! 5-7 = theta = phi(1-phi) n; locauxfields 1 = lap phi, 2 = div theta; forces 1-3 = CSF force.
 ! Order in a half step (integrator_module): compute_norm_interface kernels -> auxfields halo
 ! exchange -> bcs_mesoscopic_phifields -> compute_div_theta_n_kernel -> phase_link_closure_kernel
-! (PHASE_LINK_CLOSURE only) -> compute_csf_force_kernel.
+! (link-closure path only, lplc) -> compute_csf_force_kernel.
 module lb_cuda_auxfields
 
    use vars
@@ -1239,7 +1239,7 @@ contains
 
 
 	   
-#if defined(PHASE_LINK_CLOSURE) && !defined(CSF)
+#ifndef CSF
       ! Jacqmin chemical potential (moment kernels): the Laplacian closed by the wall ghosts, kept
       ! before phase_link_closure_kernel replaces slot 1 next to the solids
       locauxfields_s(ii,jj,kk,ilapmu,myblock)=locauxfields_s(ii,jj,kk,1,myblock)
@@ -1267,7 +1267,6 @@ contains
       
    endsubroutine compute_div_theta_n_kernel
 
-#ifdef PHASE_LINK_CLOSURE
    ! plc_tile: tile storage of the local node (i,j,k), halo nodes included (the layout described at
    ! the top of this module): local indices (ii,jj,kk) and linear tile index mb
    attributes(device) subroutine plc_tile(i,j,k,ii,jj,kk,mb)
@@ -1284,7 +1283,7 @@ contains
       kk=k-zb*TILE_DIMz+2*TILE_DIMz
    end subroutine plc_tile
 
-   ! phase_link_closure_kernel (PHASE_LINK_CLOSURE): diffusion and sharpening of the phase update
+   ! phase_link_closure_kernel (link-closure path): diffusion and sharpening of the phase update
    ! as D3Q27 link fluxes with zero flux on the links to non-fluid nodes, on the nplc fluid nodes
    ! of the list plc_node (owned fluid nodes with a non-fluid node among their 26 neighbours, set
    ! up by bcs3D setup_phase_link_closure; one thread per listed node). Launched after
@@ -1352,7 +1351,6 @@ contains
       locauxfields_s(ii,jj,kk,1,mb)=real((2.0_db*invcssq)*lap,kind=strdb)
       locauxfields_s(ii,jj,kk,2,mb)=real(dvt*invcssq,kind=strdb)
    end subroutine phase_link_closure_kernel
-#endif
 
 #ifdef CSF
    ! compute_csf_force_kernel (CSF): capillary force of the continuum-surface-force model on all

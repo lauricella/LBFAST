@@ -71,7 +71,7 @@ program threadsafeLB
    namelist /fluid/ fx,fy,fz,visc1, &
     radius,width,center, &
 #ifdef TWOCOMPONENT
-    tau_diff,sigma,wettab_r,wettab_b,llagrange,lagrange_every,visc2, &
+    tau_diff,sigma,wettab_r,wettab_b,llagrange,lagrange_every,phase_link_closure,visc2, &
 #ifdef MONOD	
 	mu_max,Ks, &
 #endif
@@ -429,15 +429,17 @@ program threadsafeLB
      endif
    endif
 #endif
+#ifdef TWOCOMPONENT
+   ! closure of diffusion and sharpening at the solids: the path (phase_link_closure, automatic by
+   ! default: the link closure in a closed domain with solids) and, on the link-closure path, the
+   ! list of the fluid nodes next to a non-fluid node over the D3Q27 links, with their masks
+   ! (docs/PHASE_WALLS.md section 3b)
+   call setup_phase_link_closure
+#endif
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
    ! fail-closed check of the wall normals and donors of the solid boundary nodes (ASTER-LB
    ! solid_geometry_m): stops if a face-wall node has a degenerate normal or no fluid donor
    call check_wall_geometry
-#endif
-#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
-   ! list of the fluid nodes next to a non-fluid node over the D3Q27 links, with their masks, for
-   ! the link closure of diffusion and sharpening (docs/PHASE_WALLS.md)
-   call setup_phase_link_closure
 #endif
 
    !*************************************initial conditions ************************

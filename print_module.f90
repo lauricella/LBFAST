@@ -1364,10 +1364,14 @@ contains
 #ifdef WETTABILITY
       restart_build_bits=ibset(restart_build_bits,14)
 #endif
-#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
-      ! the link closure changes the phase update next to the solids: a continuation across a
-      ! switch of the option is not exact (files of builds without the bit load as before)
-      restart_build_bits=ibset(restart_build_bits,15)
+#ifdef TWOCOMPONENT
+      ! bit 15: the closure of diffusion and sharpening at the solids in use (lplc, resolved from
+      ! phase_link_closure by setup_phase_link_closure before any restart file is read or
+      ! written): the link closure changes the phase update next to the solids, so a continuation
+      ! across a switch of the path is not exact. Files written before the selection at run time
+      ! have the bit set only if their build had the PHASE_LINK_CLOSURE macro (link closure), so
+      ! the bit keeps its meaning.
+      if(lplc)restart_build_bits=ibset(restart_build_bits,15)
 #endif
 
    end function restart_build_bits
@@ -1989,7 +1993,7 @@ contains
        'SMAGORINSKI               ','REPULSIVE_FLUX            ','MONOD                     ', &
        'MULTIHIT                  ','BCPHIFLUX                 ','HIGHORDER                 ', &
        'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               ', &
-       'PHASE_LINK_CLOSURE        '/)
+       'link-closure path (bit 15)'/)
 
       ifatal=0
       layout=-1
@@ -2217,6 +2221,17 @@ contains
       endif
       bits=w32(12)
       ebits=ew(12)
+      ! bit 15, the phase closure path at the solids (phase_link_closure): its own message, with
+      ! the input value that selects the path the file was written with
+      if(btest(bits,15) .neqv. btest(ebits,15))then
+        write(line,'(a,i0,a,i0,a,i0,a)')'phase closure path at the solids (1 link closure, '// &
+         '0 previous closure): file ',merge(1,0,btest(bits,15)),', this run ', &
+         merge(1,0,btest(ebits,15)),'; set phase_link_closure = ',merge(1,0,btest(bits,15)), &
+         ' in the fluid namelist to continue exactly'
+        call notexact(trim(line))
+      endif
+      bits=ibclr(bits,15)
+      ebits=ibclr(ebits,15)
       if(bits/=ebits)then
         line='build options differ:'
         do b=0,15
@@ -2520,7 +2535,7 @@ contains
        'SMAGORINSKI               ','REPULSIVE_FLUX            ','MONOD                     ', &
        'MULTIHIT                  ','BCPHIFLUX                 ','HIGHORDER                 ', &
        'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               ', &
-       'PHASE_LINK_CLOSURE        '/)
+       'link-closure path (bit 15)'/)
 
       bits=restart_build_bits()
       qmask=0
@@ -2532,8 +2547,8 @@ contains
       qmask=ibset(qmask,11)
       ! SMAGORINSKI: Taylor-Green split runs qualified (constant checked by X14)
       qmask=ibset(qmask,6)
-      ! PHASE_LINK_CLOSURE: split runs of an obstacle deck qualified, 1 and 2 ranks (no state of
-      ! its own: the node list is rebuilt from the geometry at start-up)
+      ! bit 15, the link-closure path: split runs of an obstacle deck qualified, 1 and 2 ranks (no
+      ! state of its own: the node list is rebuilt from the geometry at start-up)
       qmask=ibset(qmask,15)
       do b=0,15
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))

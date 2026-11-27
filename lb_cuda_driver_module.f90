@@ -50,9 +50,7 @@ module lb_cuda_driver
     compute_norm_interface_kernel_xminus,compute_norm_interface_kernel_xplus, &
     compute_norm_interface_kernel_yminus,compute_norm_interface_kernel_yplus, &
     compute_norm_interface_kernel_zminus,compute_norm_interface_kernel_zplus
-#ifdef PHASE_LINK_CLOSURE
    use lb_cuda_auxfields, only: phase_link_closure_kernel
-#endif
    use lb_cuda_repulsive, only: thinfilm_scan_mark_kernel,repulsive_flux_normal_kernel
 #endif
    use lb_cuda_moments, only: moments_LB_kernel,moments_LB_kernel_int, &
@@ -908,18 +906,18 @@ contains
       
    endsubroutine compute_div_theta_n 
 
-   ! phase_link_closure_cuda (PHASE_LINK_CLOSURE): launches phase_link_closure_kernel on the nplc
-   ! listed fluid nodes next to a non-fluid node (one thread per node, 128 per block), after
+   ! phase_link_closure_cuda (link-closure path, lplc): launches phase_link_closure_kernel on the
+   ! nplc listed fluid nodes next to a non-fluid node (one thread per node, 128 per block), after
    ! compute_div_theta_n and before the kernels that read locauxfields 1-2. Nothing is launched on
-   ! a rank without such nodes. Without PHASE_LINK_CLOSURE it does nothing.
+   ! a rank without such nodes, nor on the previous-closure path (nplc = 0).
    subroutine phase_link_closure_cuda(phifields_s)
 
       implicit none
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
-#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
+#ifdef TWOCOMPONENT
       integer :: nthr,nblk
 
-      if(nplc<=0)return
+      if(.not. lplc .or. nplc<=0)return
       nthr=128
       nblk=(nplc+nthr-1)/nthr
       !$acc wait
@@ -2187,7 +2185,7 @@ contains
       istat = cudaDeviceSynchronize
 !$acc host_data use_device(nx,ny,nz,coords,isfluid,phifields_s,auxfields)
       call face_wall_aux_ghost_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
-       phifields_s,auxfields,wetclosure_bits,lx,ly,lz,wet_sin,wet_cos,wet_cflux)
+       phifields_s,auxfields,wetclosure_bits,lx,ly,lz,wet_sin,wet_cos,wet_cflux,merge(0,1,lplc))
 !$acc end host_data
       istat = cudaGetLastError()
       if (istat/= cudaSuccess) then

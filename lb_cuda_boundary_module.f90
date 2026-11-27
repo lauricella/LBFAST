@@ -720,7 +720,7 @@ contains
    !    advection gradient. The sum over the wall plane of the
    !    remaining lateral exchange vanishes with periodic tangential axes. At 90 degrees phi(w) =
    !    phi(d) and theta_a(w) = -theta_a(d).
-   !    With PHASE_LINK_CLOSURE the theta ghost is not written: phase_link_closure_kernel
+   !    On the link-closure path (wtheta = 0) the theta ghost is not written: phase_link_closure_kernel
    !    replaces lap phi and div theta of the fluid nodes next to a solid by link sums without
    !    the fluid-solid links, so no result of the step depends on theta on a solid node.
    !  - n (CSF interface normal): n(w) = 2 n_face - n(d), n_face = sin(theta) t + cos(theta) n_w
@@ -728,14 +728,14 @@ contains
    !    <= 100 eps (ASTER-LB capillary_m / phase_wetting_m, planar tolerance).
    ! |grad phi| (auxfields 4) is not written on the wall nodes (0 from the allocation).
    attributes(global) subroutine face_wall_aux_ghost_kernel(nx,ny,nz,coords,isfluid,phifields_s, &
-       auxfields_s,bits,lxg,lyg,lzg,sinv,cosv,cfluxv)
+       auxfields_s,bits,lxg,lyg,lzg,sinv,cosv,cfluxv,wtheta)
       implicit none
       integer :: nx,ny,nz
       integer, dimension(3) :: coords
       integer(kind=isf), dimension(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) :: isfluid
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
-      integer, value :: bits,lxg,lyg,lzg
+      integer, value :: bits,lxg,lyg,lzg,wtheta
       real(kind=db), value :: sinv,cosv,cfluxv
       integer :: i,j,k,gi,gj,gk,f,a,s,b,c,l
       integer :: di,dj,dk,dmb,wi,wj,wk,wmb
@@ -785,9 +785,7 @@ contains
       endif
       do l=1,3
         auxfields_s(wi,wj,wk,l,wmb)=real(ng(l),kind=strdb)
-#ifndef PHASE_LINK_CLOSURE
-        auxfields_s(wi,wj,wk,4+l,wmb)=real(thg(l),kind=strdb)
-#endif
+        if(wtheta==1)auxfields_s(wi,wj,wk,4+l,wmb)=real(thg(l),kind=strdb)
       enddo
    end subroutine face_wall_aux_ghost_kernel
    
