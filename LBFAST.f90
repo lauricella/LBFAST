@@ -23,7 +23,7 @@
 program threadsafeLB
    use mpi_template, only : myrank,proc_x,proc_y,proc_z,pbc_x,pbc_y,pbc_z, &
     coords,start_mpi,setup_mpi,exchange_isf_sendrecv,exchange_isf_intpbc, &
-    exchange_isf_wait,dostop,print_version_code,nprocs
+    exchange_isf_wait,dostop,print_version_code,nprocs,minmax_world_real64
 #ifdef SMAGORINSKI
    use mpi_template, only : doerror
 #endif
@@ -51,7 +51,9 @@ program threadsafeLB
    logical :: lexist
    integer, parameter :: inputio=24
    real(kind=db) :: dist,tot_time,Glups
-#ifdef _NVML   
+   real(kind=kind(1.d0)) :: t_loop_min,t_loop_max
+   integer :: nsteps_run
+#ifdef _NVML
    real(kind=db) :: Pavg=ZERO,eff_glups_per_w,E_tot,J_per_LUP
 #endif
    ! Input namelists (see README.md): simulation holds domain size, time stepping, output, restart,
@@ -610,21 +612,33 @@ program threadsafeLB
 
 
    
-   ! Throughput in GLUPS = lx*ly*lz*nsteps / tot_time / 1e9, with tot_time the duration of the time
-   ! loop measured by current_time (wall-clock, profiling_m.f90).
-   ! nsteps is the requested number of steps: an early stop at time_limit, or the extra step run
-   ! when nsteps is odd, is not accounted for. With _NVML, step_energy (computed in
-   ! integrator) is the energy per time step summed over all ranks.
-   tot_time=ts2-ts1
-   Glups = real(lx,db)*real(ly,db)*real(lz,db)*real(nsteps,db)/tot_time*1.e-9_db
-#ifdef _NVML               
-   Pavg=step_energy*real(nsteps,db)/tot_time
+   ! Throughput in GLUPS = lx*ly*lz*nsteps_run / tot_time / 1e9.
+   !  - nsteps_run = step - step0: the steps this run executed. That is nsteps, plus one when nsteps
+   !    is odd (the loop advances two steps per iteration), or fewer at a time-limit exit; after a
+   !    restart step0 is the step of the restart file.
+   !  - tot_time: the maximum over the ranks of the local duration of the time loop (ts2 - ts1,
+   !    wall-clock, profiling_m.f90), so the slowest rank sets the throughput; the minimum is
+   !    printed too.
+   ! With _NVML, step_energy (computed in integrator) is the energy per executed step summed over
+   ! all ranks.
+   nsteps_run=step-step0
+   t_loop_min=ts2-ts1
+   t_loop_max=t_loop_min
+   call minmax_world_real64(t_loop_min,t_loop_max)
+   tot_time=real(t_loop_max,kind=db)
+   Glups = real(lx,db)*real(ly,db)*real(lz,db)*real(nsteps_run,db)/tot_time*1.e-9_db
+#ifdef _NVML
+   Pavg=step_energy*real(nsteps_run,db)/tot_time
    if (Pavg > ZERO) eff_glups_per_w = Glups / Pavg
-   E_tot = step_energy * real(nsteps,db)
+   E_tot = step_energy * real(nsteps_run,db)
    J_per_LUP = step_energy / ( real(lx,db)*real(ly,db)*real(lz,db) )
-#endif  
+#endif
 
    if(myrank==0)then
+      write(6,'(a,i0,a,i0,a,i0)') ' steps executed: ',nsteps_run,' (from step ',step0, &
+       ' to step ',step
+      write(6,'(a,es16.8,a,es16.8)') ' time loop over the ranks, min: ',t_loop_min, &
+       ' s, max: ',t_loop_max
       write(6,*) 'time elapsed: ', tot_time, ' s of your life time'
       write(6,*) 'glups: ',  Glups
 #ifdef _NVML    

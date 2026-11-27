@@ -83,8 +83,8 @@ on the same node can distort the measured times.
 
 | Output | Content |
 |---|---|
-| `glups:` in the log | Throughput of the whole time step, `lx*ly*lz*nsteps / (t_loop * 1e9)`. |
-| `time elapsed:` in the log | Wall-clock time of the time loop. |
+| `glups:` in the log | Throughput of the whole time step, `lx*ly*lz*(step - step0) / (t_loop * 1e9)`, with the steps actually executed. |
+| `time elapsed:` in the log | Wall-clock time of the time loop, maximum over the ranks. |
 | `DEVICE memory occupied at the start` in the log | GPU memory allocated by the solver. |
 | `time.dat` | Timing of each routine: time share, section, routine, mean time per call, number of calls, minimum, maximum, and standard deviation. The fused collide-and-stream kernel is the `fused` row. |
 | `taylorgreen.dat` | Time step, `E/E0`, and `log(E/E0)` every `stamp_term` steps. |
