@@ -122,9 +122,15 @@ step of the state), 12 `version` (2), 16 `T`, 20 `RB`, 24-32 `lx ly lz`, 36 `NAR
 **Build bits:** 0 `TWOCOMPONENT`, 1 `DENSRATIO`, 2 `CSF`, 3 `INTERNAL_OBSTACLES`,
 4 `FUSED_MOMENTS`, 5 `BOUNCE_BACK`, 6 `SMAGORINSKI`, 7 `REPULSIVE_FLUX`, 8 `MONOD`, 9 `MULTIHIT`,
 10 `BCPHIFLUX`, 11 `HIGHORDER`, 12 `BUOYANCY_FORCING`, 13 `IMPOSED_PRESSURE_GRADIENT`,
-14 `WETTABILITY`, 15 `PHASE_LINK_CLOSURE` (two-component builds; files written without the option,
-also by earlier versions, have the bit clear, so a build with the option refuses them with X4 and a
-build without it reads them as before). Not build bits: the case macros (`TAYLORGREEN`, `LAMBTEST`, `LAPLACE`,
+14 `WETTABILITY`, 15 the closure of diffusion and sharpening at the solids in use (two-component
+runs: set on the link-closure path, clear on the previous-closure path; the input
+`phase_link_closure`, resolved at start-up, docs/PHASE_WALLS.md section 3b). Bit 15 is a run
+setting, not a build option: a switch of the path is refused in both directions with its own line,
+`phase closure path at the solids (1 link closure, 0 previous closure): file A, this run B; set
+phase_link_closure = A in the fluid namelist to continue exactly`. Files written up to `78d8d04`
+have the bit set only when their build had the `PHASE_LINK_CLOSURE` macro (then the link closure,
+by construction), so they keep their meaning: a file of an earlier version continues exactly
+with `phase_link_closure = 0`. Not build bits: the case macros (`TAYLORGREEN`, `LAMBTEST`, `LAPLACE`,
 `CAPILLARYWAVE`, `POISEUILLE`, `TWOPOISEUILLE`), which reach only the initial condition and the
 output; `INTERFACE_INCOMP` (follows `DENSRATIO`); `KARMANN` (geometry, covered by the mask);
 `GPUTILEX/Y/Z` (they change the reduction order of the phase-mass sums, a layout question like the
@@ -190,6 +196,7 @@ failing check prints `RESTART NOT EXACT: ` and:
 | X1 | `bytes per real: file RB, this build R` |
 | X2, X3 | `storage kind strdb: file A, this build B`; `compute kind db: file A, this build B` |
 | X4 | `build options differ: NAME (file F, build B), ...` |
+| X4b | `phase closure path at the solids (1 link closure, 0 previous closure): file A, this run B; set phase_link_closure = A in the fluid namelist to continue exactly` (build bit 15) |
 | X5 | `lattice: file A, this build B` |
 | X6 | `periodicity pbc_x pbc_y pbc_z: file A B C, input X Y Z` |
 | X7 | `openbc: file A, input B`; `openbc_type_D(K): file A, input B` |
@@ -239,8 +246,8 @@ written is format 2.
 A restart of a build option or setting without a restart test is not refused; at load rank 0
 prints `WARNING: restart: NAME has no restart test: bitwise continuation is still to be qualified
 (docs/RESTART.md, admission limits)` for every build bit outside `TWOCOMPONENT`, `DENSRATIO`,
-`CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, `PHASE_LINK_CLOSURE`
-(split runs of an obstacle deck, 1 and 2 ranks; the node list holds no state and is rebuilt at
+`CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, bit 15 (the link-closure
+path: split runs of an obstacle deck, 1 and 2 ranks; the node list holds no state and is rebuilt at
 start-up), and for `LATTICE /= 27`, `STRPRC 2`, a
 build without `ASYNCMPI` and `openbc = 1`.
 

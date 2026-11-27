@@ -42,7 +42,13 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   applied after the interface geometry had been computed, and the corrected values did not reach
   the halo). The target is the sum of `phi` of the actual initial field, also after `lreadinit`
   (in `v1.1.2` it was the sum of the analytic field, before `lreadinit` replaced it). It acts at
-  every contact angle (in `v1.1.2` only when `wettab_r` differed from `90`).
+  every contact angle, 90 degrees included (in `v1.1.2` only when `wettab_r` differed from `90`).
+  It is a global correction at the scheduled steps (every `lagrange_every` steps, default 100;
+  `llagrange` stays `.false.` by default): it restores the total of `phi` but does not act where
+  the drift is produced, and with several drops it can move `phi` from one to another.
+  `phase_mass.dat` reports the drift before every correction. For the imposed-volume benchmark
+  with a single drop in a closed domain the recommended configuration is the link closure (the
+  default there, see below) with `llagrange = .true.`.
 - **`phase_mass.dat`:** written at step 0 and every `lagrange_every` steps also with the
   correction off; new column 9 = `lambda` (with the correction off, the multiplier that would be
   applied: the drift), columns 10-11 = minimum and maximum of `phi` over the fluid nodes. At a
@@ -60,33 +66,52 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
 - **Initial sphere next to a wall:** the minimum-image distance of the default sphere (and of
   `LAMBTEST`) is taken along the periodic axes only, so a drop on a wall no longer reappears at
   the opposite wall.
-- **New opt-in build option `PHASE_LINK_CLOSURE`** (off by default; enable it with
-  `#define PHASE_LINK_CLOSURE` in `defines.h`). On the fluid nodes with a non-fluid node among
-  their 26 D3Q27 neighbours (listed at start-up whatever `LATTICE` is), the diffusion and the
-  sharpening of the phase update become D3Q27 link fluxes with zero flux on the fluid-solid links,
-  so they conserve the total of `phi` to round-off on every wall geometry, edges, corners and
-  obstacles included; the advection, the wetting ghosts of `phi` and the CSF normal ghost are
-  unchanged, and the other fluid nodes compute exactly as before. Open faces (`openbc = 1`) keep
-  the previous closure: the links to their face planes are not masked, so a deck whose only solid
-  nodes are the open-face planes is unchanged. The option is recorded in the restart file (build
-  bit 15): an exact restart across a switch of the option is refused in both directions. With the
-  option the theta closure ghost of the face walls is not written, the `INTERFACE_INCOMP` source
-  reads the link-closed terms, and builds without `CSF` keep the ghost-closed Laplacian for the
-  Jacqmin chemical potential in one more `locauxfields` slot. Without the option the results are
-  bit for bit those of the default build. See [`PHASE_WALLS.md`](PHASE_WALLS.md), section 3b.
+- **Link closure of diffusion and sharpening at the solids, the default in closed domains**
+  (input `phase_link_closure` of the `fluid` namelist). On the fluid nodes with a non-fluid node
+  among their 26 D3Q27 neighbours (listed at start-up whatever `LATTICE` is), the diffusion and
+  the sharpening of the phase update are written as D3Q27 link fluxes with zero flux on the
+  fluid-solid links. This makes the diffusion and the sharpening conservative: their totals over
+  the fluid nodes vanish to round-off on every wall geometry, edges, corners and obstacles
+  included, so no `phi` crosses a solid through these two terms. The advection is unchanged and
+  can still make the total of `phi` drift; `llagrange` (above) removes that drift globally. The
+  wetting ghosts of `phi` and the CSF normal ghost are unchanged, and the other fluid nodes
+  compute exactly as before.
+  - `phase_link_closure = -1` (default): the link closure in two-component runs in a closed
+    domain (`openbc = 0`) with at least one fluid node next to a solid (walls or obstacles); the
+    previous closure otherwise, so runs with `openbc = 1` and domains without solids compute as
+    before. `1` forces the link closure (with `openbc = 1` the links to the open-face planes keep
+    the previous closure), `0` the previous closure (the ghosts of `v1.1.2` and of the face-wall
+    law, bit for bit). Rank 0 prints the path and why it was chosen.
+  - The link closure was the build option `PHASE_LINK_CLOSURE` (off by default) in `78d8d04`;
+    the macro is gone, both paths are compiled in every two-component build, and the default in
+    a closed domain with solids reproduces that option bit for bit.
+  - **Results change** for two-component runs in a closed domain with walls or obstacles: set
+    `phase_link_closure = 0` to keep the previous results.
+  - Cost of the link closure (node list in tile order; one A30, FP64, node with no other job;
+    256^3 deck with walls on x and z and a drop of radius 64; 7 runs of 200 steps per build,
+    alternated; full step against the version before it, `f2eade7`):
 
-  Measured cost of the option (node list in tile order; one A30, FP64, node with no other job;
-  256^3 deck with walls on x and z and a drop of radius 64; 7 runs of 200 steps per build,
-  alternated; full step against the version before the option, `f2eade7`):
+    | solid geometry | fluid nodes listed | full step |
+    |---|---|---|
+    | 6^3 blocks every 16 nodes | 9.41 % | +3.02 % |
+    | 5^3 blocks every 12 nodes | 14.83 % | +4.07 % |
 
-  | solid geometry | fluid nodes listed | full step |
-  |---|---|---|
-  | 6^3 blocks every 16 nodes | 9.41 % | +3.02 % |
-  | 5^3 blocks every 12 nodes | 14.83 % | +4.07 % |
-
-  These figures hold for the geometries measured. With the option off the step time is that of
-  the previous version (within 0.03 %). The option stays off by default; it can be made the
-  default only if the measured full-step cost is within +3 %.
+    These figures hold for the geometries measured; the default in closed domains accepts this
+    cost to remove the numerical diffusive and sharpening flux through the solids. The build
+    without the link-closure code (`87c5d3e` with the macro off) was within 0.03 % of `f2eade7`;
+    the selection at run time was not timed separately (on the previous-closure path it adds a
+    host-side test and one kernel argument, and without `CSF` one more field written per half
+    step).
+  - The path in use is recorded in the restart file (build bit 15): an exact restart across a
+    switch of the path is refused in both directions, with a line that names the value of
+    `phase_link_closure` the file needs. A checkpoint written by an earlier version (previous
+    closure) of a closed-domain run with solids therefore continues exactly only with
+    `phase_link_closure = 0`.
+  - With the link closure the theta closure ghost of the face walls is not written and the
+    `INTERFACE_INCOMP` source reads the link-closed terms. Builds without `CSF` keep the
+    ghost-closed Laplacian for the Jacqmin chemical potential in one more `locauxfields` slot,
+    now in every two-component build without `CSF`.
+  - See [`PHASE_WALLS.md`](PHASE_WALLS.md), section 3b.
 
 ## Exact restart (format 2)
 

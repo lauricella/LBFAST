@@ -24,10 +24,12 @@ The phase-mass
 correction (section 4) is an explicit option (`llagrange = .true.`, default `.false.`) and acts in
 every geometry.
 
-The table describes the default build. The opt-in build option `PHASE_LINK_CLOSURE` (section 3b)
-replaces, in every geometry of the table but the open faces, the ghost closure of the diffusive
-and sharpening wall flux by link fluxes with zero flux on the fluid-solid links; the wetting
-ghosts of `phi` and the CSF normal ghost are unchanged, and open faces keep the previous closure.
+The table describes the previous closure of the diffusive and sharpening wall flux. The link
+closure (section 3b) replaces it by link fluxes with zero flux on the fluid-solid links, in every
+geometry of the table but the open faces. It is the default of two-component runs in a closed
+domain (`openbc = 0`) with walls or obstacles; runs with `openbc = 1` keep the previous closure by
+default; the input `phase_link_closure` selects either path explicitly. The wetting ghosts of
+`phi` and the CSF normal ghost are the same on both paths.
 
 ## 2. Wall geometry
 
@@ -107,15 +109,33 @@ are walls, also with two or three non-periodic axes): `0 < wettab_r < 180` and
 `|cot(wettab_r)| < 1`, i.e. `45 < wettab_r < 135` (the characteristic donor must stay within the
 one-node halo); the neutral copy is used for `|wettab_r - 90| <= 1e-6`.
 
-## 3b. Link closure of diffusion and sharpening (`PHASE_LINK_CLOSURE`, opt-in)
+## 3b. Link closure of diffusion and sharpening (`phase_link_closure`)
 
-Build option, off by default (`#define noPHASE_LINK_CLOSURE` in `defines.h`; a CMake cache
-variable of the same name). Without it the code is the one described in sections 2-3, bit for
-bit. With it, the diffusive and sharpening terms of the phase update are written as D3Q27 link
-fluxes with zero flux on the fluid-solid links, on every wall geometry: face walls, edges,
-corners and internal obstacles; open faces keep the previous closure (below). This is the conservative closure of
-ASTER-LB's regularized-wall stage (WR: every face flux to a solid cell is dropped), on LBFAST's
-D3Q27 stencils; the advection is not touched.
+On the link-closure path the diffusive and sharpening terms of the phase update are written as
+D3Q27 link fluxes with zero flux on the fluid-solid links, on every wall geometry: face walls,
+edges, corners and internal obstacles; open faces keep the previous closure (below). This is the
+conservative closure of ASTER-LB's regularized-wall stage (WR: every face flux to a solid cell is
+dropped), on LBFAST's D3Q27 stencils. It makes the diffusion and the sharpening conservative: no
+`phi` crosses a solid through these two terms. The advection is not touched and can still make
+the total of `phi` drift (below and section 6); the phase-mass correction (section 4) is the
+option that removes that drift, globally.
+
+Selection (input `phase_link_closure` of the `fluid` namelist, two-component builds; the path is
+resolved once at start-up by `setup_phase_link_closure`, bcs3D):
+
+| `phase_link_closure` | path |
+|---|---|
+| `-1` (default) | automatic: the link closure when the domain is closed (`openbc = 0`) and at least one fluid node has a non-fluid neighbour (wall faces, edges, corners or obstacles); the previous closure otherwise (`openbc = 1`, or a domain without solids, where the two paths compute the same) |
+| `1` | the link closure, in any domain (with `openbc = 1`, on the links to walls and obstacles; open faces below) |
+| `0` | the previous closure of sections 2-3 (the ghosts of `v1.1.2` and of the face-wall law), bit for bit the code before the link closure |
+
+Rank 0 prints the path and why it was chosen, for instance
+
+    phase link closure: diffusion and sharpening closed by zero link fluxes at the solids (automatic: closed domain, openbc = 0, with solids)
+    phase link closure: off, previous closure of diffusion and sharpening at the solids (automatic: open faces, openbc = 1)
+
+Until `78d8d04` the link closure was a build option (`PHASE_LINK_CLOSURE`, off by default); the
+macro no longer exists, and both paths are compiled in every two-component build.
 
 Marked nodes. At start-up `setup_phase_link_closure` (bcs3D) lists the owned fluid nodes
 (`|isfluid| = 1`) that have a non-fluid node (`|isfluid| /= 1`) among their 26 D3Q27 neighbours,
@@ -126,9 +146,10 @@ whose only solid neighbours are corner or edge diagonals). The list is built aft
 halo is complete (neighbouring ranks, periodic images, solid halo beyond the wall faces), so a
 node next to a rank boundary gets the same mask on both sides. Rank 0 prints
 
-    phase link closure (PHASE_LINK_CLOSURE): N fluid nodes next to a non-fluid node over the D3Q27 links, M of them with isfluid = 1 (not marked by the LB stencil)
+    phase link closure: N fluid nodes next to a non-fluid node over the D3Q27 links, M of them with isfluid = 1 (not marked by the LB stencil)
 
-(`M = 0` with `LATTICE 27`).
+(`M = 0` with `LATTICE 27`). The nodes are counted on both paths (the automatic choice uses the
+global count); the list is kept on the link-closure path only.
 
 Update. With `m_i = 1` when the neighbour `x + c_i` is a fluid node (of the sub-domain, of a
 neighbouring rank's halo or of a periodic image) and `m_i = 0` otherwise, the marked nodes use
@@ -156,7 +177,7 @@ What is unchanged:
 
 What changes besides the two stencils:
 - the theta closure ghost of the face walls (section 3, step 4) is not written: no result depends
-  on `theta` at a solid node any more. Without the option it is written as before;
+  on `theta` at a solid node any more. On the previous-closure path it is written as before;
 - the interface-incompressibility source of the moment kernels (`INTERFACE_INCOMP`,
   `q = (rho_r - rho_b)(tau_diff lap(phi) - sharp_c div(theta))`) reads the same values as the
   phase update, so it stays the density change of the phase update. It vanishes for
@@ -164,7 +185,8 @@ What changes besides the two stencils:
 - without `CSF`, the Jacqmin chemical potential `mu = 4 beta phi (phi - 1)(phi - 1/2) - kapp
   lap(phi)` keeps the Laplacian closed by the wall ghosts: `compute_div_theta_n_kernel` copies it
   to the extra `locauxfields` slot `ilapmu` before the link closure replaces slot 1, and the moment
-  kernels read it from there (one more field in memory in those builds only).
+  kernels read it from there. The slot exists in every two-component build without `CSF` (one
+  more field in memory); on the previous-closure path it holds the same values as slot 1.
 
 Open faces (`openbc = 1`) keep the previous closure. Their face planes are solid in `isfluid`;
 `bcs_mesoscopic_phifields` copies `phi` there from the adjacent fluid plane (zero normal gradient;
@@ -172,32 +194,56 @@ the rows on the first and last planes of the other axes are not copied), and `th
 `|grad phi|` are never written there (0). The zero normal gradient justifies a zero diffusive flux
 through the plane but not a zero sharpening flux, so the links to the nodes of these planes,
 edge lines included (`open_face_plane_node`), are not masked (`m = 1`): they read the same values as
-the stencils without the option. A fluid node whose only non-fluid neighbours lie on open-face
-planes is not listed and keeps those stencils bit for bit; a node next to both an open-face plane
-and a wall or obstacle node is listed, with `m = 1` on the open-face links and `m = 0` on the
-others. On a deck with open faces and no other solid nodes the option therefore changes nothing.
-Rank 0 adds `phase link closure: open faces keep the previous closure (links to their face planes
-not masked); K fluid nodes next to open-face planes only are not listed`. Extending the link
-closure to open faces is left to a later decision.
+the stencils of the previous closure. A fluid node whose only non-fluid neighbours lie on
+open-face planes is not listed and keeps those stencils bit for bit; a node next to both an
+open-face plane and a wall or obstacle node is listed, with `m = 1` on the open-face links and
+`m = 0` on the others. On a deck with open faces and no other solid nodes the link closure
+therefore changes nothing. With `openbc = 1` the automatic choice is the previous closure;
+`phase_link_closure = 1` gives the behaviour just described, and rank 0 adds `phase link closure:
+open faces keep the previous closure (links to their face planes not masked); K fluid nodes next
+to open-face planes only are not listed`. Extending the link closure to open faces is left to a
+later decision: in a test with a drop leaving through an outlet, the sharpening flux through the
+open plane returned about 1 % of the drop's mass into the domain.
 
-Cost: one small kernel over the listed nodes, nothing on a rank without solids; the stencils of
-the other nodes are unchanged. The list is kept in the order of the field storage (tile by tile),
+Cost: one small kernel over the listed nodes, nothing on a rank without solids or on the
+previous-closure path; the stencils of the other nodes are unchanged. The list is kept in the order of the field storage (tile by tile),
 which makes the kernel's reads of neighbouring nodes local; the order does not change any result.
 Measured on one A30 in FP64, on a node with no other job (256^3, walls on x and z, drop of radius
 64, 7 alternated runs of 200 steps per build), the full step costs +3.02 % with 9.41 % of the fluid
 nodes listed (6^3 solid blocks every 16 nodes) and +4.07 % with 14.83 % listed (5^3 blocks every 12
-nodes), against the version before the option (`f2eade7`; with the option off the step time is
-within 0.03 % of it); these figures hold for the geometries measured.
+nodes), against the version before the link closure (`f2eade7`; the build without the
+link-closure code was within 0.03 % of it, and the selection at run time was not timed
+separately); these figures hold for the geometries measured. The default in
+closed domains accepts this cost to remove the numerical diffusive and sharpening flux through
+the solids.
 
-Restart: the option is build bit 15 of the restart file ([`RESTART.md`](RESTART.md)). A file
-written without it (also by earlier versions) is refused by a build with it, and the other way
-round (`RESTART NOT EXACT: build options differ: PHASE_LINK_CLOSURE ...`); with
-`lrestart_exact = .false.` the switch is accepted as a declared warm start.
+Restart: the path in use is build bit 15 of the restart file ([`RESTART.md`](RESTART.md)). An
+exact restart is refused when the path of the run differs from the path of the file, in both
+directions, with
 
-Status: opt-in, off by default; it can be made the default only if the measured full-step cost is
-within +3 %.
+    RESTART NOT EXACT: phase closure path at the solids (1 link closure, 0 previous closure): file 0, this run 1; set phase_link_closure = 0 in the fluid namelist to continue exactly
+
+Files written before the selection at run time (`78d8d04` and earlier) carry the previous
+closure, unless their build had the `PHASE_LINK_CLOSURE` macro: a closed-domain run with solids
+written by those versions continues exactly with `phase_link_closure = 0`. With
+`lrestart_exact = .false.` a switch is accepted as a declared warm start.
 
 ## 4. Phase-mass correction (`llagrange`)
+
+`llagrange = .true.` (default `.false.`; `lagrange_every`, default 100) switches on a global
+correction at scheduled steps: every `lagrange_every` steps it adds to `phi` the same multiple of
+the interface weight on every fluid node, so that the total of `phi` returns to its target. It
+does not act where the drift is produced, and with several drops it can move `phi` from one to
+another. Between two corrections the total drifts with the advection term (the link closure of
+section 3b removes the diffusive and sharpening part at the solids); `phase_mass.dat` reports
+that drift before every correction (columns 4 and 5, and `lambda` in column 9). The correction
+acts at every contact angle, 90 degrees included.
+
+Recommended configuration for the imposed-volume benchmark with a single drop in a closed domain
+(`openbc = 0`, walls or obstacles): the link closure (the default there, `phase_link_closure =
+-1` or `1`) with `llagrange = .true.`. The link closure keeps the diffusion and the sharpening
+from moving `phi` through the solids, and the correction restores at every scheduled step the
+total that the advection has moved.
 
 The correction follows ASTER-LB's phase-mass projection (its D3Q19 phase path):
 
@@ -211,7 +257,7 @@ The correction follows ASTER-LB's phase-mass projection (its D3Q19 phase path):
 - every `lagrange_every` steps, at the start of the step, before any stencil reads `phi`: real64
   sums `M = sum phi` and `S = sum w`, `w = max(0, phi (1 - phi))`, over the fluid nodes;
   `lambda = (M_target - M)/S`; with `llagrange`, `phi <- phi + lambda w` on every fluid node and a
-  `phi` halo exchange. It acts at every contact angle;
+  `phi` halo exchange. It acts at every contact angle, 90 degrees included;
 - for a tanh profile `dphi/dd = (4/W) phi (1 - phi)`, so to first order in `lambda` the
   correction translates the interface by `lambda W/4` along its normal (the second-order term
   changes the shape);
