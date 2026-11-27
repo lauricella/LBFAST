@@ -51,6 +51,9 @@ module integrator_module
     moments_LB_cuda,moments_LB_cuda_int,moments_LB_cuda_ext, &
     update_phifields_int,update_phifields_ext, &
     compute_norm_interface_cuda_int,compute_norm_interface_cuda_ext
+#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
+   use lb_cuda_driver, only : phase_link_closure_cuda
+#endif
 #endif
    use profiling_m,   only : timer_init,itime_start, &
       startPreprocessingTime,print_timing_partial, &
@@ -346,8 +349,10 @@ contains
       !  1. TWOCOMPONENT: unit normal, |grad phi|, phi (1-phi) n and Laplacian of phi
       !     (compute_norm_interface), the n and theta ghosts of the face-wall nodes
       !     (face_wall_aux_ghost) and halo exchange of auxfields; boundary conditions on phi
-      !     (bcs_mesoscopic_phifields); div(phi (1-phi) n) (compute_div_theta_n); with CSF the
-      !     surface-tension force (compute_csf_force); with REPULSIVE_FLUX the repulsive flux.
+      !     (bcs_mesoscopic_phifields); div(phi (1-phi) n) (compute_div_theta_n); with
+      !     PHASE_LINK_CLOSURE the Laplacian and div(theta) of the fluid nodes next to a solid
+      !     rewritten as link sums without the fluid-solid links (phase_link_closure_cuda); with CSF
+      !     the surface-tension force (compute_csf_force); with REPULSIVE_FLUX the repulsive flux.
       !  2. Unless FUSED_MOMENTS is defined: moments_LB_cuda computes the force on every fluid node,
       !     adds the forcing terms to the velocity and the second-order moments of hfields 'in' in
       !     place, and stores the force in forces. The 'out' buffer, which still holds the moments of
@@ -462,6 +467,12 @@ contains
          if(ldiagnostic)call start_timing2("LB","compute_div_theta_n")
          call compute_div_theta_n(phifields_flip)
          if(ldiagnostic)call end_timing2("LB","compute_div_theta_n")
+#ifdef PHASE_LINK_CLOSURE
+         ! link closure of diffusion and sharpening on the fluid nodes next to a solid
+         if(ldiagnostic)call start_timing2("LB","phase_link_closure")
+         call phase_link_closure_cuda(phifields_flip)
+         if(ldiagnostic)call end_timing2("LB","phase_link_closure")
+#endif
 #ifdef CSF
          if(ldiagnostic)call start_timing2("LB","compute_csf_force")
          call compute_csf_force
@@ -801,6 +812,11 @@ contains
          if(ldiagnostic)call start_timing2("LB","compute_div_theta_n")
          call compute_div_theta_n(phifields_flop)
          if(ldiagnostic)call end_timing2("LB","compute_div_theta_n")
+#ifdef PHASE_LINK_CLOSURE
+         if(ldiagnostic)call start_timing2("LB","phase_link_closure")
+         call phase_link_closure_cuda(phifields_flop)
+         if(ldiagnostic)call end_timing2("LB","phase_link_closure")
+#endif
 #ifdef CSF
          if(ldiagnostic)call start_timing2("LB","compute_csf_force")
          call compute_csf_force

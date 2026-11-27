@@ -122,7 +122,9 @@ step of the state), 12 `version` (2), 16 `T`, 20 `RB`, 24-32 `lx ly lz`, 36 `NAR
 **Build bits:** 0 `TWOCOMPONENT`, 1 `DENSRATIO`, 2 `CSF`, 3 `INTERNAL_OBSTACLES`,
 4 `FUSED_MOMENTS`, 5 `BOUNCE_BACK`, 6 `SMAGORINSKI`, 7 `REPULSIVE_FLUX`, 8 `MONOD`, 9 `MULTIHIT`,
 10 `BCPHIFLUX`, 11 `HIGHORDER`, 12 `BUOYANCY_FORCING`, 13 `IMPOSED_PRESSURE_GRADIENT`,
-14 `WETTABILITY`. Not build bits: the case macros (`TAYLORGREEN`, `LAMBTEST`, `LAPLACE`,
+14 `WETTABILITY`, 15 `PHASE_LINK_CLOSURE` (two-component builds; files written without the option,
+also by earlier versions, have the bit clear, so a build with the option refuses them with X4 and a
+build without it reads them as before). Not build bits: the case macros (`TAYLORGREEN`, `LAMBTEST`, `LAPLACE`,
 `CAPILLARYWAVE`, `POISEUILLE`, `TWOPOISEUILLE`), which reach only the initial condition and the
 output; `INTERFACE_INCOMP` (follows `DENSRATIO`); `KARMANN` (geometry, covered by the mask);
 `GPUTILEX/Y/Z` (they change the reduction order of the phase-mass sums, a layout question like the
@@ -237,7 +239,9 @@ written is format 2.
 A restart of a build option or setting without a restart test is not refused; at load rank 0
 prints `WARNING: restart: NAME has no restart test: bitwise continuation is still to be qualified
 (docs/RESTART.md, admission limits)` for every build bit outside `TWOCOMPONENT`, `DENSRATIO`,
-`CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, and for `LATTICE /= 27`, `STRPRC 2`, a
+`CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, `PHASE_LINK_CLOSURE`
+(split runs of an obstacle deck, 1 and 2 ranks; the node list holds no state and is rebuilt at
+start-up), and for `LATTICE /= 27`, `STRPRC 2`, a
 build without `ASYNCMPI` and `openbc = 1`.
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one
