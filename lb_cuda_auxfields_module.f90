@@ -16,7 +16,8 @@
 ! Field indices: phifields 1 = phi; auxfields 1-3 = unit normal n, 4 = |grad phi|,
 ! 5-7 = theta = phi(1-phi) n; locauxfields 1 = lap phi, 2 = div theta; forces 1-3 = CSF force.
 ! Order in a half step (integrator_module): compute_norm_interface kernels -> auxfields halo
-! exchange -> bcs_mesoscopic_phifields -> compute_div_theta_n_kernel -> compute_csf_force_kernel.
+! exchange -> bcs_mesoscopic_phifields -> compute_div_theta_n_kernel -> phase_link_closure_kernel
+! (PHASE_LINK_CLOSURE only) -> compute_csf_force_kernel.
 module lb_cuda_auxfields
 
    use vars
@@ -1238,6 +1239,11 @@ contains
 
 
 	   
+#if defined(PHASE_LINK_CLOSURE) && !defined(CSF)
+      ! Jacqmin chemical potential (moment kernels): the Laplacian closed by the wall ghosts, kept
+      ! before phase_link_closure_kernel replaces slot 1 next to the solids
+      locauxfields_s(ii,jj,kk,ilapmu,myblock)=locauxfields_s(ii,jj,kk,1,myblock)
+#endif
       !div_thetan here
       locauxfields_s(ii,jj,kk,2,myblock)=real( &
        (( p1d3q27*(myarrx(li+1,lj,lk)-myarrx(li-1,lj,lk)) + &
@@ -1260,6 +1266,93 @@ contains
       return
       
    endsubroutine compute_div_theta_n_kernel
+
+#ifdef PHASE_LINK_CLOSURE
+   ! plc_tile: tile storage of the local node (i,j,k), halo nodes included (the layout described at
+   ! the top of this module): local indices (ii,jj,kk) and linear tile index mb
+   attributes(device) subroutine plc_tile(i,j,k,ii,jj,kk,mb)
+      implicit none
+      integer, value :: i,j,k
+      integer, intent(out) :: ii,jj,kk,mb
+      integer :: xb,yb,zb
+      xb=(i+2*TILE_DIMx-1)/TILE_DIMx
+      yb=(j+2*TILE_DIMy-1)/TILE_DIMy
+      zb=(k+2*TILE_DIMz-1)/TILE_DIMz
+      mb=(xb-1)+(yb-1)*nxblock_d+(zb-1)*nxyblock_d+1
+      ii=i-xb*TILE_DIMx+2*TILE_DIMx
+      jj=j-yb*TILE_DIMy+2*TILE_DIMy
+      kk=k-zb*TILE_DIMz+2*TILE_DIMz
+   end subroutine plc_tile
+
+   ! phase_link_closure_kernel (PHASE_LINK_CLOSURE): diffusion and sharpening of the phase update
+   ! as D3Q27 link fluxes with zero flux on the links to non-fluid nodes, on the nplc fluid nodes
+   ! of the list plc_node (owned fluid nodes with a non-fluid node among their 26 neighbours, set
+   ! up by bcs3D setup_phase_link_closure; one thread per listed node). Launched after
+   ! compute_div_theta_n_kernel, it replaces there
+   !   locauxfields 1 = lap phi     = (2/cs^2) sum_i w_i m_i (phi(x+c_i) - phi(x))
+   !   locauxfields 2 = div theta   = (1/cs^2) sum_i w_i m_i c_i.(theta(x) + theta(x+c_i))
+   ! with m_i = 0 for the non-fluid neighbours (bit set in plc_node(4,n)) and 1 otherwise (fluid
+   ! nodes of the sub-domain, of the MPI halo and of the periodic images). Each link term is
+   ! antisymmetric in its two end nodes, so the sums of tau_diff lap phi and of
+   ! -sharp_c div theta over the fluid nodes vanish to round-off: no diffusive or sharpening flux
+   ! crosses a fluid-solid link, whatever ghost the solid node holds. On every other fluid node
+   ! (no non-fluid neighbour) the two stencils of compute_norm_interface_kernel and
+   ! compute_div_theta_n_kernel are the same sums with all m_i = 1 (sum_i w_i c_i = 0) and are
+   ! left as they are. The phase update and the INTERFACE_INCOMP source of the moment kernels read
+   ! the replaced values. Reads phi (phifields 1) and theta (auxfields 5-7) on the node and its
+   ! fluid neighbours, after the auxfields halo exchange; arithmetic in db.
+   attributes(global) subroutine phase_link_closure_kernel(nplc_v,plc_node, &
+    phifields_s,auxfields_s,locauxfields_s)
+      implicit none
+      integer, value :: nplc_v
+      integer(kind=4), dimension(4,nplc_v) :: plc_node
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+      integer :: n,i,j,k,ii,jj,kk,mb,ni,nj,nk,nmb,dx,dy,dz,q,msk,m
+      real(kind=db) :: px,tx,ty,tz,pn,w,lap,dvt
+
+      n=(blockIdx%x-1)*blockDim%x+threadIdx%x
+      if(n>nplc_v)return
+      i=plc_node(1,n)
+      j=plc_node(2,n)
+      k=plc_node(3,n)
+      msk=plc_node(4,n)
+      call plc_tile(i,j,k,ii,jj,kk,mb)
+      px=real(phifields_s(ii,jj,kk,1,mb),kind=db)
+      tx=real(auxfields_s(ii,jj,kk,5,mb),kind=db)
+      ty=real(auxfields_s(ii,jj,kk,6,mb),kind=db)
+      tz=real(auxfields_s(ii,jj,kk,7,mb),kind=db)
+      lap=0.0_db
+      dvt=0.0_db
+      q=0
+      do dz=-1,1
+        do dy=-1,1
+          do dx=-1,1
+            m=abs(dx)+abs(dy)+abs(dz)
+            if(m==0)cycle
+            q=q+1
+            if(btest(msk,q-1))cycle
+            if(m==1)then
+              w=p1d3q27
+            elseif(m==2)then
+              w=p2d3q27
+            else
+              w=p3d3q27
+            endif
+            call plc_tile(i+dx,j+dy,k+dz,ni,nj,nk,nmb)
+            pn=real(phifields_s(ni,nj,nk,1,nmb),kind=db)
+            lap=lap+w*(pn-px)
+            dvt=dvt+w*(real(dx,kind=db)*(tx+real(auxfields_s(ni,nj,nk,5,nmb),kind=db)) + &
+             real(dy,kind=db)*(ty+real(auxfields_s(ni,nj,nk,6,nmb),kind=db)) + &
+             real(dz,kind=db)*(tz+real(auxfields_s(ni,nj,nk,7,nmb),kind=db)))
+          enddo
+        enddo
+      enddo
+      locauxfields_s(ii,jj,kk,1,mb)=real((2.0_db*invcssq)*lap,kind=strdb)
+      locauxfields_s(ii,jj,kk,2,mb)=real(dvt*invcssq,kind=strdb)
+   end subroutine phase_link_closure_kernel
+#endif
 
 #ifdef CSF
    ! compute_csf_force_kernel (CSF): capillary force of the continuum-surface-force model on all

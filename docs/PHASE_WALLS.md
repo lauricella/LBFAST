@@ -24,6 +24,11 @@ The phase-mass
 correction (section 4) is an explicit option (`llagrange = .true.`, default `.false.`) and acts in
 every geometry.
 
+The table describes the default build. The opt-in build option `PHASE_LINK_CLOSURE` (section 3b)
+replaces, in every geometry of the table, the ghost closure of the diffusive and sharpening wall
+flux by link fluxes with zero flux on the fluid-solid links; the wetting ghosts of `phi` and the
+CSF normal ghost are unchanged.
+
 ## 2. Wall geometry
 
 With `INTERNAL_OBSTACLES` the first and last global planes of every non-periodic axis are solid
@@ -101,6 +106,75 @@ Admission (start-up, `doerror`), wherever the closure acts (every box whose non-
 are walls, also with two or three non-periodic axes): `0 < wettab_r < 180` and
 `|cot(wettab_r)| < 1`, i.e. `45 < wettab_r < 135` (the characteristic donor must stay within the
 one-node halo); the neutral copy is used for `|wettab_r - 90| <= 1e-6`.
+
+## 3b. Link closure of diffusion and sharpening (`PHASE_LINK_CLOSURE`, opt-in)
+
+Build option, off by default (`#define noPHASE_LINK_CLOSURE` in `defines.h`; a CMake cache
+variable of the same name). Without it the code is the one described in sections 2-3, bit for
+bit. With it, the diffusive and sharpening terms of the phase update are written as D3Q27 link
+fluxes with zero flux on the fluid-solid links, on every geometry: face walls, edges, corners,
+internal obstacles and the solid face planes of open faces. This is the conservative closure of
+ASTER-LB's regularized-wall stage (WR: every face flux to a solid cell is dropped), on LBFAST's
+D3Q27 stencils; the advection is not touched.
+
+Marked nodes. At start-up `setup_phase_link_closure` (bcs3D) lists the owned fluid nodes
+(`|isfluid| = 1`) that have a non-fluid node (`|isfluid| /= 1`) among their 26 D3Q27 neighbours,
+with a 26-bit mask of those neighbours. The 26-neighbourhood is the stencil of the phase gradient,
+Laplacian and `div theta`, whatever `LATTICE` is; the list does not use the `isfluid = -1` mark of
+the LB, which follows the links of the lattice (with `LATTICE 19` or `15` it misses the fluid nodes
+whose only solid neighbours are corner or edge diagonals). The list is built after the `isfluid`
+halo is complete (neighbouring ranks, periodic images, solid halo beyond the wall faces), so a
+node next to a rank boundary gets the same mask on both sides. Rank 0 prints
+
+    phase link closure (PHASE_LINK_CLOSURE): N fluid nodes next to a non-fluid node over the D3Q27 links, M of them with isfluid = 1 (not marked by the LB stencil)
+
+(`M = 0` with `LATTICE 27`).
+
+Update. With `m_i = 1` when the neighbour `x + c_i` is a fluid node (of the sub-domain, of a
+neighbouring rank's halo or of a periodic image) and `m_i = 0` otherwise, the marked nodes use
+
+    lap phi(x)   = 6 sum_i w_i m_i (phi(x + c_i) - phi(x))
+    div theta(x) = 3 sum_i w_i m_i c_i . (theta(x) + theta(x + c_i))
+
+(`phase_link_closure_kernel`, one thread per listed node, launched after
+`compute_div_theta_n_kernel`; it replaces `locauxfields` 1-2 of those nodes). Every other fluid
+node keeps the stencils of `compute_norm_interface_kernel` and `compute_div_theta_n_kernel`, bit
+for bit: with all `m_i = 1` they are the same sums (`sum_i w_i c_i = 0`). Each link term is
+antisymmetric in its two end nodes and both ends read the same values (the halos carry the bits of
+the owning rank), so the sums of `tau_diff lap(phi)` and of `-sharp_c div(theta)` over the fluid
+nodes vanish to round-off, separately: no diffusive or sharpening flux crosses a fluid-solid link,
+whatever value the solid node holds.
+
+What is unchanged:
+- the advection `-u . (n |grad phi|)`, pointwise, with the gradient and the normal from the
+  D3Q27 stencil that reads the wall ghosts of `phi`;
+- the contact angle: it acts through the `phi` ghost (face-wall law of section 3, gradient ghost
+  of `PHI_int_boundary_kernel` elsewhere), hence through `n`, `|grad phi|` and `theta` at the fluid
+  nodes, and through the CSF normal ghost;
+- the phase-mass correction (`llagrange`, section 4), which remains the exact global option: the
+  advection is still not in flux form, so the total drifts through the advection term only.
+
+What changes besides the two stencils:
+- the theta closure ghost of the face walls (section 3, step 4) is not written: no result depends
+  on `theta` at a solid node any more. Without the option it is written as before;
+- the interface-incompressibility source of the moment kernels (`INTERFACE_INCOMP`,
+  `q = (rho_r - rho_b)(tau_diff lap(phi) - sharp_c div(theta))`) reads the same values as the
+  phase update, so it stays the density change of the phase update. It vanishes for
+  `rho_r = rho_b`;
+- without `CSF`, the Jacqmin chemical potential `mu = 4 beta phi (phi - 1)(phi - 1/2) - kapp
+  lap(phi)` keeps the Laplacian closed by the wall ghosts: `compute_div_theta_n_kernel` copies it
+  to the extra `locauxfields` slot `ilapmu` before the link closure replaces slot 1, and the moment
+  kernels read it from there (one more field in memory in those builds only).
+
+Open faces (`openbc = 1`): their face planes are solid in `isfluid` and hold the zero-gradient
+copy of `phi`, so the link closure gives zero diffusive and sharpening flux through them,
+consistent with the zero normal gradient; at an open face the total of `phi` changes only through
+the advection term.
+
+Cost: one small kernel over the listed nodes, nothing on a rank without solids; the stencils of
+the other nodes are unchanged.
+
+Status: opt-in; the default stays off until the owner decides on the measurements.
 
 ## 4. Phase-mass correction (`llagrange`)
 

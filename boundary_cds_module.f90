@@ -297,14 +297,86 @@ contains
          ', other face-plane nodes ',nfpl,', obstacle nodes ',nobst,'; open-face nodes ',nopen
         if(doth+eoth>0)write(6,'(a)')'WARNING: boundary solid nodes outside the face walls '// &
          'with a degenerate normal or no fluid donor keep the phi value they have'
+#ifdef PHASE_LINK_CLOSURE
+        if(nobst>0)write(6,'(a)')'WARNING: wetting at internal obstacles keeps the v1.1.2 gradient '// &
+         'ghost of phi; the diffusive and sharpening flux is closed by PHASE_LINK_CLOSURE (contact '// &
+         'angle not qualified: docs/PHASE_WALLS.md)'
+#else
         if(nobst>0)write(6,'(a)')'WARNING: wetting at internal obstacles keeps the v1.1.2 gradient '// &
          'ghost, without wall-flux closure (not qualified: docs/PHASE_WALLS.md)'
+#endif
         call flush(6)
       endif
       if(dface+eface>0)call doerror(6,'ERROR: face-wall geometry: degenerate wall normal '// &
        'or missing donor (halo beyond a face not solid?)')
 #endif
    end subroutine check_wall_geometry
+
+   !***************************************************
+   subroutine setup_phase_link_closure
+      ! PHASE_LINK_CLOSURE: list of the owned fluid nodes (|isfluid| = 1) that have a non-fluid
+      ! node (|isfluid| /= 1) among their 26 D3Q27 neighbours, with the mask of those neighbours
+      ! (plc_node, vars_module.f90), for phase_link_closure_kernel. The 26-neighbourhood is the
+      ! stencil of the phase gradient, Laplacian and div theta, whatever LATTICE is, so the list
+      ! does not use the isfluid = -1 mark of the LB, which follows the links of the lattice (with
+      ! LATTICE 19 or 15 it misses the fluid nodes whose only solid neighbours are corner or edge
+      ! diagonals). Run once on the host, after the isfluid halo is complete (MPI neighbours,
+      ! periodic images, solid halo beyond the wall faces), so the masks of the nodes next to a
+      ! rank boundary use the same isfluid values on both ranks. Rank 0 prints the number of
+      ! listed nodes and how many of them have isfluid = 1 (not marked by the LB stencil); the
+      ! list is copied to the device. Without PHASE_LINK_CLOSURE it does nothing.
+      implicit none
+#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
+      integer :: pass,n,ntot,nlbmiss,dx,dy,dz,q,msk
+      do pass=1,2
+        n=0
+        nlbmiss=0
+        do k=1,nz
+          do j=1,ny
+            do i=1,nx
+              if(abs(isfluid(i,j,k))/=1)cycle
+              msk=0
+              q=0
+              do dz=-1,1
+                do dy=-1,1
+                  do dx=-1,1
+                    if(dx==0 .and. dy==0 .and. dz==0)cycle
+                    q=q+1
+                    if(abs(isfluid(i+dx,j+dy,k+dz))/=1)msk=ibset(msk,q-1)
+                  enddo
+                enddo
+              enddo
+              if(msk==0)cycle
+              n=n+1
+              if(isfluid(i,j,k)==1)nlbmiss=nlbmiss+1
+              if(pass==2)then
+                plc_node(1,n)=i
+                plc_node(2,n)=j
+                plc_node(3,n)=k
+                plc_node(4,n)=msk
+              endif
+            enddo
+          enddo
+        enddo
+        if(pass==1)then
+          nplc=n
+          if(allocated(plc_node))deallocate(plc_node)
+          allocate(plc_node(4,max(nplc,1)))
+          plc_node=0
+        endif
+      enddo
+      !$acc enter data copyin(plc_node)
+      ntot=nplc
+      call sum_world_int(ntot)
+      call sum_world_int(nlbmiss)
+      if(myrank==0)then
+        write(6,'(a,i0,a,i0,a)')'phase link closure (PHASE_LINK_CLOSURE): ',ntot, &
+         ' fluid nodes next to a non-fluid node over the D3Q27 links, ',nlbmiss, &
+         ' of them with isfluid = 1 (not marked by the LB stencil)'
+        call flush(6)
+      endif
+#endif
+   end subroutine setup_phase_link_closure
 
    !***************************************************
    ! bcs_mesoscopic_hfields: called after the fused kernel (with INTERNAL_OBSTACLES) with

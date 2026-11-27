@@ -720,6 +720,9 @@ contains
    !    advection gradient. The sum over the wall plane of the
    !    remaining lateral exchange vanishes with periodic tangential axes. At 90 degrees phi(w) =
    !    phi(d) and theta_a(w) = -theta_a(d).
+   !    With PHASE_LINK_CLOSURE the theta ghost is not written: phase_link_closure_kernel
+   !    replaces lap phi and div theta of the fluid nodes next to a solid by link sums without
+   !    the fluid-solid links, so no result of the step depends on theta on a solid node.
    !  - n (CSF interface normal): n(w) = 2 n_face - n(d), n_face = sin(theta) t + cos(theta) n_w
    !    with t the tangential direction of n(d); n(d) copied when its tangential part is
    !    <= 100 eps (ASTER-LB capillary_m / phase_wetting_m, planar tolerance).
@@ -782,7 +785,9 @@ contains
       endif
       do l=1,3
         auxfields_s(wi,wj,wk,l,wmb)=real(ng(l),kind=strdb)
+#ifndef PHASE_LINK_CLOSURE
         auxfields_s(wi,wj,wk,4+l,wmb)=real(thg(l),kind=strdb)
+#endif
       enddo
    end subroutine face_wall_aux_ghost_kernel
    

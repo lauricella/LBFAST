@@ -50,6 +50,9 @@ module lb_cuda_driver
     compute_norm_interface_kernel_xminus,compute_norm_interface_kernel_xplus, &
     compute_norm_interface_kernel_yminus,compute_norm_interface_kernel_yplus, &
     compute_norm_interface_kernel_zminus,compute_norm_interface_kernel_zplus
+#ifdef PHASE_LINK_CLOSURE
+   use lb_cuda_auxfields, only: phase_link_closure_kernel
+#endif
    use lb_cuda_repulsive, only: thinfilm_scan_mark_kernel,repulsive_flux_normal_kernel
 #endif
    use lb_cuda_moments, only: moments_LB_kernel,moments_LB_kernel_int, &
@@ -904,6 +907,38 @@ contains
       return
       
    endsubroutine compute_div_theta_n 
+
+   ! phase_link_closure_cuda (PHASE_LINK_CLOSURE): launches phase_link_closure_kernel on the nplc
+   ! listed fluid nodes next to a non-fluid node (one thread per node, 128 per block), after
+   ! compute_div_theta_n and before the kernels that read locauxfields 1-2. Nothing is launched on
+   ! a rank without such nodes. Without PHASE_LINK_CLOSURE it does nothing.
+   subroutine phase_link_closure_cuda(phifields_s)
+
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
+#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
+      integer :: nthr,nblk
+
+      if(nplc<=0)return
+      nthr=128
+      nblk=(nplc+nthr-1)/nthr
+      !$acc wait
+      istat = cudaDeviceSynchronize
+!$acc host_data use_device(plc_node,phifields_s,auxfields,locauxfields)
+      call phase_link_closure_kernel<<<nblk,nthr>>>(nplc,plc_node,phifields_s,auxfields,locauxfields)
+!$acc end host_data
+      istat = cudaGetLastError()
+      if (istat/= cudaSuccess) then
+        if(myrank==0)write(6,*) 'status after at ', __LINE__ ,' of file ', __FILE__ ,' :'
+        if(myrank==0)write(6,*) cudaGetErrorString(istat)
+        call doerror(6,'ERROR in phase_link_closure_cuda')
+      endif
+      istat = cudaDeviceSynchronize
+      if (istat/= cudaSuccess) call doerror(6,'ERROR in phase_link_closure_cuda (execution)')
+      !$acc wait
+#endif
+      return
+   endsubroutine phase_link_closure_cuda
 
    ! CSF surface tension: curvature from the normals in auxfields, and force
    ! sigma * curvature * n * |grad phi| stored in forces; moments_LB_kernel adds it to the force.

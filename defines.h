@@ -15,6 +15,8 @@
 
 #define noREPULSIVE_FLUX
 
+#define noPHASE_LINK_CLOSURE
+
 #define noSMAGORINSKI
 
 #define noINTERNAL_OBSTACLES

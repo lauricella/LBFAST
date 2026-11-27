@@ -44,7 +44,8 @@ program threadsafeLB
     get_totram
    
    use initial_condts, only: initial_conditions_all
-   use bcs3D, only: setup_face_conditions,set_face_wetting,check_wall_geometry
+   use bcs3D, only: setup_face_conditions,set_face_wetting,check_wall_geometry, &
+    setup_phase_link_closure
    use stat_module, only: compare_benchmark
    implicit none
    
@@ -431,7 +432,12 @@ program threadsafeLB
    ! solid_geometry_m): stops if a face-wall node has a degenerate normal or no fluid donor
    call check_wall_geometry
 #endif
-   
+#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
+   ! list of the fluid nodes next to a non-fluid node over the D3Q27 links, with their masks, for
+   ! the link closure of diffusion and sharpening (docs/PHASE_WALLS.md)
+   call setup_phase_link_closure
+#endif
+
    !*************************************initial conditions ************************
    ! flip and flop are set for step 0 because driver_read_init_raw uses them to choose the buffer
    ! it reads into. On exit, hfields_flip and hfields_flop (and the phi buffers) hold the same
