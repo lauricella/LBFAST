@@ -172,7 +172,8 @@ consistent with the zero normal gradient; at an open face the total of `phi` cha
 the advection term.
 
 Cost: one small kernel over the listed nodes, nothing on a rank without solids; the stencils of
-the other nodes are unchanged.
+the other nodes are unchanged. The list is kept in the order of the field storage (tile by tile),
+which makes the kernel's reads of neighbouring nodes local; the order does not change any result.
 
 Status: opt-in; the default stays off until the owner decides on the measurements.
 

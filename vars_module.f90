@@ -901,7 +901,8 @@ module vars
    ! phase_link_closure_kernel): the nplc owned fluid nodes (|isfluid| = 1) with a non-fluid node
    ! among their 26 D3Q27 neighbours, whatever LATTICE is; plc_node(1:3,n) = local i, j, k and
    ! plc_node(4,n) = bits 0-25 set for the non-fluid neighbours, numbered in the order of the
-   ! loops dz, dy, dx = -1..1 (dx fastest) without the centre. Allocated with at least one column.
+   ! loops dz, dy, dx = -1..1 (dx fastest) without the centre. Allocated with at least one column;
+   ! the nodes are in tile-major order (the order of the field storage).
    integer :: nplc=0
    integer(kind=4), allocatable, dimension(:,:) :: plc_node
 #endif

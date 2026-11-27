@@ -324,16 +324,27 @@ contains
       ! periodic images, solid halo beyond the wall faces), so the masks of the nodes next to a
       ! rank boundary use the same isfluid values on both ranks. Rank 0 prints the number of
       ! listed nodes and how many of them have isfluid = 1 (not marked by the LB stencil); the
-      ! list is copied to the device. Without PHASE_LINK_CLOSURE it does nothing.
+      ! list is copied to the device. The list is in tile-major order (the tiles in x, y, z order,
+      ! the nodes of a tile x-fastest), the order of the field storage, so that the threads of a
+      ! block of phase_link_closure_kernel read neighbouring data (each node is computed
+      ! independently: the order does not change any result). nx, ny, nz are multiples of the tile
+      ! sizes (setup_cuda). Without PHASE_LINK_CLOSURE it does nothing.
       implicit none
 #if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
       integer :: pass,n,ntot,nlbmiss,dx,dy,dz,q,msk
+      integer :: xt,yt,zt,it,jt,kt
       do pass=1,2
         n=0
         nlbmiss=0
-        do k=1,nz
-          do j=1,ny
-            do i=1,nx
+        do zt=1,nz/TILE_DIMz
+        do yt=1,ny/TILE_DIMy
+        do xt=1,nx/TILE_DIMx
+        do kt=1,TILE_DIMz
+          do jt=1,TILE_DIMy
+            do it=1,TILE_DIMx
+              i=(xt-1)*TILE_DIMx+it
+              j=(yt-1)*TILE_DIMy+jt
+              k=(zt-1)*TILE_DIMz+kt
               if(abs(isfluid(i,j,k))/=1)cycle
               msk=0
               q=0
@@ -357,6 +368,9 @@ contains
               endif
             enddo
           enddo
+        enddo
+        enddo
+        enddo
         enddo
         if(pass==1)then
           nplc=n
