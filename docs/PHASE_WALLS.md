@@ -25,9 +25,9 @@ correction (section 4) is an explicit option (`llagrange = .true.`, default `.fa
 every geometry.
 
 The table describes the default build. The opt-in build option `PHASE_LINK_CLOSURE` (section 3b)
-replaces, in every geometry of the table, the ghost closure of the diffusive and sharpening wall
-flux by link fluxes with zero flux on the fluid-solid links; the wetting ghosts of `phi` and the
-CSF normal ghost are unchanged.
+replaces, in every geometry of the table but the open faces, the ghost closure of the diffusive
+and sharpening wall flux by link fluxes with zero flux on the fluid-solid links; the wetting
+ghosts of `phi` and the CSF normal ghost are unchanged, and open faces keep the previous closure.
 
 ## 2. Wall geometry
 
@@ -112,8 +112,8 @@ one-node halo); the neutral copy is used for `|wettab_r - 90| <= 1e-6`.
 Build option, off by default (`#define noPHASE_LINK_CLOSURE` in `defines.h`; a CMake cache
 variable of the same name). Without it the code is the one described in sections 2-3, bit for
 bit. With it, the diffusive and sharpening terms of the phase update are written as D3Q27 link
-fluxes with zero flux on the fluid-solid links, on every geometry: face walls, edges, corners,
-internal obstacles and the solid face planes of open faces. This is the conservative closure of
+fluxes with zero flux on the fluid-solid links, on every wall geometry: face walls, edges,
+corners and internal obstacles; open faces keep the previous closure (below). This is the conservative closure of
 ASTER-LB's regularized-wall stage (WR: every face flux to a solid cell is dropped), on LBFAST's
 D3Q27 stencils; the advection is not touched.
 
@@ -166,10 +166,19 @@ What changes besides the two stencils:
   to the extra `locauxfields` slot `ilapmu` before the link closure replaces slot 1, and the moment
   kernels read it from there (one more field in memory in those builds only).
 
-Open faces (`openbc = 1`): their face planes are solid in `isfluid` and hold the zero-gradient
-copy of `phi`, so the link closure gives zero diffusive and sharpening flux through them,
-consistent with the zero normal gradient; at an open face the total of `phi` changes only through
-the advection term.
+Open faces (`openbc = 1`) keep the previous closure. Their face planes are solid in `isfluid`;
+`bcs_mesoscopic_phifields` copies `phi` there from the adjacent fluid plane (zero normal gradient;
+the rows on the first and last planes of the other axes are not copied), and `theta`, `n` and
+`|grad phi|` are never written there (0). The zero normal gradient justifies a zero diffusive flux
+through the plane but not a zero sharpening flux, so the links to the nodes of these planes,
+edge lines included (`open_face_plane_node`), are not masked (`m = 1`): they read the same values as
+the stencils without the option. A fluid node whose only non-fluid neighbours lie on open-face
+planes is not listed and keeps those stencils bit for bit; a node next to both an open-face plane
+and a wall or obstacle node is listed, with `m = 1` on the open-face links and `m = 0` on the
+others. On a deck with open faces and no other solid nodes the option therefore changes nothing.
+Rank 0 adds `phase link closure: open faces keep the previous closure (links to their face planes
+not masked); K fluid nodes next to open-face planes only are not listed`. Extending the link
+closure to open faces is left to a later decision.
 
 Cost: one small kernel over the listed nodes, nothing on a rank without solids; the stencils of
 the other nodes are unchanged. The list is kept in the order of the field storage (tile by tile),

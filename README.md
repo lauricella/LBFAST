@@ -238,9 +238,9 @@ nodes that have a non-fluid node among their 26 D3Q27 neighbours, listed at
 start-up from `isfluid` whatever `LATTICE` is, it writes the diffusion
 `tau_diff lap(phi)` and the sharpening `-sharp_c div(theta)` of the phase
 update as D3Q27 link fluxes with zero flux on the fluid-solid links, so that
-these two terms conserve the total of `phi` to round-off on every geometry
-(face walls, edges, corners, internal obstacles, the solid planes of open
-faces). The advection `-u . grad(phi)` is unchanged, and the contact angle
+these two terms conserve the total of `phi` to round-off on every wall
+geometry (face walls, edges, corners, internal obstacles); open faces
+(`openbc = 1`) keep the previous closure. The advection `-u . grad(phi)` is unchanged, and the contact angle
 still acts through the wall ghost of `phi` and the CSF normal ghost; the other
 fluid nodes compute exactly as without the option. Without the option the
 diffusive and sharpening wall flux is closed by the ghosts of `v1.1.2` and of

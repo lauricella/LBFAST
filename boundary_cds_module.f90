@@ -316,14 +316,20 @@ contains
    subroutine setup_phase_link_closure
       ! PHASE_LINK_CLOSURE: list of the owned fluid nodes (|isfluid| = 1) that have a non-fluid
       ! node (|isfluid| /= 1) among their 26 D3Q27 neighbours, with the mask of those neighbours
-      ! (plc_node, vars_module.f90), for phase_link_closure_kernel. The 26-neighbourhood is the
+      ! (plc_node, vars_module.f90), for phase_link_closure_kernel. Open faces (openbc = 1) keep
+      ! the previous closure: a link to a node of the solid face plane of an open face
+      ! (open_face_plane_node) is not masked (m = 1, it reads the zero-gradient copy of phi and
+      ! the theta of that node, as the stencils of compute_norm_interface_kernel and
+      ! compute_div_theta_n_kernel do), and a fluid node whose only non-fluid neighbours are such
+      ! nodes is not listed, so it keeps those stencils bit for bit. The 26-neighbourhood is the
       ! stencil of the phase gradient, Laplacian and div theta, whatever LATTICE is, so the list
       ! does not use the isfluid = -1 mark of the LB, which follows the links of the lattice (with
       ! LATTICE 19 or 15 it misses the fluid nodes whose only solid neighbours are corner or edge
       ! diagonals). Run once on the host, after the isfluid halo is complete (MPI neighbours,
       ! periodic images, solid halo beyond the wall faces), so the masks of the nodes next to a
       ! rank boundary use the same isfluid values on both ranks. Rank 0 prints the number of
-      ! listed nodes and how many of them have isfluid = 1 (not marked by the LB stencil); the
+      ! listed nodes and how many of them have isfluid = 1 (not marked by the LB stencil), and
+      ! with open faces the number of fluid nodes left unlisted next to open-face planes; the
       ! list is copied to the device. The list is in tile-major order (the tiles in x, y, z order,
       ! the nodes of a tile x-fastest), the order of the field storage, so that the threads of a
       ! block of phase_link_closure_kernel read neighbouring data (each node is computed
@@ -331,11 +337,13 @@ contains
       ! sizes (setup_cuda). Without PHASE_LINK_CLOSURE it does nothing.
       implicit none
 #if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
-      integer :: pass,n,ntot,nlbmiss,dx,dy,dz,q,msk
+      integer :: pass,n,ntot,nlbmiss,dx,dy,dz,q,msk,nopen
       integer :: xt,yt,zt,it,jt,kt
+      logical :: lopen
       do pass=1,2
         n=0
         nlbmiss=0
+        nopen=0
         do zt=1,nz/TILE_DIMz
         do yt=1,ny/TILE_DIMy
         do xt=1,nx/TILE_DIMx
@@ -348,16 +356,26 @@ contains
               if(abs(isfluid(i,j,k))/=1)cycle
               msk=0
               q=0
+              lopen=.false.
               do dz=-1,1
                 do dy=-1,1
                   do dx=-1,1
                     if(dx==0 .and. dy==0 .and. dz==0)cycle
                     q=q+1
-                    if(abs(isfluid(i+dx,j+dy,k+dz))/=1)msk=ibset(msk,q-1)
+                    if(abs(isfluid(i+dx,j+dy,k+dz))/=1)then
+                      if(open_face_plane_node(i+dx,j+dy,k+dz))then
+                        lopen=.true.
+                      else
+                        msk=ibset(msk,q-1)
+                      endif
+                    endif
                   enddo
                 enddo
               enddo
-              if(msk==0)cycle
+              if(msk==0)then
+                if(lopen)nopen=nopen+1
+                cycle
+              endif
               n=n+1
               if(isfluid(i,j,k)==1)nlbmiss=nlbmiss+1
               if(pass==2)then
@@ -383,14 +401,43 @@ contains
       ntot=nplc
       call sum_world_int(ntot)
       call sum_world_int(nlbmiss)
+      call sum_world_int(nopen)
       if(myrank==0)then
         write(6,'(a,i0,a,i0,a)')'phase link closure (PHASE_LINK_CLOSURE): ',ntot, &
          ' fluid nodes next to a non-fluid node over the D3Q27 links, ',nlbmiss, &
          ' of them with isfluid = 1 (not marked by the LB stencil)'
+#ifdef INTERNAL_OBSTACLES
+        if(openbc==1)write(6,'(a,i0,a)')'phase link closure: open faces keep the previous '// &
+         'closure (links to their face planes not masked); ',nopen,' fluid nodes next to '// &
+         'open-face planes only are not listed'
+#endif
         call flush(6)
       endif
 #endif
    end subroutine setup_phase_link_closure
+
+   !***************************************************
+   logical function open_face_plane_node(ii,jj,kk)
+      ! PHASE_LINK_CLOSURE with openbc = 1 (INTERNAL_OBSTACLES): .true. when the local node
+      ! (ii,jj,kk), halo included, lies on the first or last global plane of a non-periodic axis,
+      ! i.e. on the solid face plane of an open face (edge lines included), where
+      ! bcs_mesoscopic_phifields copies phi from the adjacent fluid plane (edges excluded) and
+      ! theta and n are never written (0). The links of the fluid nodes to these nodes keep the
+      ! previous closure (setup_phase_link_closure).
+      implicit none
+      integer, intent(in) :: ii,jj,kk
+      integer :: g
+      open_face_plane_node=.false.
+#ifdef INTERNAL_OBSTACLES
+      if(openbc/=1)return
+      g=nx*coords(1)+ii
+      if(pbc_x==0 .and. (g==1 .or. g==lx))open_face_plane_node=.true.
+      g=ny*coords(2)+jj
+      if(pbc_y==0 .and. (g==1 .or. g==ly))open_face_plane_node=.true.
+      g=nz*coords(3)+kk
+      if(pbc_z==0 .and. (g==1 .or. g==lz))open_face_plane_node=.true.
+#endif
+   end function open_face_plane_node
 
    !***************************************************
    ! bcs_mesoscopic_hfields: called after the fused kernel (with INTERNAL_OBSTACLES) with
