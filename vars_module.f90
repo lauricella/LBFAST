@@ -823,18 +823,31 @@ module vars
    ! phifields: phase field phi (allocated only with TWOCOMPONENT);
    ! auxfields: 1-3 unit normal n = grad phi/|grad phi|, 4 |grad phi|, 5-7 phi (1-phi) n;
    ! locauxfields: 1 Laplacian of phi, 2 divergence of phi (1-phi) n; with REPULSIVE_FLUX also
-   !   3-5 indices of the paired node and 6-8 repulsive flux vector (lb_cuda_repulsive_module.f90).
+   !   3-5 indices of the paired node and 6-8 repulsive flux vector (lb_cuda_repulsive_module.f90);
+   !   with PHASE_LINK_CLOSURE and without CSF also ilapmu (the last slot), see below.
    integer, parameter :: nhfields=10
    integer, parameter :: nforces=3
    integer, parameter :: nphifields=1
 #ifdef TWOCOMPONENT
-   integer, parameter :: nauxfields=7    ! 3 norm unit vec ! 1 modgrad ! 3 arr_ 
+   integer, parameter :: nauxfields=7    ! 3 norm unit vec ! 1 modgrad ! 3 arr_
+#if defined(PHASE_LINK_CLOSURE) && !defined(CSF)
+   ! PHASE_LINK_CLOSURE without CSF: slot ilapmu keeps the Laplacian closed by the wall ghosts
+   ! (compute_norm_interface) for the Jacqmin chemical potential of the moment kernels, while
+   ! slot 1 holds, next to the solids, the link-closed Laplacian (phase_link_closure_kernel)
 #ifdef REPULSIVE_FLUX
-   integer, parameter :: nlocauxfields=8 !1 lap_phi !1 div_thetan ! 3 pair_i ! 3 Jx vector 
+   integer, parameter :: nlocauxfields=9 !1 lap_phi !1 div_thetan ! 3 pair_i ! 3 Jx vector !1 lap mu
+#else
+   integer, parameter :: nlocauxfields=3 !1 lap_phi !1 div_thetan !1 lap mu
+#endif
+   integer, parameter :: ilapmu=nlocauxfields
+#else
+#ifdef REPULSIVE_FLUX
+   integer, parameter :: nlocauxfields=8 !1 lap_phi !1 div_thetan ! 3 pair_i ! 3 Jx vector
 #else
    integer, parameter :: nlocauxfields=2 !1 lap_phi !1 div_thetan
 #endif
-   
+#endif
+
 #else   
    integer, parameter :: nauxfields=0    ! 
    integer, parameter :: nlocauxfields=0 !

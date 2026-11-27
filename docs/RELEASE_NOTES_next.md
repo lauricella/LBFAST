@@ -67,9 +67,9 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   the total of `phi` to round-off on every geometry, edges, corners, obstacles and open-face planes
   included; the advection, the wetting ghosts of `phi` and the CSF normal ghost are unchanged, and
   the other fluid nodes compute exactly as before. With the option the theta closure ghost of the
-  face walls is not written, and the `INTERFACE_INCOMP` source and, without `CSF`, the Jacqmin
-  chemical potential read the link-closed terms. Without the option the results are bit for bit
-  those of the default build.
+  face walls is not written, the `INTERFACE_INCOMP` source reads the link-closed terms, and builds
+  without `CSF` keep the ghost-closed Laplacian for the Jacqmin chemical potential in one more
+  `locauxfields` slot. Without the option the results are bit for bit those of the default build.
   See [`PHASE_WALLS.md`](PHASE_WALLS.md), section 3b.
 
 ## Exact restart (format 2)

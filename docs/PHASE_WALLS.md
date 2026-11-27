@@ -162,9 +162,9 @@ What changes besides the two stencils:
   phase update, so it stays the density change of the phase update. It vanishes for
   `rho_r = rho_b`;
 - without `CSF`, the Jacqmin chemical potential `mu = 4 beta phi (phi - 1)(phi - 1/2) - kapp
-  lap(phi)` of the moment kernels reads the same link-closed Laplacian: on the marked nodes the
-  wall `phi` no longer enters `mu` through the Laplacian (it still enters through `n |grad phi|`,
-  the factor of `mu` in the force `mu grad(phi)`).
+  lap(phi)` keeps the Laplacian closed by the wall ghosts: `compute_div_theta_n_kernel` copies it
+  to the extra `locauxfields` slot `ilapmu` before the link closure replaces slot 1, and the moment
+  kernels read it from there (one more field in memory in those builds only).
 
 Open faces (`openbc = 1`): their face planes are solid in `isfluid` and hold the zero-gradient
 copy of `phi`, so the link closure gives zero diffusive and sharpening flux through them,
