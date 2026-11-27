@@ -9,12 +9,13 @@ module stat_module
 
    use vars
    use mpi_template, only : sum_world_farr,coords,myoffset,sum_world_float, &
-    dostop,myrank,doerror,nprocs,skip_myoffset
+    dostop,myrank,doerror,nprocs,skip_myoffset,sum_world_real64
    
    implicit none
    
-   ! kinetic energy per node, mean of |u|^2/2, at the current and at the initial step (Taylor-Green)
-   real(kind=db) :: Ekin,Ekin0
+   ! kinetic energy per node, mean of |u|^2/2, at the current and at the initial step (Taylor-Green;
+   ! real64 in every build, see taylorgreen_energy)
+   real(kind=real64) :: Ekin,Ekin0
 #ifdef CAPILLARYWAVE
    ! total phase mass at the first sample, and amplitude and step of the previous sample
    real(kind=db) :: capwave_mass0=-ONE
@@ -176,10 +177,36 @@ contains
    end subroutine print_capillary_wave
 #endif
    
-   ! Taylor-Green vortex: initial kinetic energy per node Ekin0 from velprint (mean over the sampled
-   ! nodes of each rank, then over the ranks); rank 0 opens taylorgreen.dat. With lappend (at a
-   ! restart) only the reference is computed: the file is opened after the restart file has been
-   ! loaded (open_benchmark_append).
+   ! Taylor-Green vortex: kinetic energy per node, mean of |u|^2/2 over the sampled nodes of
+   ! velprint (mean over the nodes of each rank, then over the ranks). The diagnostic is real64 in
+   ! every build, whatever the compute kind db: each velocity component is converted to real64
+   ! before it is squared, the sum is accumulated in real64 and reduced over the ranks with
+   ! sum_world_real64. With db = 4 the binary32 sum of the 128^3 deck was low by about 1.4e-3 and
+   ! drifted by 1e-3 over the fit window, which biased the viscosity fitted from taylorgreen.dat.
+   function taylorgreen_energy() result(e)
+
+      implicit none
+
+      real(kind=real64) :: e
+
+         e=0.0_real64
+         do k=1,nzskip
+            do j=1,nyskip
+               do i=1,nxskip
+                 e=e+(real(velprint(1,i,j,k),kind=real64)**2 + real(velprint(2,i,j,k),kind=real64)**2 + &
+                  real(velprint(3,i,j,k),kind=real64)**2)
+               enddo
+            enddo
+         enddo
+         e=0.5_real64*e/real(nxskip*nyskip*nzskip,kind=real64)
+         call sum_world_real64(e)
+         e=e/real(nprocs,kind=real64)
+
+   end function taylorgreen_energy
+
+   ! Taylor-Green vortex: initial kinetic energy per node Ekin0 (taylorgreen_energy); rank 0 opens
+   ! taylorgreen.dat. With lappend (at a restart) only the reference is computed: the file is
+   ! opened after the restart file has been loaded (open_benchmark_append).
    subroutine open_taylorgreen(myio,lappend)
    
       implicit none
@@ -187,18 +214,7 @@ contains
       integer, intent(in) :: myio
       logical, intent(in) :: lappend
       
-         Ekin0=ZERO
-         do k=1,nzskip
-            do j=1,nyskip
-               do i=1,nxskip  
-                 Ekin0=Ekin0+real((velprint(1,i,j,k)**TWO + velprint(2,i,j,k)**TWO + &
-                  velprint(3,i,j,k)**TWO),kind=db)   
-               enddo
-            enddo
-         enddo   
-         Ekin0=HALF*Ekin0/real(nxskip*nyskip*nzskip,kind=db)
-         call sum_world_float(Ekin0)  
-         Ekin0=Ekin0/real(nprocs,kind=db)
+         Ekin0=taylorgreen_energy()
          if(myrank==0 .and. (.not. lappend))then
            open(unit=myio,file='taylorgreen.dat',action='write',status='replace')
            !write(myio,'(i12,2es20.10)') 0, ONE, ZERO
@@ -208,25 +224,15 @@ contains
       
    end subroutine open_taylorgreen
    
-   ! Writes step, E/E0 and log(E/E0) to taylorgreen.dat, with E computed as Ekin0.
+   ! Writes step, E/E0 and log(E/E0) to taylorgreen.dat, with E computed as Ekin0
+   ! (taylorgreen_energy); the ratio and its logarithm are real64 up to the write.
    subroutine print_taylorgreen(myio)
    
       implicit none
       
       integer, intent(in) :: myio
          
-               Ekin=ZERO
-               do k=1,nzskip
-                 do j=1,nyskip
-                   do i=1,nxskip  
-                     Ekin=Ekin+real((velprint(1,i,j,k)**TWO + velprint(2,i,j,k)**TWO + &
-                      velprint(3,i,j,k)**TWO),kind=db)   
-                   enddo
-                 enddo
-               enddo   
-               Ekin=HALF*Ekin/real(nxskip*nyskip*nzskip,kind=db)
-               call sum_world_float(Ekin)
-               Ekin=Ekin/real(nprocs,kind=db)
+               Ekin=taylorgreen_energy()
                if(myrank==0)then
                  write(myio,'(i12,2es20.10)') step, Ekin/Ekin0, log(Ekin/Ekin0)
                  call flush(myio)
