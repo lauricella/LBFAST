@@ -183,13 +183,19 @@ closure to open faces is left to a later decision.
 Cost: one small kernel over the listed nodes, nothing on a rank without solids; the stencils of
 the other nodes are unchanged. The list is kept in the order of the field storage (tile by tile),
 which makes the kernel's reads of neighbouring nodes local; the order does not change any result.
+Measured on one A30 in FP64, on a node with no other job (256^3, walls on x and z, drop of radius
+64, 7 alternated runs of 200 steps per build), the full step costs +3.02 % with 9.41 % of the fluid
+nodes listed (6^3 solid blocks every 16 nodes) and +4.07 % with 14.83 % listed (5^3 blocks every 12
+nodes), against the version before the option (`f2eade7`; with the option off the step time is
+within 0.03 % of it); these figures hold for the geometries measured.
 
 Restart: the option is build bit 15 of the restart file ([`RESTART.md`](RESTART.md)). A file
 written without it (also by earlier versions) is refused by a build with it, and the other way
 round (`RESTART NOT EXACT: build options differ: PHASE_LINK_CLOSURE ...`); with
 `lrestart_exact = .false.` the switch is accepted as a declared warm start.
 
-Status: opt-in; the default stays off until the owner decides on the measurements.
+Status: opt-in, off by default; it can be made the default only if the measured full-step cost is
+within +3 %.
 
 ## 4. Phase-mass correction (`llagrange`)
 

@@ -60,20 +60,33 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
 - **Initial sphere next to a wall:** the minimum-image distance of the default sphere (and of
   `LAMBTEST`) is taken along the periodic axes only, so a drop on a wall no longer reappears at
   the opposite wall.
-- **New opt-in build option `PHASE_LINK_CLOSURE`** (off by default; branch
-  `conservative-phase-flux`). On the fluid nodes with a non-fluid node among their 26 D3Q27
-  neighbours (listed at start-up whatever `LATTICE` is), the diffusion and the sharpening of the
-  phase update become D3Q27 link fluxes with zero flux on the fluid-solid links, so they conserve
-  the total of `phi` to round-off on every wall geometry, edges, corners and obstacles included;
-  the advection, the wetting ghosts of `phi` and the CSF normal ghost are unchanged, and the other
-  fluid nodes compute exactly as before. Open faces (`openbc = 1`) keep the previous closure: the
-  links to their face planes are not masked, so a deck whose only solid nodes are the open-face
-  planes is unchanged. The option is recorded in the restart file (build bit 15): an exact restart
-  across a switch of the option is refused in both directions. With the option the theta closure ghost of the
-  face walls is not written, the `INTERFACE_INCOMP` source reads the link-closed terms, and builds
-  without `CSF` keep the ghost-closed Laplacian for the Jacqmin chemical potential in one more
-  `locauxfields` slot. Without the option the results are bit for bit those of the default build.
-  See [`PHASE_WALLS.md`](PHASE_WALLS.md), section 3b.
+- **New opt-in build option `PHASE_LINK_CLOSURE`** (off by default; enable it with
+  `#define PHASE_LINK_CLOSURE` in `defines.h`). On the fluid nodes with a non-fluid node among
+  their 26 D3Q27 neighbours (listed at start-up whatever `LATTICE` is), the diffusion and the
+  sharpening of the phase update become D3Q27 link fluxes with zero flux on the fluid-solid links,
+  so they conserve the total of `phi` to round-off on every wall geometry, edges, corners and
+  obstacles included; the advection, the wetting ghosts of `phi` and the CSF normal ghost are
+  unchanged, and the other fluid nodes compute exactly as before. Open faces (`openbc = 1`) keep
+  the previous closure: the links to their face planes are not masked, so a deck whose only solid
+  nodes are the open-face planes is unchanged. The option is recorded in the restart file (build
+  bit 15): an exact restart across a switch of the option is refused in both directions. With the
+  option the theta closure ghost of the face walls is not written, the `INTERFACE_INCOMP` source
+  reads the link-closed terms, and builds without `CSF` keep the ghost-closed Laplacian for the
+  Jacqmin chemical potential in one more `locauxfields` slot. Without the option the results are
+  bit for bit those of the default build. See [`PHASE_WALLS.md`](PHASE_WALLS.md), section 3b.
+
+  Measured cost of the option (node list in tile order; one A30, FP64, node with no other job;
+  256^3 deck with walls on x and z and a drop of radius 64; 7 runs of 200 steps per build,
+  alternated; full step against the version before the option, `f2eade7`):
+
+  | solid geometry | fluid nodes listed | full step |
+  |---|---|---|
+  | 6^3 blocks every 16 nodes | 9.41 % | +3.02 % |
+  | 5^3 blocks every 12 nodes | 14.83 % | +4.07 % |
+
+  These figures hold for the geometries measured. With the option off the step time is that of
+  the previous version (within 0.03 %). The option stays off by default; it can be made the
+  default only if the measured full-step cost is within +3 %.
 
 ## Exact restart (format 2)
 
