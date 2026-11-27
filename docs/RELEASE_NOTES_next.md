@@ -68,7 +68,8 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   the advection, the wetting ghosts of `phi` and the CSF normal ghost are unchanged, and the other
   fluid nodes compute exactly as before. Open faces (`openbc = 1`) keep the previous closure: the
   links to their face planes are not masked, so a deck whose only solid nodes are the open-face
-  planes is unchanged. With the option the theta closure ghost of the
+  planes is unchanged. The option is recorded in the restart file (build bit 15): an exact restart
+  across a switch of the option is refused in both directions. With the option the theta closure ghost of the
   face walls is not written, the `INTERFACE_INCOMP` source reads the link-closed terms, and builds
   without `CSF` keep the ghost-closed Laplacian for the Jacqmin chemical potential in one more
   `locauxfields` slot. Without the option the results are bit for bit those of the default build.

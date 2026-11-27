@@ -1364,6 +1364,11 @@ contains
 #ifdef WETTABILITY
       restart_build_bits=ibset(restart_build_bits,14)
 #endif
+#if defined(TWOCOMPONENT) && defined(PHASE_LINK_CLOSURE)
+      ! the link closure changes the phase update next to the solids: a continuation across a
+      ! switch of the option is not exact (files of builds without the bit load as before)
+      restart_build_bits=ibset(restart_build_bits,15)
+#endif
 
    end function restart_build_bits
 
@@ -1978,12 +1983,13 @@ contains
       character(len=256) :: msg
       character(len=600) :: line
       character(len=:), allocatable :: pre,nex
-      character(len=26), dimension(0:14), parameter :: bitnames=(/ &
+      character(len=26), dimension(0:15), parameter :: bitnames=(/ &
        'TWOCOMPONENT              ','DENSRATIO                 ','CSF                       ', &
        'INTERNAL_OBSTACLES        ','FUSED_MOMENTS             ','BOUNCE_BACK               ', &
        'SMAGORINSKI               ','REPULSIVE_FLUX            ','MONOD                     ', &
        'MULTIHIT                  ','BCPHIFLUX                 ','HIGHORDER                 ', &
-       'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               '/)
+       'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               ', &
+       'PHASE_LINK_CLOSURE        '/)
 
       ifatal=0
       layout=-1
@@ -2213,7 +2219,7 @@ contains
       ebits=ew(12)
       if(bits/=ebits)then
         line='build options differ:'
-        do b=0,14
+        do b=0,15
           if(btest(bits,b) .neqv. btest(ebits,b))then
             write(line(len_trim(line)+1:),'(1x,a,a,i0,a,i0,a)')trim(bitnames(b)),' (file ', &
              merge(1,0,btest(bits,b)),', build ',merge(1,0,btest(ebits,b)),'),'
@@ -2508,12 +2514,13 @@ contains
       implicit none
 
       integer :: bits,b,qmask
-      character(len=26), dimension(0:14), parameter :: bitnames=(/ &
+      character(len=26), dimension(0:15), parameter :: bitnames=(/ &
        'TWOCOMPONENT              ','DENSRATIO                 ','CSF                       ', &
        'INTERNAL_OBSTACLES        ','FUSED_MOMENTS             ','BOUNCE_BACK               ', &
        'SMAGORINSKI               ','REPULSIVE_FLUX            ','MONOD                     ', &
        'MULTIHIT                  ','BCPHIFLUX                 ','HIGHORDER                 ', &
-       'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               '/)
+       'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               ', &
+       'PHASE_LINK_CLOSURE        '/)
 
       bits=restart_build_bits()
       qmask=0
@@ -2525,7 +2532,10 @@ contains
       qmask=ibset(qmask,11)
       ! SMAGORINSKI: Taylor-Green split runs qualified (constant checked by X14)
       qmask=ibset(qmask,6)
-      do b=0,14
+      ! PHASE_LINK_CLOSURE: split runs of an obstacle deck qualified, 1 and 2 ranks (no state of
+      ! its own: the node list is rebuilt from the geometry at start-up)
+      qmask=ibset(qmask,15)
+      do b=0,15
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
       enddo
       if(LATTICE/=27)call q('LATTICE /= 27')

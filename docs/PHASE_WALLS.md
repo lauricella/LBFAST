@@ -184,6 +184,11 @@ Cost: one small kernel over the listed nodes, nothing on a rank without solids; 
 the other nodes are unchanged. The list is kept in the order of the field storage (tile by tile),
 which makes the kernel's reads of neighbouring nodes local; the order does not change any result.
 
+Restart: the option is build bit 15 of the restart file ([`RESTART.md`](RESTART.md)). A file
+written without it (also by earlier versions) is refused by a build with it, and the other way
+round (`RESTART NOT EXACT: build options differ: PHASE_LINK_CLOSURE ...`); with
+`lrestart_exact = .false.` the switch is accepted as a declared warm start.
+
 Status: opt-in; the default stays off until the owner decides on the measurements.
 
 ## 4. Phase-mass correction (`llagrange`)
