@@ -28,8 +28,7 @@ contains
    !   auxfields (nauxfields = 7 with TWOCOMPONENT, else 0): 1-3 = unit normal n, 4 = |grad phi|,
    !     5-7 = phi (1-phi) n; exchanged between ranks.
    !   locauxfields (TWOCOMPONENT): 1 = Laplacian of phi, 2 = div(phi (1-phi) n), 3-8 used by
-   !     REPULSIVE_FLUX, last slot ilapmu with PHASE_LINK_CLOSURE and without CSF (Laplacian of
-   !     the Jacqmin chemical potential); not exchanged.
+   !     REPULSIVE_FLUX; not exchanged.
    !   forces (nforces = 3): force on each node, computed by moments_LB_kernel for the fused kernel.
    subroutine allocate_struct
       implicit none

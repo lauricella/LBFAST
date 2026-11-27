@@ -1239,11 +1239,6 @@ contains
 
 
 	   
-#if defined(PHASE_LINK_CLOSURE) && !defined(CSF)
-      ! Jacqmin chemical potential (moment kernels): the Laplacian closed by the wall ghosts, kept
-      ! before phase_link_closure_kernel replaces slot 1 next to the solids
-      locauxfields_s(ii,jj,kk,ilapmu,myblock)=locauxfields_s(ii,jj,kk,1,myblock)
-#endif
       !div_thetan here
       locauxfields_s(ii,jj,kk,2,myblock)=real( &
        (( p1d3q27*(myarrx(li+1,lj,lk)-myarrx(li-1,lj,lk)) + &
@@ -1298,8 +1293,8 @@ contains
    ! crosses a fluid-solid link, whatever ghost the solid node holds. On every other fluid node
    ! (no non-fluid neighbour) the two stencils of compute_norm_interface_kernel and
    ! compute_div_theta_n_kernel are the same sums with all m_i = 1 (sum_i w_i c_i = 0) and are
-   ! left as they are. The phase update and the INTERFACE_INCOMP source of the moment kernels read
-   ! the replaced values. Reads phi (phifields 1) and theta (auxfields 5-7) on the node and its
+   ! left as they are. The phase update, the INTERFACE_INCOMP source and (without CSF) the Jacqmin
+   ! chemical potential of the moment kernels read the replaced values. Reads phi (phifields 1) and theta (auxfields 5-7) on the node and its
    ! fluid neighbours, after the auxfields halo exchange; arithmetic in db.
    attributes(global) subroutine phase_link_closure_kernel(nplc_v,plc_node, &
     phifields_s,auxfields_s,locauxfields_s)

@@ -23,8 +23,8 @@
 !   auxfields    1-3 unit normal n = grad(phi)/|grad(phi)|, 4 |grad(phi)|
 !   locauxfields 1 lap(phi), 2 div(theta) with theta = phi(1-phi) n; 6-8 repulsive flux (REPULSIVE_FLUX);
 !                with PHASE_LINK_CLOSURE, 1-2 are link sums without the fluid-solid links on the
-!                nodes next to a solid (phase_link_closure_kernel), and without CSF the Jacqmin
-!                chemical potential reads the Laplacian closed by the wall ghosts from slot ilapmu
+!                nodes next to a solid (phase_link_closure_kernel); the Jacqmin chemical potential
+!                (without CSF) and the INTERFACE_INCOMP source read them like the phase update
 !   forces       1-3 force per unit volume
 !
 ! Variants: moments_LB_kernel covers all the tiles. With ASYNCMPI, moments_LB_cuda_ext first launches
@@ -195,20 +195,12 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-#ifdef PHASE_LINK_CLOSURE
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
-#endif
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-#ifdef PHASE_LINK_CLOSURE
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
-#endif
 #endif
 				
 				   				   
@@ -536,20 +528,12 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-#ifdef PHASE_LINK_CLOSURE
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
-#endif
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-#ifdef PHASE_LINK_CLOSURE
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
-#endif
 #endif
 				   				   
 
@@ -854,20 +838,12 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-#ifdef PHASE_LINK_CLOSURE
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
-#endif
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-#ifdef PHASE_LINK_CLOSURE
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
-#endif
 #endif
 				   				   
 
@@ -1173,20 +1149,12 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-#ifdef PHASE_LINK_CLOSURE
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
-#endif
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-#ifdef PHASE_LINK_CLOSURE
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
-#endif
 #endif
 				   				   
 
@@ -1493,20 +1461,12 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-#ifdef PHASE_LINK_CLOSURE
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
-#endif
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-#ifdef PHASE_LINK_CLOSURE
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
-#endif
 #endif
 				   				   
 
@@ -1811,20 +1771,12 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-#ifdef PHASE_LINK_CLOSURE
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
-#endif
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-#ifdef PHASE_LINK_CLOSURE
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
-#endif
 #endif
 				   				   
 
@@ -2131,20 +2083,12 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-#ifdef PHASE_LINK_CLOSURE
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
-#endif
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-#ifdef PHASE_LINK_CLOSURE
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
-#endif
 #endif
 				   				   
 
@@ -2451,20 +2395,12 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-#ifdef PHASE_LINK_CLOSURE
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
-#endif
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-#ifdef PHASE_LINK_CLOSURE
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
-#endif
 #endif
 				   				   
 
