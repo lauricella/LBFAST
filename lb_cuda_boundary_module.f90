@@ -720,9 +720,10 @@ contains
    !    advection gradient. The sum over the wall plane of the
    !    remaining lateral exchange vanishes with periodic tangential axes. At 90 degrees phi(w) =
    !    phi(d) and theta_a(w) = -theta_a(d).
-   !    On the link-closure path (wtheta = 0) the theta ghost is not written: phase_link_closure_kernel
-   !    replaces lap phi and div theta of the fluid nodes next to a solid by link sums without
-   !    the fluid-solid links, so no result of the step depends on theta on a solid node.
+   !    On the link-closure path (wtheta = 0) the theta ghost is neither computed nor written (theta
+   !    and phi are not read): phase_link_closure_kernel replaces lap phi and div theta of the
+   !    fluid nodes next to a solid by link sums without the fluid-solid links, so no result of
+   !    the step depends on theta on a solid node.
    !  - n (CSF interface normal): n(w) = 2 n_face - n(d), n_face = sin(theta) t + cos(theta) n_w
    !    with t the tangential direction of n(d); n(d) copied when its tangential part is
    !    <= 100 eps (ASTER-LB capillary_m / phase_wetting_m, planar tolerance).
@@ -768,12 +769,7 @@ contains
       call node_tile(i,j,k,wi,wj,wk,wmb)
       do l=1,3
         nd(l)=real(auxfields_s(di,dj,dk,l,dmb),kind=db)
-        thd(l)=real(auxfields_s(di,dj,dk,4+l,dmb),kind=db)
       enddo
-      phiw=real(phifields_s(wi,wj,wk,1,wmb),kind=db)
-      phid=real(phifields_s(di,dj,dk,1,dmb),kind=db)
-      thg=thd
-      thg(a)=-thd(a)+real(s,kind=db)*cfluxv*(phiw-phid)
       tmag=sqrt(nd(b)*nd(b)+nd(c)*nd(c))
       if(tmag > 100.0_db*epsilon(1.0_db))then
         nf(b)=sinv*nd(b)/tmag
@@ -785,7 +781,19 @@ contains
       endif
       do l=1,3
         auxfields_s(wi,wj,wk,l,wmb)=real(ng(l),kind=strdb)
-        if(wtheta==1)auxfields_s(wi,wj,wk,4+l,wmb)=real(thg(l),kind=strdb)
+      enddo
+      ! theta ghost: only on the previous-closure path; on the link-closure path neither theta nor
+      ! phi is read here
+      if(wtheta/=1)return
+      do l=1,3
+        thd(l)=real(auxfields_s(di,dj,dk,4+l,dmb),kind=db)
+      enddo
+      phiw=real(phifields_s(wi,wj,wk,1,wmb),kind=db)
+      phid=real(phifields_s(di,dj,dk,1,dmb),kind=db)
+      thg=thd
+      thg(a)=-thd(a)+real(s,kind=db)*cfluxv*(phiw-phid)
+      do l=1,3
+        auxfields_s(wi,wj,wk,4+l,wmb)=real(thg(l),kind=strdb)
       enddo
    end subroutine face_wall_aux_ghost_kernel
    
