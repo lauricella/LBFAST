@@ -100,8 +100,8 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
     cost to remove the numerical diffusive and sharpening flux through the solids. The build
     without the link-closure code (`87c5d3e` with the macro off) was within 0.03 % of `f2eade7`;
     the selection at run time was not timed separately (on the previous-closure path it adds a
-    host-side test and one kernel argument, and without `CSF` one more field written per half
-    step).
+    host-side test and kernel arguments; nothing more is read, written or allocated on the
+    device, apart from one tile without `CSF`).
   - The path in use is recorded in the restart file (build bit 15): an exact restart across a
     switch of the path is refused in both directions, with a line that names the value of
     `phase_link_closure` the file needs. A checkpoint written by an earlier version (previous

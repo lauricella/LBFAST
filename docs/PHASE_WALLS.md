@@ -183,10 +183,11 @@ What changes besides the two stencils:
   phase update, so it stays the density change of the phase update. It vanishes for
   `rho_r = rho_b`;
 - without `CSF`, the Jacqmin chemical potential `mu = 4 beta phi (phi - 1)(phi - 1/2) - kapp
-  lap(phi)` keeps the Laplacian closed by the wall ghosts: `compute_div_theta_n_kernel` copies it
-  to the extra `locauxfields` slot `ilapmu` before the link closure replaces slot 1, and the moment
-  kernels read it from there. The slot exists in every two-component build without `CSF` (one
-  more field in memory); on the previous-closure path it holds the same values as slot 1.
+  lap(phi)` keeps the Laplacian closed by the wall ghosts: on the link-closure path
+  `compute_div_theta_n_kernel` copies it to the separate array `lapmu` before the link closure
+  replaces slot 1 of `locauxfields`, and the moment kernels read it from there. `lapmu` covers the
+  sub-domain only on the link-closure path (one more field in memory); on the previous-closure
+  path it holds one tile and is not used, and the moment kernels read slot 1, as before.
 
 Open faces (`openbc = 1`) keep the previous closure. Their face planes are solid in `isfluid`;
 `bcs_mesoscopic_phifields` copies `phi` there from the adjacent fluid plane (zero normal gradient;

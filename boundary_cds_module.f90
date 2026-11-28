@@ -337,7 +337,8 @@ contains
       ! tile x-fastest), the order of the field storage, so that the threads of a block of
       ! phase_link_closure_kernel read neighbouring data (each node is computed independently:
       ! the order does not change any result); it is copied to the device. On the
-      ! previous-closure path nplc = 0 and nothing is launched. nx, ny, nz are multiples of the
+      ! previous-closure path nplc = 0 and nothing is launched. Without CSF it also allocates
+      ! lapmu, over the whole sub-domain only on the link-closure path. nx, ny, nz are multiples of the
       ! tile sizes (setup_cuda). Rank 0 prints the path, why it was chosen, the number of fluid
       ! nodes next to a non-fluid node and how many of them have isfluid = 1 (not marked by the
       ! LB stencil), and with open faces the number of fluid nodes left unlisted next to
@@ -431,6 +432,18 @@ contains
         endif
       enddo
       !$acc enter data copyin(plc_node)
+#ifndef CSF
+      ! Laplacian for the Jacqmin chemical potential (lapmu, vars_module.f90): the whole tiled
+      ! sub-domain on the link-closure path, one tile on the previous-closure path, where the
+      ! moment kernels read locauxfields 1 and lapmu is never read or written
+      if(lplc)then
+        allocate(lapmu(TILE_DIMx,TILE_DIMy,TILE_DIMz,nblocks))
+      else
+        allocate(lapmu(TILE_DIMx,TILE_DIMy,TILE_DIMz,1))
+      endif
+      lapmu=ZEROSTR
+      !$acc enter data copyin(lapmu)
+#endif
       call sum_world_int(nlbmiss)
       call sum_world_int(nopen)
       if(myrank==0)then

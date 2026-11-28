@@ -1175,7 +1175,11 @@ contains
 #else
    attributes(global) subroutine compute_div_theta_n_kernel(flop,nx,ny,nz,coords,isfluid, &
 #endif
-     rho_r,rho_b,ntotphifields,ntotauxfields,ntotlocauxfields,phifields_s,auxfields_s,locauxfields_s)
+     rho_r,rho_b,ntotphifields,ntotauxfields,ntotlocauxfields,phifields_s,auxfields_s,locauxfields_s &
+#ifndef CSF
+     ,lapmu_s,plcmu &
+#endif
+     )
 
       implicit none
       integer :: flop,nx,ny,nz
@@ -1186,6 +1190,10 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
       
       real(kind=db), shared :: myarrx(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
       real(kind=db), shared :: myarry(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
@@ -1240,9 +1248,10 @@ contains
 
 	   
 #ifndef CSF
-      ! Jacqmin chemical potential (moment kernels): the Laplacian closed by the wall ghosts, kept
-      ! before phase_link_closure_kernel replaces slot 1 next to the solids
-      locauxfields_s(ii,jj,kk,ilapmu,myblock)=locauxfields_s(ii,jj,kk,1,myblock)
+      ! link-closure path (plcmu = 1): the Laplacian closed by the wall ghosts, kept in lapmu for
+      ! the Jacqmin chemical potential of the moment kernels before phase_link_closure_kernel
+      ! replaces slot 1 next to the solids
+      if(plcmu==1)lapmu_s(ii,jj,kk,myblock)=locauxfields_s(ii,jj,kk,1,myblock)
 #endif
       !div_thetan here
       locauxfields_s(ii,jj,kk,2,myblock)=real( &

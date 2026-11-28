@@ -24,7 +24,8 @@
 !   locauxfields 1 lap(phi), 2 div(theta) with theta = phi(1-phi) n; 6-8 repulsive flux (REPULSIVE_FLUX);
 !                on the link-closure path (lplc), 1-2 are link sums without the fluid-solid links
 !                on the nodes next to a solid (phase_link_closure_kernel); without CSF the Jacqmin
-!                chemical potential reads the Laplacian closed by the wall ghosts from slot ilapmu
+!                chemical potential then reads the Laplacian closed by the wall ghosts from lapmu
+!                (plcmu = 1); on the previous-closure path (plcmu = 0) it reads slot 1
 !   forces       1-3 force per unit volume
 !
 ! Variants: moments_LB_kernel covers all the tiles. With ASYNCMPI, moments_LB_cuda_ext first launches
@@ -76,6 +77,9 @@ contains
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
        ,auxfields_s,locauxfields_s &
+#ifndef CSF
+       ,lapmu_s,plcmu &
+#endif
 #endif
        ,forces_s)
  
@@ -103,6 +107,10 @@ contains
 #ifdef TWOCOMPONENT 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
 #endif
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks_d) :: forces_s
       
@@ -195,16 +203,17 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids on the link-closure path and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
+                  ! mu: on the link-closure path (plcmu = 1) with the Laplacian closed by the wall
+                  ! ghosts (lapmu_s), since slot 1 holds the link-closed Laplacian next to the solids
+                  ! and is read again below; on the previous-closure path slot 1, read above
+                  if(plcmu==1)lap_phi_loc=real(lapmu_s(ii,jj,kk,myblock),kind=db)
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
+                  if(plcmu==1)lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
 #endif
 				
 				   				   
@@ -427,6 +436,9 @@ contains
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
        ,auxfields_s,locauxfields_s &
+#ifndef CSF
+       ,lapmu_s,plcmu &
+#endif
 #endif
        ,forces_s)
  
@@ -454,6 +466,10 @@ contains
 #ifdef TWOCOMPONENT 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
 #endif
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks_d) :: forces_s
       
@@ -532,16 +548,17 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids on the link-closure path and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
+                  ! mu: on the link-closure path (plcmu = 1) with the Laplacian closed by the wall
+                  ! ghosts (lapmu_s), since slot 1 holds the link-closed Laplacian next to the solids
+                  ! and is read again below; on the previous-closure path slot 1, read above
+                  if(plcmu==1)lap_phi_loc=real(lapmu_s(ii,jj,kk,myblock),kind=db)
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
+                  if(plcmu==1)lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
 #endif
 				   				   
 
@@ -742,6 +759,9 @@ contains
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
        ,auxfields_s,locauxfields_s &
+#ifndef CSF
+       ,lapmu_s,plcmu &
+#endif
 #endif
        ,forces_s)
  
@@ -769,6 +789,10 @@ contains
 #ifdef TWOCOMPONENT 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
 #endif
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks_d) :: forces_s
       
@@ -846,16 +870,17 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids on the link-closure path and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
+                  ! mu: on the link-closure path (plcmu = 1) with the Laplacian closed by the wall
+                  ! ghosts (lapmu_s), since slot 1 holds the link-closed Laplacian next to the solids
+                  ! and is read again below; on the previous-closure path slot 1, read above
+                  if(plcmu==1)lap_phi_loc=real(lapmu_s(ii,jj,kk,myblock),kind=db)
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
+                  if(plcmu==1)lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
 #endif
 				   				   
 
@@ -1057,6 +1082,9 @@ contains
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
        ,auxfields_s,locauxfields_s &
+#ifndef CSF
+       ,lapmu_s,plcmu &
+#endif
 #endif
        ,forces_s)
  
@@ -1084,6 +1112,10 @@ contains
 #ifdef TWOCOMPONENT 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
 #endif
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks_d) :: forces_s
       
@@ -1161,16 +1193,17 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids on the link-closure path and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
+                  ! mu: on the link-closure path (plcmu = 1) with the Laplacian closed by the wall
+                  ! ghosts (lapmu_s), since slot 1 holds the link-closed Laplacian next to the solids
+                  ! and is read again below; on the previous-closure path slot 1, read above
+                  if(plcmu==1)lap_phi_loc=real(lapmu_s(ii,jj,kk,myblock),kind=db)
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
+                  if(plcmu==1)lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
 #endif
 				   				   
 
@@ -1373,6 +1406,9 @@ contains
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
        ,auxfields_s,locauxfields_s &
+#ifndef CSF
+       ,lapmu_s,plcmu &
+#endif
 #endif
        ,forces_s)
  
@@ -1400,6 +1436,10 @@ contains
 #ifdef TWOCOMPONENT 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
 #endif
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks_d) :: forces_s
       
@@ -1477,16 +1517,17 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids on the link-closure path and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
+                  ! mu: on the link-closure path (plcmu = 1) with the Laplacian closed by the wall
+                  ! ghosts (lapmu_s), since slot 1 holds the link-closed Laplacian next to the solids
+                  ! and is read again below; on the previous-closure path slot 1, read above
+                  if(plcmu==1)lap_phi_loc=real(lapmu_s(ii,jj,kk,myblock),kind=db)
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
+                  if(plcmu==1)lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
 #endif
 				   				   
 
@@ -1687,6 +1728,9 @@ contains
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
        ,auxfields_s,locauxfields_s &
+#ifndef CSF
+       ,lapmu_s,plcmu &
+#endif
 #endif
        ,forces_s)
  
@@ -1714,6 +1758,10 @@ contains
 #ifdef TWOCOMPONENT 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
 #endif
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks_d) :: forces_s
       
@@ -1791,16 +1839,17 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids on the link-closure path and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
+                  ! mu: on the link-closure path (plcmu = 1) with the Laplacian closed by the wall
+                  ! ghosts (lapmu_s), since slot 1 holds the link-closed Laplacian next to the solids
+                  ! and is read again below; on the previous-closure path slot 1, read above
+                  if(plcmu==1)lap_phi_loc=real(lapmu_s(ii,jj,kk,myblock),kind=db)
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
+                  if(plcmu==1)lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
 #endif
 				   				   
 
@@ -2003,6 +2052,9 @@ contains
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
        ,auxfields_s,locauxfields_s &
+#ifndef CSF
+       ,lapmu_s,plcmu &
+#endif
 #endif
        ,forces_s)
  
@@ -2030,6 +2082,10 @@ contains
 #ifdef TWOCOMPONENT 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
 #endif
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks_d) :: forces_s
       
@@ -2107,16 +2163,17 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids on the link-closure path and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
+                  ! mu: on the link-closure path (plcmu = 1) with the Laplacian closed by the wall
+                  ! ghosts (lapmu_s), since slot 1 holds the link-closed Laplacian next to the solids
+                  ! and is read again below; on the previous-closure path slot 1, read above
+                  if(plcmu==1)lap_phi_loc=real(lapmu_s(ii,jj,kk,myblock),kind=db)
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
+                  if(plcmu==1)lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
 #endif
 				   				   
 
@@ -2319,6 +2376,9 @@ contains
        ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT        
        ,auxfields_s,locauxfields_s &
+#ifndef CSF
+       ,lapmu_s,plcmu &
+#endif
 #endif
        ,forces_s)
  
@@ -2346,6 +2406,10 @@ contains
 #ifdef TWOCOMPONENT 
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
+#ifndef CSF
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,*) :: lapmu_s
+      integer, value :: plcmu
+#endif
 #endif
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks_d) :: forces_s
       
@@ -2423,16 +2487,17 @@ contains
 		  forcey=forcey+real(forces_s(ii,jj,kk,2,myblock),kind=db)
 		  forcez=forcez+real(forces_s(ii,jj,kk,3,myblock),kind=db)
 #else
-                  ! mu with the Laplacian closed by the wall ghosts (slot ilapmu); slot 1 holds the
-                  ! link-closed Laplacian next to the solids on the link-closure path and is read again below
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,ilapmu,myblock),kind=db)
+                  ! mu: on the link-closure path (plcmu = 1) with the Laplacian closed by the wall
+                  ! ghosts (lapmu_s), since slot 1 holds the link-closed Laplacian next to the solids
+                  ! and is read again below; on the previous-closure path slot 1, read above
+                  if(plcmu==1)lap_phi_loc=real(lapmu_s(ii,jj,kk,myblock),kind=db)
 		  forcex = forcex + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfix
 		  forcey = forcey + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiy
 		  forcez = forcez + &
                    (4.0_db*beta*phi_loc*(phi_loc-1.0_db)*(phi_loc-0.5_db) - kapp*lap_phi_loc)*gradfiz
-                  lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
+                  if(plcmu==1)lap_phi_loc=real(locauxfields_s(ii,jj,kk,1,myblock),kind=db)
 #endif
 				   				   
 

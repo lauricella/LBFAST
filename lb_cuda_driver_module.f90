@@ -888,9 +888,16 @@ contains
       istat = cudaDeviceSynchronize
 
 !$acc host_data use_device(flop,nx,ny,nz,coords,isfluid &
+#ifndef CSF
+       !$acc& ,lapmu &
+#endif
        !$acc& ,rho_r,rho_b,ntotphifields,ntotauxfields,ntotlocauxfields,phifields_s,auxfields,locauxfields)
        call compute_div_theta_n_kernel<<<dimGrid, dimBlock>>>(flop,nx,ny,nz,coords,isfluid, &
-        rho_r,rho_b,ntotphifields,ntotauxfields,ntotlocauxfields,phifields_s,auxfields,locauxfields)
+        rho_r,rho_b,ntotphifields,ntotauxfields,ntotlocauxfields,phifields_s,auxfields,locauxfields &
+#ifndef CSF
+        ,lapmu,merge(1,0,lplc) &
+#endif
+        )
 !$acc end host_data
       istat = cudaDeviceSynchronize
       istat = cudaGetLastError()
@@ -1060,6 +1067,9 @@ contains
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
+#if defined(TWOCOMPONENT) && !defined(CSF)
+       !$acc& ,lapmu &
+#endif
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)
        call moments_LB_kernel<<<dimGrid, dimBlock>>>(step,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
 #ifdef MULTIHIT
@@ -1075,6 +1085,9 @@ contains
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
 	   ,auxfields,locauxfields &
+#ifndef CSF
+	   ,lapmu,merge(1,0,lplc) &
+#endif
 #endif
 	   ,forces)
 !$acc end host_data
@@ -1129,6 +1142,9 @@ contains
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
+#if defined(TWOCOMPONENT) && !defined(CSF)
+       !$acc& ,lapmu &
+#endif
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)
        
        call moments_LB_kernel_int<<<dimGridInt, dimBlock>>>(step &
@@ -1146,6 +1162,9 @@ contains
 	    ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
 	   ,auxfields,locauxfields &
+#ifndef CSF
+	   ,lapmu,merge(1,0,lplc) &
+#endif
 #endif
 	   ,forces)
 	   !$acc end host_data
@@ -1201,6 +1220,9 @@ contains
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
+#if defined(TWOCOMPONENT) && !defined(CSF)
+       !$acc& ,lapmu &
+#endif
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)
        
        call moments_LB_kernel_zminus<<<dimGridz, dimBlock>>>(step,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
@@ -1217,6 +1239,9 @@ contains
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
 	   ,auxfields,locauxfields &
+#ifndef CSF
+	   ,lapmu,merge(1,0,lplc) &
+#endif
 #endif
 	   ,forces)
       !$acc end host_data
@@ -1252,6 +1277,9 @@ contains
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
+#if defined(TWOCOMPONENT) && !defined(CSF)
+       !$acc& ,lapmu &
+#endif
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)      
       call moments_LB_kernel_zplus<<<dimGridz, dimBlock>>>(step &
        ,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
@@ -1268,6 +1296,9 @@ contains
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
 	   ,auxfields,locauxfields &
+#ifndef CSF
+	   ,lapmu,merge(1,0,lplc) &
+#endif
 #endif
 	   ,forces)
       !$acc end host_data
@@ -1304,6 +1335,9 @@ contains
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
+#if defined(TWOCOMPONENT) && !defined(CSF)
+       !$acc& ,lapmu &
+#endif
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)  
 	    call moments_LB_kernel_yminus<<<dimGridy, dimBlock>>>(step &
 	   ,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
@@ -1320,6 +1354,9 @@ contains
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
 	   ,auxfields,locauxfields &
+#ifndef CSF
+	   ,lapmu,merge(1,0,lplc) &
+#endif
 #endif
 	   ,forces)
       !$acc end host_data
@@ -1356,6 +1393,9 @@ contains
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
+#if defined(TWOCOMPONENT) && !defined(CSF)
+       !$acc& ,lapmu &
+#endif
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)  
         call moments_LB_kernel_yplus<<<dimGridy, dimBlock>>>(step &
        ,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
@@ -1372,6 +1412,9 @@ contains
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
 	   ,auxfields,locauxfields &
+#ifndef CSF
+	   ,lapmu,merge(1,0,lplc) &
+#endif
 #endif
 	   ,forces)
       !$acc end host_data
@@ -1408,6 +1451,9 @@ contains
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
+#if defined(TWOCOMPONENT) && !defined(CSF)
+       !$acc& ,lapmu &
+#endif
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)  
         call moments_LB_kernel_xminus<<<dimGridx, dimBlock>>>(step &
 	   ,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
@@ -1424,6 +1470,9 @@ contains
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
 	   ,auxfields,locauxfields &
+#ifndef CSF
+	   ,lapmu,merge(1,0,lplc) &
+#endif
 #endif
 	   ,forces)
       !$acc end host_data
@@ -1460,6 +1509,9 @@ contains
        !$acc& ,visc1,visc2,rho_r,rho_b,invrho_r,invrho_b,beta,kapp,sigma,sharp_c,tau_diff,phifields_s &
 #endif   
        !$acc& ,fx,fy,fz,ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces &
+#if defined(TWOCOMPONENT) && !defined(CSF)
+       !$acc& ,lapmu &
+#endif
        !$acc& ,hfields_old,hfields_s,auxfields,locauxfields,forces)  
         call moments_LB_kernel_xplus<<<dimGridx, dimBlock>>>(step &
        ,iprobe,jprobe,kprobe,flop,nx,ny,nz,coords,isfluid &   
@@ -1476,6 +1528,9 @@ contains
 	   ,hfields_old,hfields_s &
 #ifdef TWOCOMPONENT 	   
 	   ,auxfields,locauxfields &
+#ifndef CSF
+	   ,lapmu,merge(1,0,lplc) &
+#endif
 #endif
 	   ,forces)
       !$acc end host_data
