@@ -71,7 +71,8 @@ module lb_cuda_driver
    use lb_cuda_boundary, only: LB_int_boundary_kernel,PHI_int_boundary_kernel, &
     apply_lagrangian_phi_kernel
 #ifdef TWOCOMPONENT
-   use lb_cuda_boundary, only: face_wall_phi_ghost_kernel,face_wall_aux_ghost_kernel
+   use lb_cuda_boundary, only: face_wall_phi_ghost_kernel,face_wall_aux_ghost_kernel, &
+    face_wall_n_ghost_kernel
 #endif
 
    implicit none
@@ -2229,8 +2230,9 @@ contains
       return
    endsubroutine face_wall_phi_ghost_cuda
 
-   ! face_wall_aux_ghost_cuda: launches face_wall_aux_ghost_kernel (n and theta ghosts of the
-   ! face-wall nodes, from the donor values of auxfields and the phi of phifields_s).
+   ! face_wall_aux_ghost_cuda: ghosts of the face-wall nodes, from the donor values of auxfields
+   ! and the phi of phifields_s. One launch per call: face_wall_n_ghost_kernel (n only) on the
+   ! link-closure path (lplc), face_wall_aux_ghost_kernel (n and theta) otherwise.
    subroutine face_wall_aux_ghost_cuda(phifields_s)
 
       implicit none
@@ -2239,8 +2241,13 @@ contains
       !$acc wait
       istat = cudaDeviceSynchronize
 !$acc host_data use_device(nx,ny,nz,coords,isfluid,phifields_s,auxfields)
-      call face_wall_aux_ghost_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
-       phifields_s,auxfields,wetclosure_bits,lx,ly,lz,wet_sin,wet_cos,wet_cflux,merge(0,1,lplc))
+      if(lplc)then
+        call face_wall_n_ghost_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
+         auxfields,wetclosure_bits,lx,ly,lz,wet_sin,wet_cos)
+      else
+        call face_wall_aux_ghost_kernel<<<dimGrid, dimBlock>>>(nx,ny,nz,coords,isfluid, &
+         phifields_s,auxfields,wetclosure_bits,lx,ly,lz,wet_sin,wet_cos,wet_cflux)
+      endif
 !$acc end host_data
       istat = cudaGetLastError()
       if (istat/= cudaSuccess) then

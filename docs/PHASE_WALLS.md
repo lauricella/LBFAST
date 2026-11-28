@@ -78,7 +78,8 @@ inward neighbour `d = w - s e_a`, and `b`, `c` are the tangential axes. In every
      device counter, and a nonzero counter stops the run (`doerror`, MPI_Abort);
    - no weight `4 phi (1 - phi)` and no clamp (ASTER-LB: both bias the angle);
 3. `compute_norm` (unit normal, `|grad phi|`, `theta = phi (1 - phi) n`, Laplacian);
-4. **n and theta ghosts** (`face_wall_aux_ghost_kernel`), then the auxfields halo:
+4. **n and theta ghosts** (`face_wall_aux_ghost_kernel`; on the link-closure path of section 3b
+   `face_wall_n_ghost_kernel`, the n ghost alone), then the auxfields halo:
    - sharpening flux: tangential components copied from `d`, normal component
      `theta_a(w) = -theta_a(d) + s (2 tau_diff/sharp_c) (phi(w) - phi(d))`. Per node, the
      wall-phi terms of `tau_diff lap(phi)` cancel those of `-sharp_c div(theta)`: the wall-link
@@ -177,7 +178,9 @@ What is unchanged:
 
 What changes besides the two stencils:
 - the theta closure ghost of the face walls (section 3, step 4) is not written: no result depends
-  on `theta` at a solid node any more. On the previous-closure path it is written as before;
+  on `theta` at a solid node any more. The host launches `face_wall_n_ghost_kernel`, the n part
+  of `face_wall_aux_ghost_kernel`, which reads neither `theta` nor `phi`; on the previous-closure
+  path it launches `face_wall_aux_ghost_kernel` as before;
 - the interface-incompressibility source of the moment kernels (`INTERFACE_INCOMP`,
   `q = (rho_r - rho_b)(tau_diff lap(phi) - sharp_c div(theta))`) reads the same values as the
   phase update, so it stays the density change of the phase update. It vanishes for

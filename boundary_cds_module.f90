@@ -2428,8 +2428,9 @@ contains
    end subroutine face_wall_phi_ghost
 
    subroutine face_wall_aux_ghost(phifields_s)
-      ! n and theta ghosts of the face-wall nodes (closure, wetclosure_bits), written after the
-      ! compute_norm kernels that cover the face tiles and before the auxfields halo exchange.
+      ! n and theta ghosts (n only on the link-closure path) of the face-wall nodes (closure,
+      ! wetclosure_bits), written after the compute_norm kernels that cover the face tiles and
+      ! before the auxfields halo exchange.
       implicit none
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)

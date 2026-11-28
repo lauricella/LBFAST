@@ -107,10 +107,10 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
     `phase_link_closure` the file needs. A checkpoint written by an earlier version (previous
     closure) of a closed-domain run with solids therefore continues exactly only with
     `phase_link_closure = 0`.
-  - With the link closure the theta closure ghost of the face walls is not written and the
-    `INTERFACE_INCOMP` source reads the link-closed terms. Builds without `CSF` keep the
-    ghost-closed Laplacian for the Jacqmin chemical potential in one more `locauxfields` slot,
-    now in every two-component build without `CSF`.
+  - With the link closure the theta closure ghost of the face walls is not written (a separate
+    kernel writes the n ghost alone) and the `INTERFACE_INCOMP` source reads the link-closed
+    terms. Builds without `CSF` keep the ghost-closed Laplacian for the Jacqmin chemical potential
+    in the separate array `lapmu`, which covers the sub-domain only on the link-closure path.
   - See [`PHASE_WALLS.md`](PHASE_WALLS.md), section 3b.
 
 ## Exact restart (format 2)

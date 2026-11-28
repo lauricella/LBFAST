@@ -720,29 +720,93 @@ contains
    !    advection gradient. The sum over the wall plane of the
    !    remaining lateral exchange vanishes with periodic tangential axes. At 90 degrees phi(w) =
    !    phi(d) and theta_a(w) = -theta_a(d).
-   !    On the link-closure path (wtheta = 0) the theta ghost is neither computed nor written (theta
-   !    and phi are not read): phase_link_closure_kernel replaces lap phi and div theta of the
-   !    fluid nodes next to a solid by link sums without the fluid-solid links, so no result of
-   !    the step depends on theta on a solid node.
    !  - n (CSF interface normal): n(w) = 2 n_face - n(d), n_face = sin(theta) t + cos(theta) n_w
    !    with t the tangential direction of n(d); n(d) copied when its tangential part is
    !    <= 100 eps (ASTER-LB capillary_m / phase_wetting_m, planar tolerance).
    ! |grad phi| (auxfields 4) is not written on the wall nodes (0 from the allocation).
+   ! Launched on the previous-closure path only; on the link-closure path face_wall_n_ghost_kernel
+   ! writes the n ghost alone (the host selects one of the two, one launch per call).
    attributes(global) subroutine face_wall_aux_ghost_kernel(nx,ny,nz,coords,isfluid,phifields_s, &
-       auxfields_s,bits,lxg,lyg,lzg,sinv,cosv,cfluxv,wtheta)
+       auxfields_s,bits,lxg,lyg,lzg,sinv,cosv,cfluxv)
       implicit none
       integer :: nx,ny,nz
       integer, dimension(3) :: coords
       integer(kind=isf), dimension(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) :: isfluid
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nphifields,nblocks_d) :: phifields_s
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
-      integer, value :: bits,lxg,lyg,lzg,wtheta
+      integer, value :: bits,lxg,lyg,lzg
       real(kind=db), value :: sinv,cosv,cfluxv
       integer :: i,j,k,gi,gj,gk,f,a,s,b,c,l
       integer :: di,dj,dk,dmb,wi,wj,wk,wmb
       integer, dimension(3) :: d
       real(kind=db), dimension(3) :: nd,thd,thg,nf,ng
       real(kind=db) :: phiw,phid,tmag
+
+      i = (blockIdx%x-1) * TILE_DIMx + threadIdx%x
+      j = (blockIdx%y-1) * TILE_DIMy + threadIdx%y
+      k = (blockIdx%z-1) * TILE_DIMz + threadIdx%z
+      if(isfluid(i,j,k) /= 0)return
+      gi=nx*coords(1)+i
+      gj=ny*coords(2)+j
+      gk=nz*coords(3)+k
+      f=face_plane_dir(gi,gj,gk,lxg,lyg,lzg,bits)
+      if(f==0)return
+      a=(f+1)/2
+      s=1
+      if(mod(f,2)==1)s=-1
+      b=1
+      if(a==1)b=2
+      c=3
+      if(a==3)c=2
+      d(1)=i
+      d(2)=j
+      d(3)=k
+      d(a)=d(a)-s
+      if(abs(isfluid(d(1),d(2),d(3))) /= 1)return
+      call node_tile(d(1),d(2),d(3),di,dj,dk,dmb)
+      call node_tile(i,j,k,wi,wj,wk,wmb)
+      do l=1,3
+        nd(l)=real(auxfields_s(di,dj,dk,l,dmb),kind=db)
+        thd(l)=real(auxfields_s(di,dj,dk,4+l,dmb),kind=db)
+      enddo
+      phiw=real(phifields_s(wi,wj,wk,1,wmb),kind=db)
+      phid=real(phifields_s(di,dj,dk,1,dmb),kind=db)
+      thg=thd
+      thg(a)=-thd(a)+real(s,kind=db)*cfluxv*(phiw-phid)
+      tmag=sqrt(nd(b)*nd(b)+nd(c)*nd(c))
+      if(tmag > 100.0_db*epsilon(1.0_db))then
+        nf(b)=sinv*nd(b)/tmag
+        nf(c)=sinv*nd(c)/tmag
+        nf(a)=real(s,kind=db)*cosv
+        ng=2.0_db*nf-nd
+      else
+        ng=nd
+      endif
+      do l=1,3
+        auxfields_s(wi,wj,wk,l,wmb)=real(ng(l),kind=strdb)
+        auxfields_s(wi,wj,wk,4+l,wmb)=real(thg(l),kind=strdb)
+      enddo
+   end subroutine face_wall_aux_ghost_kernel
+
+   ! face_wall_n_ghost_kernel: the n ghost of face_wall_aux_ghost_kernel alone (same selection
+   ! and formula), for the link-closure path: the theta ghost is not written and theta and phi
+   ! are not read, because phase_link_closure_kernel replaces lap phi and div theta of the fluid
+   ! nodes next to a solid by link sums without the fluid-solid links, so no result of the step
+   ! depends on theta on a solid node. The body is the n part of face_wall_aux_ghost_kernel.
+   attributes(global) subroutine face_wall_n_ghost_kernel(nx,ny,nz,coords,isfluid,auxfields_s, &
+       bits,lxg,lyg,lzg,sinv,cosv)
+      implicit none
+      integer :: nx,ny,nz
+      integer, dimension(3) :: coords
+      integer(kind=isf), dimension(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) :: isfluid
+      real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nauxfields,nblocks_d) :: auxfields_s
+      integer, value :: bits,lxg,lyg,lzg
+      real(kind=db), value :: sinv,cosv
+      integer :: i,j,k,gi,gj,gk,f,a,s,b,c,l
+      integer :: di,dj,dk,dmb,wi,wj,wk,wmb
+      integer, dimension(3) :: d
+      real(kind=db), dimension(3) :: nd,nf,ng
+      real(kind=db) :: tmag
 
       i = (blockIdx%x-1) * TILE_DIMx + threadIdx%x
       j = (blockIdx%y-1) * TILE_DIMy + threadIdx%y
@@ -782,20 +846,7 @@ contains
       do l=1,3
         auxfields_s(wi,wj,wk,l,wmb)=real(ng(l),kind=strdb)
       enddo
-      ! theta ghost: only on the previous-closure path; on the link-closure path neither theta nor
-      ! phi is read here
-      if(wtheta/=1)return
-      do l=1,3
-        thd(l)=real(auxfields_s(di,dj,dk,4+l,dmb),kind=db)
-      enddo
-      phiw=real(phifields_s(wi,wj,wk,1,wmb),kind=db)
-      phid=real(phifields_s(di,dj,dk,1,dmb),kind=db)
-      thg=thd
-      thg(a)=-thd(a)+real(s,kind=db)*cfluxv*(phiw-phid)
-      do l=1,3
-        auxfields_s(wi,wj,wk,4+l,wmb)=real(thg(l),kind=strdb)
-      enddo
-   end subroutine face_wall_aux_ghost_kernel
+   end subroutine face_wall_n_ghost_kernel
    
    ! apply_lagrangian_phi_kernel: phase-mass correction of phi (llagrange; bcs3D
    ! phase_mass_correction), the site algebra of ASTER-LB's D3Q19 phase-mass projection
