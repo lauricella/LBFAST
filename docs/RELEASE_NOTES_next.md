@@ -98,10 +98,12 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
 
     These figures hold for the geometries measured; the default in closed domains accepts this
     cost to remove the numerical diffusive and sharpening flux through the solids. The build
-    without the link-closure code (`87c5d3e` with the macro off) was within 0.03 % of `f2eade7`;
-    the selection at run time was not timed separately (on the previous-closure path it adds a
-    host-side test and kernel arguments; nothing more is read, written or allocated on the
-    device, apart from one tile without `CSF`).
+    without the link-closure code (`87c5d3e` with the macro off) was within 0.03 % of `f2eade7`.
+  - On the 256^3 wall benchmark in FP64 on one A30 (job 1370773), the measured step-time
+    difference was 0.006 % with link closure enabled (95 % CI: -0.035 % to +0.048 %) and 0.029 %
+    with the previous closure in the build without `CSF` (95 % CI: +0.003 % to +0.055 %), relative
+    to the corresponding builds of `78d8d04`. GPU memory usage matched those builds in the tested
+    configurations.
   - The path in use is recorded in the restart file (build bit 15): an exact restart across a
     switch of the path is refused in both directions, with a line that names the value of
     `phase_link_closure` the file needs. A checkpoint written by an earlier version (previous

@@ -216,10 +216,14 @@ Measured on one A30 in FP64, on a node with no other job (256^3, walls on x and 
 64, 7 alternated runs of 200 steps per build), the full step costs +3.02 % with 9.41 % of the fluid
 nodes listed (6^3 solid blocks every 16 nodes) and +4.07 % with 14.83 % listed (5^3 blocks every 12
 nodes), against the version before the link closure (`f2eade7`; the build without the
-link-closure code was within 0.03 % of it, and the selection at run time was not timed
-separately); these figures hold for the geometries measured. The default in
-closed domains accepts this cost to remove the numerical diffusive and sharpening flux through
-the solids.
+link-closure code was within 0.03 % of it); these figures hold for the geometries measured. The
+default in closed domains accepts this cost to remove the numerical diffusive and sharpening
+flux through the solids.
+
+On the 256^3 wall benchmark in FP64 on one A30 (job 1370773), the measured step-time difference
+was 0.006 % with link closure enabled (95 % CI: -0.035 % to +0.048 %) and 0.029 % with the previous
+closure in the build without `CSF` (95 % CI: +0.003 % to +0.055 %), relative to the corresponding
+builds of `78d8d04`. GPU memory usage matched those builds in the tested configurations.
 
 Restart: the path in use is build bit 15 of the restart file ([`RESTART.md`](RESTART.md)). An
 exact restart is refused when the path of the run differs from the path of the file, in both
