@@ -66,6 +66,16 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
 - **Initial sphere next to a wall:** the minimum-image distance of the default sphere (and of
   `LAMBTEST`) is taken along the periodic axes only, so a drop on a wall no longer reappears at
   the opposite wall.
+- **Initial wall ghosts on a rank boundary:** before the time loop, the contact-angle ghost of
+  `phi` on the solid nodes next to the fluid (`PHI_int_boundary_kernel`) was computed before the
+  first halo exchange of `phi`. A solid node whose fluid donor lies on the neighbour rank (an
+  obstacle face on a rank boundary) therefore read its donor as 0 instead of its initial value,
+  and the whole run then depended on the rank layout: on a 64x64x48 obstacle deck cut 1x1x2 at the
+  top face of the block, `phi` of a solid node differed from the 1-rank run by up to 0.13 after 2
+  steps. The halo of `phi` is now exchanged before this call (the order of ASTER-LB: halo, ghost,
+  halo). One-rank runs change only where a donor is a periodic image (a solid node next to a
+  periodic boundary of the box); the obstacle and wall decks of the qualification are unchanged
+  on one rank.
 - **Link closure of diffusion and sharpening at the solids, the default in closed domains**
   (input `phase_link_closure` of the `fluid` namelist). On the fluid nodes with a non-fluid node
   among their 26 D3Q27 neighbours (listed at start-up whatever `LATTICE` is), the diffusion and

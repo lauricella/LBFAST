@@ -1832,9 +1832,11 @@ contains
    endsubroutine bcs_mesoscopic_hfields
 
    ! bcs_mesoscopic_phifields: boundary conditions on phi, active with INTERNAL_OBSTACLES and
-   ! TWOCOMPONENT. Called once before the time loop and, in each half step, after the
-   ! compute_norm_interface kernels and the auxfields halo exchange (PHI_int_boundary_kernel
-   ! reads n and |grad phi| at the donor nodes).
+   ! TWOCOMPONENT. Called once before the time loop, after a halo exchange of phi (a donor can be
+   ! a halo node), and, in each half step, after the compute_norm_interface kernels and the
+   ! auxfields halo exchange (PHI_int_boundary_kernel reads phi, n and |grad phi| at the donor
+   ! nodes). Each rank writes the ghosts of its own solid nodes only; the neighbour ranks see them
+   ! after the next halo exchange of phi.
    ! 1) ghost phi with contact angle on the solid nodes next to the fluid (PHI_int_boundary_cuda);
    ! 2) with openbc = 1, phi on the solid planes gi = 1 and gi = lx (y, z alike; edges excluded) is
    !    copied from the adjacent fluid plane (zero normal gradient), replacing there the value of 1);

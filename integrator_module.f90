@@ -201,8 +201,19 @@ contains
       !************ thread-safe boundary condition setup
       ! Not at a restart: the wall ghosts of phi are part of the stored state (array 301, and
       ! the other buffer 401), and this call would overwrite them.
+      ! With INTERNAL_OBSTACLES the phi halo is exchanged first: the ghost of a solid node reads
+      ! phi at its fluid donor, which may be a halo node (owned by the neighbour rank, or a
+      ! periodic image), and the halo of the initial field is still empty here. The exchange
+      ! after this block then makes the new ghosts visible to the neighbour ranks (ASTER-LB order:
+      ! halo, ghost, halo). Without it a donor across a rank boundary was read as 0, so the
+      ! initial ghosts, and from them the whole run, depended on the rank layout.
 #ifdef TWOCOMPONENT  
       if(.not. lrestart)then
+#ifdef INTERNAL_OBSTACLES
+         call exchange_phifields_sendrecv(phifields_flip)
+         call exchange_phifields_intpbc(phifields_flip)
+         call exchange_phifields_wait(phifields_flip)
+#endif
          if(ldiagnostic)call start_timing2("LB","bcs_phi")
          call bcs_mesoscopic_phifields(hfields_flip,phifields_flip)
          if(ldiagnostic)call end_timing2("LB","bcs_phi") 

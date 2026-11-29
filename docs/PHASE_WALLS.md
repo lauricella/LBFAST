@@ -95,6 +95,10 @@ inward neighbour `d = w - s e_a`, and `b`, `c` are the tangential axes. In every
 5. boundary conditions of `bcs_mesoscopic_phifields` (the gradient ghost on obstacles, edges and
    corners; it skips the face-wall nodes), `div theta`, CSF force, moments, fused kernel, phase update, `phi` halo.
 
+Before the time loop (not at a restart) the gradient ghost of item 5 is written once from the
+initial field. The `phi` halo is exchanged before it, because the donor of a solid node can be a
+node of the neighbour rank, and again after it, so that the neighbour ranks see the new ghosts.
+
 No stencil reads a face-wall value older than the field it acts on, so the face-wall ghosts carry
 no state between steps.
 
