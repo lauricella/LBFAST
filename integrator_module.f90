@@ -41,6 +41,7 @@ module integrator_module
    use vars
    use bcs3D, only : bcs_mesoscopic_hfields,bcs_mesoscopic_phifields,phase_mass_seed, &
     phase_mass_correction,face_wall_phi_ghost,face_wall_aux_ghost
+   use initial_condts, only : fill_solid_phi
 #if defined(_OPENACC)        
    use lb_cuda_driver, only : moments_LB_cuda,fused_lb_cuda,test_LB_cuda, &
     compute_norm_interface_cuda,thinfilm_scan_mark_cuda,repulsive_flux_normal_cuda, &
@@ -188,6 +189,22 @@ contains
            call driver_print_raw_isfluid(iframe)
          endif
       endif
+
+      ! Initial phi on the solid nodes (initial_condts fill_solid_phi): the mean of its fluid
+      ! neighbours inside the global box, owned or in the halo, so the halo of phi is exchanged
+      ! first and the fill runs on the host copy. Not with lreadinit, whose files set every node.
+      ! At a restart the loaded state overwrites it (below).
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      if(.not. lreadinit)then
+         call exchange_phifields_sendrecv(phifields_flip)
+         call exchange_phifields_intpbc(phifields_flip)
+         call exchange_phifields_wait(phifields_flip)
+         !$acc wait
+         !$acc update host(phifields_flip)
+         call fill_solid_phi
+         !$acc update device(phifields_flip,phifields_flop)
+      endif
+#endif
 
       ! Phase-mass target from the final initial field (analytic or lreadinit), and the step-0
       ! row of phase_mass.dat. At a restart the target comes from the file (below).

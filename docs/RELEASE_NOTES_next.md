@@ -76,6 +76,15 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
   halo). One-rank runs change only where a donor is a periodic image (a solid node next to a
   periodic boundary of the box); the obstacle and wall decks of the qualification are unchanged
   on one rank.
+- **Initial `phi` of the solid nodes on a rank boundary:** the initial fill of the solid nodes
+  (the weighted mean of `phi` on their fluid neighbours) took only the neighbours inside the local
+  sub-domain, so a solid node next to a rank boundary started with another value than on one
+  rank. The ghosts of later steps keep a memory of it (the gradient ghost weights its correction
+  with the previous value), and on the same deck the fields still differed from the 1-rank run by
+  4.7e-5 (cut 2x1x1 through the block) and 5.1e-3 (cut 1x1x2) after 2 steps. The fill now runs in
+  the integrator after the first halo exchange of `phi` and takes the fluid neighbours inside the
+  global box, owned or in the halo; on one rank these are the neighbours it took before. It is
+  skipped with `lreadinit`, whose files set every node.
 - **Link closure of diffusion and sharpening at the solids, the default in closed domains**
   (input `phase_link_closure` of the `fluid` namelist). On the fluid nodes with a non-fluid node
   among their 26 D3Q27 neighbours (listed at start-up whatever `LATTICE` is), the diffusion and

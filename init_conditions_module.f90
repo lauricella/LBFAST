@@ -58,13 +58,8 @@ contains
 	integer, allocatable :: buffer(:),ierr
 #endif
     
-    integer :: xblock,yblock,zblock,myblock,ii,jj,kk,link_dist2
-    integer :: oii,ojj,okk,link_id,nei_x,nei_y,nei_z
-    integer :: oxblock,oyblock,ozblock,omyblock
-    real(kind=db) :: tempphi,tempphi2,loc_u,loc_v,loc_w,loc_press,stdev, &
-     link_scale
-    real(db), parameter :: inv_sqrt2  = 0.70710678118654752440_db
-    real(db), parameter :: inv_sqrt3  = 0.57735026918962576450_db
+    integer :: xblock,yblock,zblock,myblock,ii,jj,kk
+    real(kind=db) :: tempphi,tempphi2,loc_u,loc_v,loc_w,loc_press,stdev
 #if defined(TAYLORGREEN) && !defined(TWOCOMPONENT)     
     real(kind=db) :: c2x,c2y,c2z,x,y,z
 #endif      
@@ -547,74 +542,9 @@ contains
 
 #endif
 
-      ! INTERNAL_OBSTACLES with TWOCOMPONENT: phi on every solid node is set to the mean of phi on its
-      ! fluid neighbours inside the local subdomain, with weights 1, 1/sqrt(2) and 1/sqrt(3) for
-      ! links of length 1, sqrt(2) and sqrt(3). A solid node with no fluid or wall neighbour in
-      ! the subdomain (inside an obstacle thicker than two nodes) gets phi = 0. No fluid stencil
-      ! reads it, but the kernels compute its relaxation rate from it; with the former 0/0 the
-      ! NaN reached the moments of the whole obstacle block in frames, dumps and restart files.
-      ! At a restart restart_load overwrites this field with the stored one. The target of the phase-mass
-      ! correction is taken later from the final initial field (bcs3D phase_mass_seed, called by
-      ! the integrator).
-#if defined(INTERNAL_OBSTACLES) && defined(TWOCOMPONENT)     
-      
-      do k=1,nz
-		   gk = nz*coords(3) + k
-		   zblock=(k+2*TILE_DIMz-1)/TILE_DIMz		
-           do j=1,ny
-			  gj = ny*coords(2) + j
-			  yblock=(j+2*TILE_DIMy-1)/TILE_DIMy         
-              do i=1,nx
-				 gi = nx*coords(1) + i
-				 xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
-
-                 myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
-                 ii=i-xblock*TILE_DIMx+2*TILE_DIMx
-                 jj=j-yblock*TILE_DIMy+2*TILE_DIMy
-                 kk=k-zblock*TILE_DIMz+2*TILE_DIMz
-                 if(isfluid(i,j,k).eq.0)then
-                   tempphi=ZERO
-                   tempphi2=ZERO
-                   do link_id = 1, nlinks
-		             link_dist2 = ex(link_id)*ex(link_id) + ey(link_id)*ey(link_id) + ez(link_id)*ez(link_id)
-		             if (link_dist2 == 0) cycle
-		             nei_x = i + ex(link_id)
-		             nei_y = j + ey(link_id)
-		             nei_z = k + ez(link_id)
-                     if (nei_x < 1 .or. nei_x > nx) cycle
-		             if (nei_y < 1 .or. nei_y > ny) cycle
-		             if (nei_z < 1 .or. nei_z > nz) cycle
-		             if (isfluid(nei_x,nei_y,nei_z) == 0) cycle
-		             if (link_dist2 == 1) then
-		               link_scale = 1.0_db
-		             elseif (link_dist2 == 2) then
-		               link_scale = inv_sqrt2
-		             else
-		               link_scale = inv_sqrt3
-		             end if
-		             oxblock=(nei_x+2*TILE_DIMx-1)/TILE_DIMx   
-	                 oyblock=(nei_y+2*TILE_DIMy-1)/TILE_DIMy     
-	                 ozblock=(nei_z+2*TILE_DIMz-1)/TILE_DIMz 
-	                 omyblock=(oxblock-1)+(oyblock-1)*nxblock+(ozblock-1)*nxyblock+1
-	                 oii=nei_x-oxblock*TILE_DIMx+2*TILE_DIMx
-	                 ojj=nei_y-oyblock*TILE_DIMy+2*TILE_DIMy
-	                 okk=nei_z-ozblock*TILE_DIMz+2*TILE_DIMz
-	                 tempphi = tempphi + link_scale*real(phifields_flip(oii,ojj,okk,1,omyblock),kind=db)
-	                 tempphi2 = tempphi2 + link_scale
-			       enddo
-			       ! no non-solid neighbour in the subdomain (inside a thick obstacle): phi = 0
-			       ! instead of 0/0
-			       if(tempphi2>ZERO)then
-			         tempphi=tempphi/tempphi2
-			       else
-			         tempphi=ZERO
-			       endif
-			       phifields_flip(ii,jj,kk,1,myblock)=real(tempphi,kind=strdb)
-                 endif
-              enddo
-           enddo
-      enddo
-#endif
+      ! INTERNAL_OBSTACLES with TWOCOMPONENT: phi on the solid nodes is set later, by
+      ! fill_solid_phi (below), called by the integrator after the first halo exchange of phi,
+      ! so that the fill reads the fluid neighbours on the other ranks too.
 
 ! #if defined(MULTIHIT)
 	  
@@ -665,6 +595,94 @@ contains
      
    endsubroutine
    
+   !---------------------------------------------------------------------------------------------
+   ! fill_solid_phi (INTERNAL_OBSTACLES with TWOCOMPONENT): initial phi on the solid nodes. Called
+   ! by the integrator before the time loop, unless the initial field is read from files
+   ! (lreadinit, which sets every node), after a halo exchange of phi and the update of the host
+   ! copy of phifields_flip. Every owned solid node gets the mean of phi on its fluid neighbours
+   ! over the links of the lattice, with weights 1, 1/sqrt(2) and 1/sqrt(3) for links of length 1,
+   ! sqrt(2) and sqrt(3). The neighbours are those inside the global box (1..lx, 1..ly, 1..lz, no
+   ! periodic image), owned or in the one-node halo, so the value does not depend on the rank
+   ! layout; on one rank they are the neighbours inside the sub-domain, as before. (Up to 7e6193f
+   ! the fill ran in initial_conditions_all, before any halo exchange, over the neighbours inside
+   ! the local sub-domain only, so a solid node next to a rank boundary started with another value
+   ! than on one rank.) A solid node with no fluid or wall neighbour (inside an obstacle thicker
+   ! than two nodes) gets phi = 0. No fluid stencil reads it, but the kernels compute its
+   ! relaxation rate from it; with the former 0/0 the NaN reached the moments of the whole obstacle
+   ! block in frames, dumps and restart files. Both buffers get the value (they hold the same
+   ! initial field). At a restart restart_load later overwrites both buffers with the stored ones.
+   ! The target of the phase-mass correction is taken afterwards from the fluid nodes (bcs3D
+   ! phase_mass_seed).
+   !---------------------------------------------------------------------------------------------
+   subroutine fill_solid_phi
+      implicit none
+#if defined(INTERNAL_OBSTACLES) && defined(TWOCOMPONENT)
+      integer :: i,j,k,gi,gj,gk,xblock,yblock,zblock,myblock,ii,jj,kk,link_dist2
+      integer :: oii,ojj,okk,link_id,nei_x,nei_y,nei_z
+      integer :: oxblock,oyblock,ozblock,omyblock
+      real(kind=db) :: tempphi,tempphi2,link_scale
+      real(db), parameter :: inv_sqrt2  = 0.70710678118654752440_db
+      real(db), parameter :: inv_sqrt3  = 0.57735026918962576450_db
+
+      do k=1,nz
+         gk = nz*coords(3) + k
+         zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
+         do j=1,ny
+            gj = ny*coords(2) + j
+            yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
+            do i=1,nx
+               gi = nx*coords(1) + i
+               xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
+               myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
+               ii=i-xblock*TILE_DIMx+2*TILE_DIMx
+               jj=j-yblock*TILE_DIMy+2*TILE_DIMy
+               kk=k-zblock*TILE_DIMz+2*TILE_DIMz
+               if(isfluid(i,j,k).eq.0)then
+                 tempphi=ZERO
+                 tempphi2=ZERO
+                 do link_id = 1, nlinks
+                   link_dist2 = ex(link_id)*ex(link_id) + ey(link_id)*ey(link_id) + ez(link_id)*ez(link_id)
+                   if (link_dist2 == 0) cycle
+                   ! neighbour inside the global box; nei_x = 0 or nx+1 is a halo node
+                   if (gi+ex(link_id) < 1 .or. gi+ex(link_id) > lx) cycle
+                   if (gj+ey(link_id) < 1 .or. gj+ey(link_id) > ly) cycle
+                   if (gk+ez(link_id) < 1 .or. gk+ez(link_id) > lz) cycle
+                   nei_x = i + ex(link_id)
+                   nei_y = j + ey(link_id)
+                   nei_z = k + ez(link_id)
+                   if (isfluid(nei_x,nei_y,nei_z) == 0) cycle
+                   if (link_dist2 == 1) then
+                     link_scale = 1.0_db
+                   elseif (link_dist2 == 2) then
+                     link_scale = inv_sqrt2
+                   else
+                     link_scale = inv_sqrt3
+                   end if
+                   oxblock=(nei_x+2*TILE_DIMx-1)/TILE_DIMx
+                   oyblock=(nei_y+2*TILE_DIMy-1)/TILE_DIMy
+                   ozblock=(nei_z+2*TILE_DIMz-1)/TILE_DIMz
+                   omyblock=(oxblock-1)+(oyblock-1)*nxblock+(ozblock-1)*nxyblock+1
+                   oii=nei_x-oxblock*TILE_DIMx+2*TILE_DIMx
+                   ojj=nei_y-oyblock*TILE_DIMy+2*TILE_DIMy
+                   okk=nei_z-ozblock*TILE_DIMz+2*TILE_DIMz
+                   tempphi = tempphi + link_scale*real(phifields_flip(oii,ojj,okk,1,omyblock),kind=db)
+                   tempphi2 = tempphi2 + link_scale
+                 enddo
+                 ! no non-solid neighbour (inside a thick obstacle): phi = 0 instead of 0/0
+                 if(tempphi2>ZERO)then
+                   tempphi=tempphi/tempphi2
+                 else
+                   tempphi=ZERO
+                 endif
+                 phifields_flip(ii,jj,kk,1,myblock)=real(tempphi,kind=strdb)
+                 phifields_flop(ii,jj,kk,1,myblock)=real(tempphi,kind=strdb)
+               endif
+            enddo
+         enddo
+      enddo
+#endif
+   end subroutine fill_solid_phi
+
     ! Minimum-image displacement in the periodic box; aaa holds 1/lx, 1/ly, 1/lz, or 0 along a
     ! non-periodic direction (no image there).
     subroutine pbc_images(aaa,xxs,xout)
