@@ -97,6 +97,47 @@ Individual inputs, build and run logs, compact diagnostics, and the aggregate
 ignored by Git. Use `--keep-results` to preserve existing case directories
 when rerunning a subset.
 
+## Rank layout with an obstacle on the rank boundaries
+
+`tests/run_obstacle_decomposition.py` checks that a two-component run with an
+internal obstacle gives the same fields on one and on two ranks. It needs an
+MPI build and two GPUs (one rank per GPU):
+
+```bash
+python3 tests/run_obstacle_decomposition.py
+python3 tests/run_obstacle_decomposition.py --launcher srun --gpu-cc 90
+```
+
+The case (`tests/inputs/obstacle_decomposition.inp`, 20 steps) is a
+`64 x 64 x 48` box, periodic in x and y, with walls on the z faces, a solid
+block `x, y = 23..42`, `z = 17..24` (written to `isfluid.raw` by the script)
+and a drop of radius 8 centred on the top face of the block, at 60 degrees
+with `llagrange = .false.` and the default closure at the solids. The script
+builds the solver in the repository with the obstacle configuration
+(`INTERNAL_OBSTACLES`, `TWOCOMPONENT`, `DENSRATIO`, `CSF`, D3Q27 high order,
+FP64), restores `defines.h` and runs `make clean` at the end, like
+`run_smoke_tests.py`; `--binary` runs an existing executable instead. The same
+binary runs the case on one rank and on two ranks with two cuts:
+
+- `2 1 1`: x = 32|33, through the block;
+- `1 1 2`: z = 24|25, exactly at the top face of the block, so that the last
+  solid plane belongs to the lower rank and the first fluid plane above it to
+  the upper rank.
+
+Each run writes its restart file, whose arrays (both buffers of the moments
+and of `phi`, solid nodes included) and solid mask are global and do not depend
+on the process grid ([`RESTART.md`](RESTART.md), section 3). A cut passes when
+these bytes are identical to those of the 1-rank run; the trailer is not
+compared, because the phase-mass target it holds is a global sum whose
+rounding depends on the layout. A failure names the first array that differs,
+its largest difference and the first node where it differs. Results are
+written below `tests/results/obstacle_decomposition/`.
+
+Versions up to `7e6193f` fail both cuts: before the time loop the solid nodes
+were filled from their neighbours inside the local sub-domain and their wall
+ghosts were computed before the first halo exchange of `phi`, so a solid node
+next to a rank boundary started from another value than on one rank.
+
 ## Interpretation
 
 The tolerances are intentionally broad enough for short transient runs and

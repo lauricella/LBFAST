@@ -1,0 +1,46 @@
+&simulation
+   nsteps=20
+   stamp=1000000
+   stamp2D=1000000
+   stamp_term=1000
+   stepskip=1
+   lreadisfluid=.true.
+   lreadinit=.false.
+   lwriterestart=.true.
+   lx=64
+   ly=64
+   lz=48
+   iprobe=40
+   jprobe=33
+   kprobe=25
+   lprint=.true.
+   lvtk=.false.
+   lraw=.false.
+   lasync=.false.
+   lrestart=.false.
+   pbc_x=1
+   pbc_y=1
+   pbc_z=0
+   openbc=0
+   nplanes=1
+&end
+&fluid
+   uwall=0.0e0
+   fx=0.0e0
+   fy=0.0e0
+   fz=0.0e0
+   tau_diff=0.05e0
+   radius=8.000000
+   width=4.0e0
+   center= 32.500000, 32.500000, 24.500000
+   sigma=0.001
+   wettab_r=60
+   llagrange=.false.
+   lagrange_every=100
+   visc1=0.05
+   visc2=0.05
+   rho_r=1.0
+   rho_b=1.0
+   ndir=2
+   npoint=33
+&end
