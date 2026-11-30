@@ -335,6 +335,7 @@ node with NVIDIA A30 GPUs (one rank per GPU), NVIDIA HPC SDK 24.3, `GPUCC=80`:
 | Rank-layout regression with an obstacle (`tests/run_obstacle_decomposition.py`) | `PASS`: `2x1x1` and `1x1x2` against one rank, restart arrays and solid mask byte-identical |
 | Complete suite, 1 rank | `5 passed, 0 failed` |
 | Complete suite, 2 ranks (`1x1x2`; `1x2x1` for the capillary wave) | `5 passed, 0 failed` |
+| Complete suite, 4 ranks (`1x1x4`; `2x2x1` for the capillary wave, `1x2x2` for the Lamb oscillation) | `5 passed, 0 failed` |
 | Complete suite of `v1.1.2`, 1 rank, same node | metrics identical to `v1.2.0` at all written digits |
 | `compile.sh` executable matrix | 24 of 24 executables built, no errors |
 | `compile_cmake.sh` executable matrix | 24 of 24 executables built, no errors |
@@ -342,12 +343,12 @@ node with NVIDIA A30 GPUs (one rank per GPU), NVIDIA HPC SDK 24.3, `GPUCC=80`:
 
 The five cases of the complete suite (static Laplace, capillary wave, Lamb oscillation,
 Taylor-Green, forced Poiseuille) use no phase-field walls, no obstacles and no `SMAGORINSKI`, so
-their metrics do not change; at two ranks the Taylor-Green metric differs from one rank in the
-eleventh significant digit (order of the global sums), the other four are identical. The changes
+their metrics do not change; at two and four ranks the Taylor-Green metric differs from one rank
+in the eleventh significant digit (order of the global sums), the other four are identical. The changes
 of results described above were verified during development on their own decks: see the
 verification sections of [`PHASE_WALLS.md`](PHASE_WALLS.md) and [`RESTART.md`](RESTART.md)
 (section 7), and the `SMAGORINSKI` checks listed above. Not covered by this release: runs on more
-than one node, more than two ranks, GPUs other than the A30, and compilers other than nvfortran
+than one node, more than four ranks, GPUs other than the A30, and compilers other than nvfortran
 24.3.
 
 ## Release checklist
