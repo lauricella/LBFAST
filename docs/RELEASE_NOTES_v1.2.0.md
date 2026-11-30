@@ -1,13 +1,31 @@
-# LBFAST (next release): Changes Since v1.1.2 (draft)
+# LBFAST v1.2.0: Changes Since v1.1.2
 
-Draft of the release notes of the next LBFAST version. It collects the changes of the local
-branches as they are completed; the version number, the date and the verification of the release
-are filled in when it is tagged.
+This document summarizes the changes included in LBFAST `v1.2.0`, released on
+30 November 2026, relative to the `v1.1.2` release (tag `v1.1.2`, commit `a8b23ab`).
+
+## Release scope
+
+LBFAST `v1.2.0` changes results, defaults and the restart format, hence the new minor version:
+
+- the phase field at the walls follows the wetting law of ASTER-LB, the group's other lattice
+  Boltzmann code; diffusion and sharpening are closed on the fluid-solid links by default in
+  closed two-component domains with solids (new input `phase_link_closure`); the phase-mass
+  correction is rebuilt and off by default (`llagrange = .false.`);
+- the `SMAGORINSKI` closure is corrected;
+- a restart continues the run exactly (restart format 2); `v1.1.2` restart files are refused by
+  default;
+- start-up fixes: runs with obstacles on a rank boundary no longer depend on the rank layout, no
+  NaN inside thick obstacles, single-rank start-up errors stop every rank, and the CUDA device is
+  the OpenACC device;
+- the timers measure wall-clock time, GLUPS count the steps executed, the Taylor-Green energy is
+  summed in real64;
+- the unused `ELASTIC_FORCE` option is removed.
+
+The upgrade notes at the end list what users of `v1.1.2` must change.
 
 ## Phase field at walls and phase-mass correction
 
-Branch `lagrange-aster` (implementation plan following ASTER-LB, the group's other lattice
-Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
+Following ASTER-LB (documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
 
 - **Non-periodic faces act on the phase field.** In `v1.1.2` the halo layer beyond a non-periodic
   face kept `isfluid = 1`: the wall nodes of the face saw opposite fluid links, their wall normal
@@ -136,7 +154,7 @@ Boltzmann code; documentation in [`PHASE_WALLS.md`](PHASE_WALLS.md)).
 
 ## Exact restart (format 2)
 
-Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
+Documentation in [`RESTART.md`](RESTART.md).
 
 - **A restart continues the run exactly.** In `v1.1.2` the restart file held the buffer of the
   step before the one the run had reached (and, without `FUSED_MOMENTS`, moments that already
@@ -178,6 +196,64 @@ Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
   time-limit exit at an odd number of steps they showed the step before). `time.dat` is created
   when the timings are written, at the end of the run.
 
+## Smagorinsky closure (`SMAGORINSKI` builds)
+
+- **Corrected closure.** Up to `v1.1.2` the closure in the four fused kernels and in the wall
+  kernel applied one third of the molecular viscosity (`visc1/3`, or one third of the local
+  two-component viscosity) and a wrong eddy term: its bracket was the root of the strain relation
+  written with `tau - 1/2` in place of `tau`, it divided the velocity moments by the density, and
+  it used a single-precision literal. The closure is now the generalized-Newtonian closure of
+  ASTER-LB applied to the Smagorinsky law `nu_eff = nu + (C_s Delta)^2 |S|`: the strain rate comes
+  from the force-shifted non-equilibrium moment, `|S|` is the positive root of
+  `|S| (cs^2/2 + nu + (C_s Delta)^2 |S|) = Q` in closed form, and `tau = nu_eff/cs^2 + 1/2`
+  (README, "Configuration Macros"). `(C_s Delta)^2 = 0.053` (`C_s = 0.23`, no wall damping) is the
+  constant `smago_c2` in `vars_module.f90`; rank 0 prints it at start-up.
+- **Checks.** Taylor-Green decay with `U0 = 0.04`: the measured ratio of effective to molecular
+  viscosity is 1.002688 on the four fused kernels (predicted 1.0027; the old closure gave 0.338);
+  with `smago_c2 = 0` and in the laminar limit the closure gives the Newtonian `tau` bit for bit;
+  forced Poiseuille flow through the wall kernel is within 1.2 % of the continuum solution; single
+  precision, MPI and a two-layer channel were also run.
+- **Admission.** Runs with `openbc = 1` stop at start-up (as in ASTER-LB, the open faces would be
+  rebuilt with the molecular relaxation rate); with `DENSRATIO` only `rho_r = rho_b` is admitted.
+- The constant is recorded in the restart file: an exact restart with another constant is
+  refused.
+- **Results of `SMAGORINSKI` builds change.** Builds without `SMAGORINSKI` are unchanged by this
+  item.
+
+## Errors and GPU selection with MPI
+
+- **Errors of a single rank at start-up stop every rank.** `dostop` is collective; when
+  `cudaSetDevice` failed on one rank, or a rank saw no GPU, that rank waited in `dostop` while the
+  others went on, and the job hung. These paths now call `doerror`, which ends every rank through
+  `MPI_Abort`, with a message that names the failing rank.
+- **`doerror` exits with its error code** also in serial builds (it exited with 0).
+- **The CUDA device is the OpenACC device**, `mod(node_rank, ndev)`, the rule stated in the
+  `v1.0.2` release notes. `setup_mpi` overwrote it with the node-local rank, so with one GPU
+  visible per rank (per-task binding), or with more ranks than GPUs, rank 1 asked for device 1 and
+  failed. One rank per GPU with every GPU visible, the configuration of the tests and benchmarks,
+  selects the same device as before.
+
+## Timers
+
+- **Wall-clock time in every build.** The timers read `SYSTEM_CLOCK` with 64-bit counts and keep
+  every time in double precision, independent of `PRC`. With nvfortran the old `CPU_TIME` already
+  returned elapsed time, so GLUPS, `time.dat`, `TOTAL TIME` and `time_limit` do not change beyond
+  run-to-run scatter in `PRC 8` builds; with a standard `CPU_TIME` (gfortran) the old timers
+  measured processor time. In `PRC 4` builds the minimum, maximum and standard deviation of
+  `time.dat` change on purpose: the clock readings were absolute binary32 values (an interval was
+  quantised to 3.9 ms after 9 hours) and the sum of squares was accumulated in binary32.
+- The `WALLCLOCK` build option and the CUDA-event timer branches are removed (they did not
+  compile).
+- The memory banner prints both values in MiB as labelled: the first value (peak resident set
+  size summed over the ranks) was in GiB and is now 1024 times the number printed before.
+
+## Removed: `ELASTIC_FORCE`
+
+`ELASTIC_FORCE`, a leftover of an early viscoelastic experiment, is removed: no input set its
+parameters, no test covered it, `defines.h` had no switch for it, and its predictor added the
+body force on z a second time. Every removed block was a plain `#if` without `#else`; the
+preprocessed sources of every other configuration are unchanged.
+
 ## Throughput
 
 - **GLUPS from the steps actually executed and from the slowest rank.** `glups:` was
@@ -189,8 +265,6 @@ Branch `restart-v2` (documentation in [`RESTART.md`](RESTART.md)).
   For a single rank, an even `nsteps` and no early exit, the value is unchanged.
 
 ## Taylor-Green energy diagnostic in real64
-
-Branch `tg-energy-real64`.
 
 - **`taylorgreen.dat` no longer depends on the compute precision.** The kinetic energy of the
   Taylor-Green diagnostic, `E0` and `E(t)`, was summed in the compute kind `db`, so in binary32
@@ -238,3 +312,32 @@ Branch `tg-energy-real64`.
   (before, only a compile-time `#warning` existed); without the correction such a build runs.
 - Scripts that read `phase_mass.dat` must accept eleven columns (eight in `v1.1.2`). At a
   restart the rows continue on the global step, with no marker line and no repeated step.
+- **Two-component runs in a closed domain (`openbc = 0`) with walls or obstacles change their
+  results** with the default `phase_link_closure = -1` (link closure); set
+  `phase_link_closure = 0` to keep the previous closure. Runs with `openbc = 1` and runs without
+  solids keep the previous closure by default.
+- **`SMAGORINSKI` builds change their results** (corrected closure); with `SMAGORINSKI`, runs with
+  `openbc = 1`, and runs with `DENSRATIO` and `rho_r` different from `rho_b`, stop at start-up.
+- `ELASTIC_FORCE` and `WALLCLOCK` no longer exist: defining them has no effect.
+- Log changes: two new lines give the steps executed and the minimum and maximum loop time over
+  the ranks; `time elapsed:` is the maximum loop time over the ranks; the first value of the
+  memory banner is in MiB (it was in GiB).
+- With one GPU visible per rank (per-task GPU binding), the runs now start; with
+  every GPU visible to every rank, the device of each rank is unchanged.
+
+## Verification
+
+To be completed before the tag.
+
+## Release checklist
+
+Before publishing the `v1.2.0` tag:
+
+- run the smoke suite from a clean build;
+- run the complete suite on at least one supported NVIDIA GPU, at one and at two ranks;
+- run the rank-layout regression with an obstacle (`tests/run_obstacle_decomposition.py`);
+- build the `compile.sh` and `compile_cmake.sh` executable matrices;
+- confirm that `defines.h` is restored to the documented default;
+- confirm that this document matches the final release commit;
+- create the `v1.2.0` tag from the validated `main` commit;
+- archive the release and record its DOI.
