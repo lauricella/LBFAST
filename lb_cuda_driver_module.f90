@@ -1774,6 +1774,14 @@ contains
    end subroutine fused_LB_cuda
 
 #ifdef LBFAST_CUDA_CPP
+   ! Stream of the C++ backend: the default stream of CUDA Fortran, on which fused_LB_cuda launches
+   ! the fused kernel; the halo exchange of the backend (backend_halo_module.f90) works on the same
+   ! stream, so that its kernels and the fused kernel are ordered within it.
+   function cuda_cpp_default_stream() result(stream)
+      integer(c_intptr_t) :: stream
+      stream=int(cudaforGetDefaultStream(),kind=c_intptr_t)
+   end function cuda_cpp_default_stream
+
    ! Interface probe of the C++ backend (docs/CUDA_CPP_BACKEND.md), run once before the time loop
    ! when the environment variable LBFAST_CUDA_CPP_PROBE is 1; without it the routine returns at
    ! once. hfields_a and hfields_b are hfields_flip and hfields_flop, as the integrator passes them

@@ -18,7 +18,9 @@ module integrator_module
            c_send_buffmpi,c_recv_buffmpi,c_nbuffmpi_send,c_nbuffmpi_recv, &
            exchange_phifields_sendrecv,exchange_phifields_intpbc,exchange_phifields_wait, &
            exchange_auxfields_sendrecv,exchange_auxfields_intpbc,exchange_auxfields_wait, &
+#ifndef LBFAST_CUDA_CPP
            exchange_hfields_sendrecv,exchange_hfields_intpbc,exchange_hfields_wait, &
+#endif
            exchange_forces_sendrecv,exchange_forces_intpbc,exchange_forces_wait, &
 #ifdef CRAY 
            int_buffpbc,nbuffpbc_int, &
@@ -58,6 +60,14 @@ module integrator_module
 #ifdef LBFAST_CUDA_CPP
    use lb_cuda_driver, only : cuda_cpp_probe
 #endif
+#endif
+#ifdef LBFAST_CUDA_CPP
+   ! C++ backend: the halo exchange of the moments goes through backend_halo_module.f90, which runs
+   ! it in the backend or, selected at run time, with the OpenACC routines of mpi_module.f90; the
+   ! calls below keep their names and places (docs/CUDA_CPP_BACKEND.md)
+   use backend_halo, only : exchange_hfields_sendrecv=>halo_hfields_sendrecv, &
+           exchange_hfields_intpbc=>halo_hfields_intpbc,exchange_hfields_wait=>halo_hfields_wait, &
+           halo_hfields_setup,halo_hfields_finalize,halo_hfields_probe
 #endif
    use profiling_m,   only : timer_init,itime_start, &
       startPreprocessingTime,print_timing_partial, &
@@ -314,6 +324,10 @@ contains
 	  if(ldiagnostic)call end_timing2("LB","ex_phifields_wait")
 #endif
  
+#ifdef LBFAST_CUDA_CPP
+      ! halo exchange of the moments of the C++ backend: path, buffers and tables (once)
+      call halo_hfields_setup
+#endif
 	  !***********************************pbcs boundary conditions ********************************!
       if(ldiagnostic)call start_timing2("LB","ex_hfields_sendrecv")
 	  call exchange_hfields_sendrecv(hfields_flip)
@@ -329,6 +343,9 @@ contains
       ! interface probe of the C++ backend, only when the environment variable LBFAST_CUDA_CPP_PROBE
       ! is 1 (docs/CUDA_CPP_BACKEND.md); the state of the run is unchanged
       call cuda_cpp_probe(hfields_flip,hfields_flop)
+      ! halo probe, only when LBFAST_CUDA_CPP_HALO_PROBE is 1; the state of the run is restored
+      call halo_hfields_probe(hfields_flip,'hfields_flip')
+      call halo_hfields_probe(hfields_flop,'hfields_flop')
 #endif
 
       ! start diagnostic if requested
@@ -1148,6 +1165,10 @@ contains
 #endif 
 #if defined(TAYLORGREEN) || defined(LAMBTEST) || defined(LAPLACE) || defined(CAPILLARYWAVE)
       call close_benchmark(142) 
+#endif
+#ifdef LBFAST_CUDA_CPP
+      ! release of the halo exchange of the backend: every MPI request has been completed
+      call halo_hfields_finalize
 #endif
       !$wait
       !$acc end data
