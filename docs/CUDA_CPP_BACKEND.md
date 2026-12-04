@@ -57,7 +57,9 @@ cmake --build build_cpp -j 8
 `cuda_cpp` compiles `backends/cuda/lbfast_fused_cuda.cu` with `nvcc` (variable
 `NVCC`, default `nvcc` from the PATH), with the optimisation flags of the
 build type and the options `LBFAST_NVCC_*` of `lbfast_build.mk`, the
-counterparts of the CUDA Fortran ones:
+counterparts of the CUDA Fortran ones. `nvcc` is the supported compiler of the
+backend; `nvc++` and the builds without fused multiply-add are verification
+builds ([Verification builds](#verification-builds)).
 
 | CUDA Fortran (`nvfortran`) | C++ backend (`nvcc`) |
 |---|---|
@@ -176,7 +178,8 @@ The two backends were compared on the Taylor-Green vortex (D3Q19, single
 precision) with the same initial fields, from the restart files written with
 `lrestart_full = .true.`, which hold the moments after the last step `N` and,
 in the other buffer, after step `N - 1`. NVIDIA A30, NVHPC 24.3 (CUDA 12.3),
-job 1371573 on commit `793d69d`.
+job 1371573 on commit `793d69d`, repeated with the same results by job 1371590
+on `a81d9a7`.
 
 | Comparison | Result |
 |---|---|
@@ -184,8 +187,8 @@ job 1371573 on commit `793d69d`.
 | `cuda_cpp` built with CMake against `make`, `128^3`, 10 steps | identical bit for bit |
 | Probe on against off, `64^3`, 2 steps, 1 rank and `1x1x2` | identical bit for bit |
 | Each backend, 1 rank against `1x1x2` and `2x1x1`, `128^3`, 10 steps | identical bit for bit |
-| CUDA Fortran against C++, fused multiply-add off in both compilers, `128^3`, steps 1, 2, 9, 10, with and without body force, 1 rank and `1x1x2` | identical bit for bit |
-| CUDA Fortran against C++ compiled by `nvc++ -cuda` (experiment), steps 1, 2, 9, 10 | identical bit for bit |
+| CUDA Fortran against C++, both without fused multiply-add ([Verification builds](#verification-builds)) | identical bit for bit |
+| CUDA Fortran against C++ compiled by `nvc++ -cuda` ([Verification builds](#verification-builds)) | identical bit for bit |
 | CUDA Fortran against C++ compiled by `nvcc` (the build of this backend) | differ from step 1 by a few units in the last place (below) |
 
 With the default flags the two compilers contract different multiplications
@@ -227,6 +230,74 @@ most `4.4e-9` in relative terms (`128^3`) and `3.4e-9` (`256^3`), and the
 fitted viscosity by `5.8e-9` and `7.3e-9`. The two-rank results are those of
 one rank, for both backends.
 
+## Verification builds
+
+Two kinds of builds, which are not supported for production runs, verify the
+port: they show that the C++ kernel performs the operations of the CUDA
+Fortran kernel in the same order, so that the only difference of the `nvcc`
+build is the rounding of its fused multiply-adds. Both are made with `make`
+variables on the command line, without editing a file; the configuration of
+the [Scope](#scope) is set in `defines.h` as for the supported builds. The
+default and `cuda_cpp` builds are not affected.
+
+**Without fused multiply-add**, the two backends:
+
+```bash
+make clean
+make nvfortran-mpi GPUCC=80 LBFAST_RELEASE_GPU_OPTS=lineinfo,ptxinfo,maxregcount:64,nofma
+mv main.x main_fortran_nofma.x
+make clean
+make nvfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp \
+  LBFAST_RELEASE_GPU_OPTS=lineinfo,ptxinfo,maxregcount:64,nofma \
+  LBFAST_NVCC_RELEASE_GPU_OPTS="-lineinfo -Xptxas -v -maxrregcount=64 --fmad=false"
+mv main.x main_cpp_nofma.x
+```
+
+The first variable adds `nofma` to the `-gpu` options of every CUDA Fortran
+and OpenACC source, in both builds; the second adds `--fmad=false` to `nvcc`.
+The two executables must give the same bits.
+
+**The C++ backend compiled by `nvc++`**, the C++ compiler of the HPC SDK,
+which contracts multiply-adds as `nvfortran` does:
+
+```bash
+make clean
+make nvfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp NVCC=nvc++ NVCC_ARCH= \
+  LBFAST_NVCC_FLAGS="-std=c++17 -cuda" \
+  LBFAST_NVCC_RELEASE_GPU_OPTS="-gpu=cc80,lineinfo,ptxinfo,maxregcount:64"
+```
+
+It must give the bits of the default CUDA Fortran build, with fused
+multiply-add on in both. Replace `80` by the compute capability of the GPU.
+
+To compare two executables, run the same deck with `lwriterestart = .true.`
+and `lrestart_full = .true.` and compare the files `output/restart.raw`, which
+hold all moments after the last two steps, with
+`python3 tests/restart_v2.py compare A B`: every array and the mask must be
+identical; the trailers differ in build bit 16 when the files come from the
+two backends ([Restart](#restart)).
+
+What these builds have been checked on (A30, NVHPC 24.3, CUDA 12.3, `make`
+builds only; all ten moment fields of both buffers at every interior node, and
+the solid mask):
+
+| Builds compared | Case | States compared | Ranks | Result | Jobs |
+|---|---|---|---|---|---|
+| CUDA Fortran and C++ (`nvcc`), both without fused multiply-add | Taylor-Green `128^3` | after steps 1 and 2 | 1 | identical | 1371572, 1371573, 1371590 |
+| same | same | after steps 9 and 10, without and with a body force | 1 | identical | same |
+| same | same | after steps 9 and 10, without body force | `1x1x2` | identical | same |
+| CUDA Fortran (default) and C++ compiled by `nvc++` | Taylor-Green `128^3` | after steps 1 and 2, and after steps 9 and 10, without body force | 1 | identical | 1371573, 1371590 |
+
+The builds of job 1371590 are made with the commands above; jobs 1371572 and
+1371573 obtained the same flags by editing a copy of `lbfast_build.mk` and of
+the `Makefile` rule. Not covered: these builds on two ranks with `nvc++`, with
+a body force with `nvc++`, runs longer than 10 steps, other lattices or
+precisions, CMake builds, other GPUs or compiler versions. The SASS
+instruction counts of [Verification](#verification) come from jobs 1371573
+and 1371577. The restart file does not tell these builds apart from the
+supported build of the same backend ([`RESTART.md`](RESTART.md), section 2):
+do not use them to continue production checkpoints.
+
 ## Restart
 
 A restart file records the backend that wrote it in build bit 16
@@ -245,6 +316,23 @@ line and a warning. Files of the CUDA Fortran backend, including those written
 before the C++ backend existed, have the bit clear and continue exactly with
 the default build. The file records the backend, not the compiler or its
 options ([`RESTART.md`](RESTART.md), section 2).
+
+Checked on the Taylor-Green vortex `64^3`, D3Q19 single precision, 104 + 96
+steps against 200 uninterrupted steps, on one rank and on `1x1x2` (the same
+grid for the writer and the reader), plain builds, jobs 1371587 (`1ce93e9`,
+before the check) and 1371589 (`a81d9a7`):
+
+| Continuation | Before the check | With the check |
+|---|---|---|
+| CUDA Fortran file, CUDA Fortran build; C++ file, C++ build | exact; restart file and `taylorgreen.dat` byte-identical to the uninterrupted run | the same |
+| CUDA Fortran file, C++ build, and the reverse | loaded as exact; the final state differs from the uninterrupted run of either backend | refused (X4c, exit status 2, run directory unchanged); with `lrestart_exact = .false.` continued after the X4c line and the warning |
+| file of `ce12305` (before the backend existed), default build | exact; byte-identical to the uninterrupted runs of `ce12305` and of this build | the same |
+| file of `ce12305`, C++ build | loaded as exact | refused (X4c) |
+| file of this default build, `ce12305` build | exact; byte-identical | the same |
+| C++ file, `ce12305` build | loaded as exact | refused by the old code with `build options differ:` and no name (it knows bits 0-15 only) |
+
+Repeat controls (two uninterrupted runs of each build) are byte-identical, and
+the uninterrupted runs of `ce12305` and of this default build are byte-identical.
 
 ## Performance
 
