@@ -69,7 +69,8 @@ HASH_P = 2 ** 31 - 1
 BUILD_BITS = ["TWOCOMPONENT", "DENSRATIO", "CSF", "INTERNAL_OBSTACLES", "FUSED_MOMENTS",
               "BOUNCE_BACK", "SMAGORINSKI", "REPULSIVE_FLUX", "MONOD", "MULTIHIT",
               "BCPHIFLUX", "HIGHORDER", "BUOYANCY_FORCING", "IMPOSED_PRESSURE_GRADIENT",
-              "WETTABILITY", "LINK_CLOSURE_PATH"]  # bit 15: phase_link_closure path in use
+              "WETTABILITY", "LINK_CLOSURE_PATH",  # bit 15: phase_link_closure path in use
+              "CUDA_CPP_BACKEND"]  # bit 16: LBFAST_BACKEND=cuda_cpp (docs/CUDA_CPP_BACKEND.md)
 
 
 class FormatError(Exception):

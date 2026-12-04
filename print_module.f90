@@ -1373,6 +1373,14 @@ contains
       ! the bit keeps its meaning.
       if(lplc)restart_build_bits=ibset(restart_build_bits,15)
 #endif
+#ifdef LBFAST_CUDA_CPP
+      ! bit 16: the GPU backend of the fused collide-and-stream kernel, set for the C++ CUDA backend
+      ! (LBFAST_BACKEND=cuda_cpp, docs/CUDA_CPP_BACKEND.md). The two backends give the same
+      ! operations rounded differently (nvcc and nvfortran contract multiply-adds differently), so a
+      ! continuation across a switch of the backend is not exact. Files of the CUDA Fortran backend,
+      ! and all files written before the C++ backend existed, have the bit clear.
+      restart_build_bits=ibset(restart_build_bits,16)
+#endif
 
    end function restart_build_bits
 
@@ -1987,13 +1995,13 @@ contains
       character(len=256) :: msg
       character(len=600) :: line
       character(len=:), allocatable :: pre,nex
-      character(len=26), dimension(0:15), parameter :: bitnames=(/ &
+      character(len=26), dimension(0:16), parameter :: bitnames=(/ &
        'TWOCOMPONENT              ','DENSRATIO                 ','CSF                       ', &
        'INTERNAL_OBSTACLES        ','FUSED_MOMENTS             ','BOUNCE_BACK               ', &
        'SMAGORINSKI               ','REPULSIVE_FLUX            ','MONOD                     ', &
        'MULTIHIT                  ','BCPHIFLUX                 ','HIGHORDER                 ', &
        'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               ', &
-       'link-closure path (bit 15)'/)
+       'link-closure path (bit 15)','C++ CUDA backend (bit 16) '/)
 
       ifatal=0
       layout=-1
@@ -2232,12 +2240,31 @@ contains
       endif
       bits=ibclr(bits,15)
       ebits=ibclr(ebits,15)
+      ! bit 16, the GPU backend of the fused kernel (LBFAST_BACKEND): its own message, with the
+      ! backend that continues the file exactly
+      if(btest(bits,16) .neqv. btest(ebits,16))then
+        line='GPU backend of the fused kernel: file '// &
+         trim(merge('cuda_cpp    ','cuda_fortran',btest(bits,16)))//', this build '// &
+         trim(merge('cuda_cpp    ','cuda_fortran',btest(ebits,16)))// &
+         '; the two backends round differently (docs/CUDA_CPP_BACKEND.md): build with '// &
+         'LBFAST_BACKEND='//trim(merge('cuda_cpp    ','cuda_fortran',btest(bits,16)))// &
+         ' to continue exactly'
+        call notexact(trim(line))
+      endif
+      bits=ibclr(bits,16)
+      ebits=ibclr(ebits,16)
       if(bits/=ebits)then
         line='build options differ:'
-        do b=0,15
+        ! bits this build does not know (written by a later version) are named by their number
+        do b=0,30
           if(btest(bits,b) .neqv. btest(ebits,b))then
-            write(line(len_trim(line)+1:),'(1x,a,a,i0,a,i0,a)')trim(bitnames(b)),' (file ', &
-             merge(1,0,btest(bits,b)),', build ',merge(1,0,btest(ebits,b)),'),'
+            if(b <= 16)then
+              write(line(len_trim(line)+1:),'(1x,a,a,i0,a,i0,a)')trim(bitnames(b)),' (file ', &
+               merge(1,0,btest(bits,b)),', build ',merge(1,0,btest(ebits,b)),'),'
+            else
+              write(line(len_trim(line)+1:),'(1x,a,i0,a,i0,a,i0,a)')'build bit ',b,' (file ', &
+               merge(1,0,btest(bits,b)),', build ',merge(1,0,btest(ebits,b)),'),'
+            endif
           endif
         enddo
         k=len_trim(line)
@@ -2529,13 +2556,13 @@ contains
       implicit none
 
       integer :: bits,b,qmask
-      character(len=26), dimension(0:15), parameter :: bitnames=(/ &
+      character(len=26), dimension(0:16), parameter :: bitnames=(/ &
        'TWOCOMPONENT              ','DENSRATIO                 ','CSF                       ', &
        'INTERNAL_OBSTACLES        ','FUSED_MOMENTS             ','BOUNCE_BACK               ', &
        'SMAGORINSKI               ','REPULSIVE_FLUX            ','MONOD                     ', &
        'MULTIHIT                  ','BCPHIFLUX                 ','HIGHORDER                 ', &
        'BUOYANCY_FORCING          ','IMPOSED_PRESSURE_GRADIENT ','WETTABILITY               ', &
-       'link-closure path (bit 15)'/)
+       'link-closure path (bit 15)','C++ CUDA backend (bit 16) '/)
 
       bits=restart_build_bits()
       qmask=0
@@ -2550,7 +2577,10 @@ contains
       ! bit 15, the link-closure path: split runs of an obstacle deck qualified, 1 and 2 ranks (no
       ! state of its own: the node list is rebuilt from the geometry at start-up)
       qmask=ibset(qmask,15)
-      do b=0,15
+      ! bit 16, the C++ CUDA backend: Taylor-Green split runs qualified, 1 and 2 ranks (no state of
+      ! its own: the backend reads and writes the moment buffers of the file)
+      qmask=ibset(qmask,16)
+      do b=0,16
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
       enddo
       if(LATTICE/=27)call q('LATTICE /= 27')

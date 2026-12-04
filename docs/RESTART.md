@@ -61,6 +61,16 @@ layout: the global sums of the phase-mass correction, and the initial kinetic en
 Taylor-Green diagnostic (a mean of per-rank means). Cases without a global reduction in their
 dynamics (Taylor-Green, Lamb drop, Poiseuille) continue bit-identically on another grid as well.
 
+The GPU backend of the fused collide-and-stream kernel is part of the identity of the file (build
+bit 16, section 3): `LBFAST_BACKEND=cuda_fortran` (the default) and `cuda_cpp`
+([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md)) perform the same operations, rounded differently,
+so a continuation across the two backends is refused (X4c) and is a warm start with
+`lrestart_exact = .false.`. The file records the backend, not the compiler or its options: a
+build of the same backend made with another compiler, another compiler version or other
+floating-point options (for example the verification builds of `CUDA_CPP_BACKEND.md`, with
+`nvc++` or without fused multiply-add) is not told apart, and its continuation is exact only if
+its arithmetic is the same.
+
 What the file holds, and why the rest is not needed:
 
 | quantity | in the file | why the continuation is exact |
@@ -130,7 +140,12 @@ setting, not a build option: a switch of the path is refused in both directions 
 phase_link_closure = A in the fluid namelist to continue exactly`. Files written up to `78d8d04`
 have the bit set only when their build had the `PHASE_LINK_CLOSURE` macro (then the link closure,
 by construction), so they keep their meaning: a file of an earlier version continues exactly
-with `phase_link_closure = 0`. Not build bits: the case macros (`TAYLORGREEN`, `LAMBTEST`, `LAPLACE`,
+with `phase_link_closure = 0`. Bit 16 is the GPU backend of the fused kernel: set with
+`LBFAST_BACKEND=cuda_cpp`, clear with `cuda_fortran` and in every file written before the C++
+backend existed, which therefore continue exactly with the default build. A switch of the backend
+is refused in both directions with its own line, `GPU backend of the fused kernel: file A, this
+build B; ...` (X4c). Not build bits: the compiler and its options (section 2); the case macros
+(`TAYLORGREEN`, `LAMBTEST`, `LAPLACE`,
 `CAPILLARYWAVE`, `POISEUILLE`, `TWOPOISEUILLE`), which reach only the initial condition and the
 output; `INTERFACE_INCOMP` (follows `DENSRATIO`); `KARMANN` (geometry, covered by the mask);
 `GPUTILEX/Y/Z` (they change the reduction order of the phase-mass sums, a layout question like the
@@ -195,8 +210,9 @@ failing check prints `RESTART NOT EXACT: ` and:
 |---|---|
 | X1 | `bytes per real: file RB, this build R` |
 | X2, X3 | `storage kind strdb: file A, this build B`; `compute kind db: file A, this build B` |
-| X4 | `build options differ: NAME (file F, build B), ...` |
+| X4 | `build options differ: NAME (file F, build B), ...` (a bit this build does not know, set by a later version, is named `build bit N`) |
 | X4b | `phase closure path at the solids (1 link closure, 0 previous closure): file A, this run B; set phase_link_closure = A in the fluid namelist to continue exactly` (build bit 15) |
+| X4c | `GPU backend of the fused kernel: file A, this build B; the two backends round differently (docs/CUDA_CPP_BACKEND.md): build with LBFAST_BACKEND=A to continue exactly` (build bit 16; A and B are `cuda_fortran` or `cuda_cpp`) |
 | X5 | `lattice: file A, this build B` |
 | X6 | `periodicity pbc_x pbc_y pbc_z: file A B C, input X Y Z` |
 | X7 | `openbc: file A, input B`; `openbc_type_D(K): file A, input B` |
@@ -248,7 +264,8 @@ prints `WARNING: restart: NAME has no restart test: bitwise continuation is stil
 (docs/RESTART.md, admission limits)` for every build bit outside `TWOCOMPONENT`, `DENSRATIO`,
 `CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, bit 15 (the link-closure
 path: split runs of an obstacle deck, 1 and 2 ranks; the node list holds no state and is rebuilt at
-start-up), and for `LATTICE /= 27`, `STRPRC 2`, a
+start-up), bit 16 (the C++ backend: Taylor-Green D3Q19 single-precision split runs, 1 and 2 ranks;
+the backend has no state of its own), and for `LATTICE /= 27`, `STRPRC 2`, a
 build without `ASYNCMPI` and `openbc = 1`.
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one

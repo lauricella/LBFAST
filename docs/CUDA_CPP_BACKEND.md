@@ -227,6 +227,25 @@ most `4.4e-9` in relative terms (`128^3`) and `3.4e-9` (`256^3`), and the
 fitted viscosity by `5.8e-9` and `7.3e-9`. The two-rank results are those of
 one rank, for both backends.
 
+## Restart
+
+A restart file records the backend that wrote it in build bit 16
+([`RESTART.md`](RESTART.md), section 3). The two backends perform the same
+operations rounded differently, so a continuation from a file of the other
+backend is not exact: by default it is refused, in both directions, with
+
+```text
+RESTART NOT EXACT: GPU backend of the fused kernel: file cuda_fortran, this build cuda_cpp;
+the two backends round differently (docs/CUDA_CPP_BACKEND.md): build with
+LBFAST_BACKEND=cuda_fortran to continue exactly
+```
+
+and with `lrestart_exact = .false.` it continues as a warm start, after that
+line and a warning. Files of the CUDA Fortran backend, including those written
+before the C++ backend existed, have the bit clear and continue exactly with
+the default build. The file records the backend, not the compiler or its
+options ([`RESTART.md`](RESTART.md), section 2).
+
 ## Performance
 
 Taylor-Green vortex `256^3`, D3Q19 single precision, `nsteps = 500`, one
