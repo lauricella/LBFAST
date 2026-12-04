@@ -73,6 +73,7 @@ generated `Makefile` would replace the LBFAST one.
 | `LBFAST_MPI` | `ON` | MPI build (`-DMPI`, MPI library). | `nvfortran-mpi` |
 | `LBFAST_NVML` | `OFF` | NVML power monitoring (`-D_NVML`, `nvml_wrapper.c`, `libnvidia-ml`). | `nvfortran-nvml` |
 | `LBFAST_USE_DEFINES_H` | `ON` | Take the macros from `defines.h`; `OFF` takes them from cache variables. | always `defines.h` |
+| `LBFAST_BACKEND` | `cuda_fortran` | GPU backend of the fused kernel: `cuda_fortran` or `cuda_cpp`, the C++ CUDA backend compiled with `nvcc` ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md)). | `LBFAST_BACKEND=...` |
 | `LBFAST_EXTRA_DEFINES` | empty | Further macros for every source, as a list, e.g. `"BOUNCE_BACK;GETPOWER"`. | edit `defines.h` |
 | `LBFAST_EXE_NAME` | `main.x` | Name of the executable. | `main.x` |
 | `LBFAST_OUTPUT_DIR` | build directory | Directory of the executable. | repository root |
