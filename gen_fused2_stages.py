@@ -4,7 +4,10 @@
 fused2_stages.h holds the ten stages of the second-order coefficients, used by fused_LB_kernel and
 fused_LB_kernel_bb and, for D3Q27, also by the high-order kernels fused_LB_kernel_h and
 fused_LB_kernel_bb_h. fusedh_stages.h holds the seventeen stages of the high-order coefficients
-(orders three to six) of D3Q27, used by the high-order kernels.
+(orders three to six) of D3Q27, used by the high-order kernels. backends/common/fused2_stages_c.h
+holds the ten second-order stages in C, for the kernel of the C++ backend
+(backends/cuda/lbfast_fused_cuda.cu); it is written from the same list of operations as
+fused2_stages.h (stage_ops), so the algebra is described once.
 
 The post-collision populations of the second-order model are
 
@@ -92,8 +95,20 @@ def off(i, s):
     """Index expression of the shared buffer along axis i shifted by s: li, li+1 or li-1."""
     return f"l{i}" if s == 0 else (f"l{i}+{s}" if s > 0 else f"l{i}{s}")
 
-def stages(q):
-    """Return the Fortran lines of the ten second-order gather stages of the D3Qq lattice.
+def stage_ops(q):
+    """Return the ten second-order gather stages of the D3Qq lattice as a list of operations.
+
+    This list is the single description of the algebra of the stages: stages() writes it as
+    Fortran for fused2_stages.h and stages_c() as C for backends/common/fused2_stages_c.h, so the
+    two kernels perform the same operations in the same order. Each operation is a tuple:
+      ("stage", n, desc)                    start of stage n (1..10), coefficient desc
+      ("init", weight, slot)                o0 = weight*A(x), the rest direction (stage 1 only)
+      ("pair", l, cl, slot, mag, odd, upd)  pull of the pair (l, l+1): fa = A(x-c_l), fb = A(x+c_l),
+                                            ge = (mag)*(fa+fb) and go = (mag)*(fa-fb) (signs swapped
+                                            for the odd, first-order coefficients), then upd, the
+                                            ordered list of (output moment, sign, "ge" or "go")
+      ("end",)                              end of a stage
+    mag is the list of the factors of the weight, multiplied from left to right.
 
     Stage n+1 gathers slot n+1 of abuf: A0' (zeroth order, including the trace term of A2), the
     first-order coefficients A1 (u, v, w) and the second-order coefficients A2 (pxx, ..., pyz).
@@ -101,52 +116,97 @@ def stages(q):
     1/(2 cs^4) or 1/cs^4 for the diagonal or off-diagonal second-order coefficients.
     """
     c, pw = lattice(q)
-    I = " " * 18
-    out = []
+    ops = []
     for n, (var, desc, kind, ax) in enumerate(STAGES):
-        out.append(f"{I}! stage {n+1} of 10: {desc}")
         ib = n + 1
-        J = I
-        src = f"abuf(li,lj,lk,{ib})"
+        ops.append(("stage", ib, desc))
         # the rest direction contributes only to stage 1, and only to o0, which it initializes
         if n == 0:
-            out.append(f"{J}o0={pw[0]}*{src}")
+            ops.append(("init", pw[0], ib))
         for l in range(1, q, 2):
             cl = c[l]
             b = prod(cl, ax)          # sign of the basis function, 0 if the direction does not contribute
             if b == 0:
                 continue
             if kind == "0":
-                mag = pw[l]
+                mag = [pw[l]]
             elif kind == "1":
-                mag = f"{pw[l]}*{CSSQ_NAME}"
+                mag = [pw[l], CSSQ_NAME]
             elif ax[0] == ax[1]:
-                mag = f"{pw[l]}*HALF*{CSSQ_NAME}*{CSSQ_NAME}"
+                mag = [pw[l], "HALF", CSSQ_NAME, CSSQ_NAME]
             else:
-                mag = f"{pw[l]}*{CSSQ_NAME}*{CSSQ_NAME}"
+                mag = [pw[l], CSSQ_NAME, CSSQ_NAME]
             odd = kind == "1"
+            upd = []
+            for name, idx in EVEN:
+                t = prod(cl, idx)
+                if t:
+                    upd.append((name, "+" if t*b > 0 else "-", "ge"))
+            for name, idx in ODD:
+                t = prod(cl, idx)
+                if t:
+                    upd.append((name, "+" if t*b > 0 else "-", "go"))
+            ops.append(("pair", l, cl, ib, mag, odd, upd))
+        ops.append(("end",))
+    return ops
+
+def stages(q):
+    """Return the Fortran lines of the ten second-order gather stages of the D3Qq lattice: the
+    operations of stage_ops on the shared array abuf(i,j,k,slot)."""
+    I = " " * 18
+    out = []
+    for op in stage_ops(q):
+        if op[0] == "stage":
+            out.append(f"{I}! stage {op[1]} of 10: {op[2]}")
+        elif op[0] == "init":
+            out.append(f"{I}o0={op[1]}*abuf(li,lj,lk,{op[2]})")
+        elif op[0] == "pair":
+            _, l, cl, ib, mag, odd, upd = op
+            src = f"abuf(li,lj,lk,{ib})"
             sa, sb = ("-" if odd else "+"), ("+" if odd else "-")
-            out.append(f"{J}! directions l={l} ({cl[0]},{cl[1]},{cl[2]}) and l={l+1}")
-            out.append(f"{J}fa=abuf({off('i',-cl[0])},{off('j',-cl[1])},{off('k',-cl[2])},{ib})")
-            out.append(f"{J}fb=abuf({off('i',cl[0])},{off('j',cl[1])},{off('k',cl[2])},{ib})")
+            out.append(f"{I}! directions l={l} ({cl[0]},{cl[1]},{cl[2]}) and l={l+1}")
+            out.append(f"{I}fa=abuf({off('i',-cl[0])},{off('j',-cl[1])},{off('k',-cl[2])},{ib})")
+            out.append(f"{I}fb=abuf({off('i',cl[0])},{off('j',cl[1])},{off('k',cl[2])},{ib})")
             # bounce-back: a value pulled from a solid node (bit l or l+1 of isolid) is replaced by the
             # value of this node, with a minus sign for the first-order (odd) coefficients
             own = ("-" if odd else "") + src
             out += ["#ifdef BOUNCE_BACK",
-                    f"{J}if(btest(isolid,{l}))fa={own}",
-                    f"{J}if(btest(isolid,{l+1}))fb={own}",
+                    f"{I}if(btest(isolid,{l}))fa={own}",
+                    f"{I}if(btest(isolid,{l+1}))fb={own}",
                     "#endif"]
-            out.append(f"{J}ge=({mag})*(fa{sa}fb)")
-            out.append(f"{J}go=({mag})*(fa{sb}fb)")
-            for name, idx in EVEN:
-                t = prod(cl, idx)
-                if t:
-                    out.append(f"{J}{name}={name}{'+' if t*b > 0 else '-'}ge")
-            for name, idx in ODD:
-                t = prod(cl, idx)
-                if t:
-                    out.append(f"{J}{name}={name}{'+' if t*b > 0 else '-'}go")
-        out.append("")
+            out.append(f"{I}ge=({'*'.join(mag)})*(fa{sa}fb)")
+            out.append(f"{I}go=({'*'.join(mag)})*(fa{sb}fb)")
+            for name, sign, term in upd:
+                out.append(f"{I}{name}={name}{sign}{term}")
+        else:
+            out.append("")
+    return out
+
+def stages_c(q):
+    """Return the C lines of the ten second-order gather stages of the D3Qq lattice: the
+    operations of stage_ops, in the order and with the parentheses of stages(), on the shared
+    buffer addressed by the macro ABUF(i,j,k,slot) of the including kernel. The weight names
+    (p0, p1, ..., HALF, invcssq) are constants of the kernel in its arithmetic precision.
+    BOUNCE_BACK is not written: the C kernels do not support it yet."""
+    I = " " * 2
+    out = []
+    for op in stage_ops(q):
+        if op[0] == "stage":
+            out.append(f"{I}/* stage {op[1]} of 10: {op[2]} */")
+        elif op[0] == "init":
+            out.append(f"{I}o0={op[1]}*ABUF(li,lj,lk,{op[2]});")
+        elif op[0] == "pair":
+            _, l, cl, ib, mag, odd, upd = op
+            sa, sb = ("-" if odd else "+"), ("+" if odd else "-")
+            out.append(f"{I}/* directions l={l} ({cl[0]},{cl[1]},{cl[2]}) and l={l+1} */")
+            out.append(f"{I}fa=ABUF({off('i',-cl[0])},{off('j',-cl[1])},{off('k',-cl[2])},{ib});")
+            out.append(f"{I}fb=ABUF({off('i',cl[0])},{off('j',cl[1])},{off('k',cl[2])},{ib});")
+            out.append(f"{I}ge=({'*'.join(mag)})*(fa{sa}fb);")
+            out.append(f"{I}go=({'*'.join(mag)})*(fa{sb}fb);")
+            for name, sign, term in upd:
+                out.append(f"{I}{name}={name}{sign}{term};")
+        else:
+            out.append("")
     return out
 
 HEADER = [
@@ -159,16 +219,29 @@ HEADER = [
     "!     sign of the reflected direction.",
 ]
 
+HEADER_C = [
+    "/* backends/common/fused2_stages_c.h: generated by gen_fused2_stages.py, do not edit by hand.",
+    "   Ten gather stages of the second-order fused collide-and-stream kernel of the C backends",
+    "   (backends/cuda/lbfast_fused_cuda.cu), written from the same list of operations as",
+    "   fused2_stages.h and in the same order. All ten post-collision Hermite coefficients of the",
+    "   tile and its halo are in the shared buffer ABUF(i,j,k,slot); stage k adds the contribution",
+    "   of coefficient k from every direction pair (l, l+1) to the output moments: ge to those even",
+    "   in the lattice velocity, go to the odd ones. BOUNCE_BACK is not supported. */",
+]
+
 def main():
-    """Write fused2_stages.h with the stages of the three lattices, selected by LATTICE."""
-    lines = HEADER + ["#if LATTICE == 19"]
-    lines += stages(19)
-    lines.append("#elif LATTICE == 27")
-    lines += stages(27)
-    lines.append("#elif LATTICE == 15")
-    lines += stages(15)
-    lines.append("#endif")
-    open("fused2_stages.h", "w").write("\n".join(lines) + "\n")
+    """Write fused2_stages.h with the stages of the three lattices, selected by LATTICE, and
+    backends/common/fused2_stages_c.h with the same stages in C."""
+    for name, header, render in (("fused2_stages.h", HEADER, stages),
+                                 ("backends/common/fused2_stages_c.h", HEADER_C, stages_c)):
+        lines = header + ["#if LATTICE == 19"]
+        lines += render(19)
+        lines.append("#elif LATTICE == 27")
+        lines += render(27)
+        lines.append("#elif LATTICE == 15")
+        lines += render(15)
+        lines.append("#endif")
+        open(name, "w").write("\n".join(lines) + "\n")
 
 # high-order D3Q27 basis: index k of Minv_mrt, name, exponents of (c_x, c_y, c_z)
 # HIGH also gives the slots 1..17 of abuf filled by the high-order kernels (slot s holds k = s + 9)
