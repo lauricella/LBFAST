@@ -89,8 +89,11 @@ module backend_halo
    integer(c_intptr_t), save :: hb=0
    type(c_ptr), save :: send_seg(26),recv_seg(26)
    integer, save :: nsend=0,nrecv=0,nperiodic=0
-   ! requests of the exchange in progress (backend path)
+   ! requests of the exchange in progress (backend path) and their statuses
    integer, save :: hreqs(2*26),nhreqs=0
+#ifdef MPI
+   integer, save :: hstatus(MPI_STATUS_SIZE,2*26)
+#endif
    ! number of exchanges checked by the poisoning tests
    integer, save :: npoison_before=0,npoison_after=0
 
@@ -351,8 +354,13 @@ contains
       integer(c_int) :: istat
 
 #ifdef MPI
+      ! a status array, as exchange_hfields_wait passes, rather than MPI_STATUSES_IGNORE: under the
+      ! MPI trace of Nsight Systems 2024.1 (nsys -t mpi) a Fortran MPI_Waitall with
+      ! MPI_STATUSES_IGNORE corrupts memory of the run (the next launch of the fused kernel fails
+      ! with invalid arguments), most likely because the trace wrapper writes the statuses into the
+      ! sentinel
       !$acc wait
-      call mpi_waitall(nhreqs,hreqs,MPI_STATUSES_IGNORE,ierr)
+      call mpi_waitall(nhreqs,hreqs,hstatus,ierr)
       !$acc wait
       if(ierr/=MPI_SUCCESS)call doerror(6,'ERROR in the halo exchange of the moments (MPI_Waitall)')
       nhreqs=0
