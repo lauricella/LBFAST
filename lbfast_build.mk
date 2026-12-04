@@ -17,8 +17,11 @@ LBFAST_NVML_F_SOURCES = nvml_interface_module.f90
 # Fortran sources in module dependency order: the Makefile has no
 # inter-module dependencies and compiles them in this order. Files named
 # lb_cuda_*.f90 are CUDA Fortran and get LBFAST_CUDAFLAGS on top of the
-# common flags; the others get -DMPI in MPI builds.
-LBFAST_F_SOURCES = vars_module.f90 mpi_module.f90 profiling_m.f90 \
+# common flags; the others get -DMPI in MPI builds. backend_interface_module.f90
+# (bind(C) interfaces of the C++ backend) is an empty module unless
+# LBFAST_BACKEND=cuda_cpp.
+LBFAST_F_SOURCES = vars_module.f90 backend_interface_module.f90 \
+	mpi_module.f90 profiling_m.f90 \
 	lb_cuda_vars_module.f90 lb_cuda_auxfields_module.f90 \
 	lb_cuda_repulsive_module.f90 lb_cuda_moments_module.f90 \
 	lb_cuda_fused_module.f90 lb_cuda_update_phi_module.f90 \

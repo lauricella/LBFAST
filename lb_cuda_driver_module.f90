@@ -79,81 +79,19 @@ module lb_cuda_driver
 #endif
 #ifdef LBFAST_CUDA_CPP
    use mpi_template, only: pbc_x,pbc_y,pbc_z
+   ! C++ CUDA backend (LBFAST_BACKEND=cuda_cpp, docs/CUDA_CPP_BACKEND.md): the fused kernel is the
+   ! one of backends/cuda/lbfast_fused_cuda.cu, called through the bind(C) interfaces of
+   ! backend_interface_module.f90 (C prototypes in backends/lbfast_backend.h). Arrays are passed by
+   ! reference inside host_data use_device, so the C functions receive the device addresses of the
+   ! Fortran arrays; scalars are passed by value.
+   use backend_interface, only: lbfast_backend_versions,lbfast_fused_lb_setup, &
+    lbfast_fused_lb_launch,lbfast_fused_lb_last_pointers,lbfast_backend_pointer_info, &
+    lbfast_backend_probe_read,lbfast_backend_probe_write
 #endif
 
    implicit none
    
 #ifdef LBFAST_CUDA_CPP
-   ! C++ CUDA backend (LBFAST_BACKEND=cuda_cpp, docs/CUDA_CPP_BACKEND.md): the fused kernel is the
-   ! one of backends/cuda/lbfast_fused_cuda.cu, called through the C interface of
-   ! backends/lbfast_backend.h. Arrays are passed by reference inside host_data use_device, so the
-   ! C functions receive the device addresses of the Fortran arrays; scalars are passed by value.
-   ! The dummies that receive device arrays are assumed-type, type(*), dimension(*) (their element
-   ! type is that of the C prototype): inside host_data the actual arguments carry the device
-   ! attribute of CUDA Fortran, which a typed dummy without it would refuse.
-   interface
-      function lbfast_backend_versions(compiled_version,runtime_version) &
-       bind(C,name='lbfast_backend_versions') result(ierr)
-         import :: c_int
-         integer(c_int) :: compiled_version,runtime_version
-         integer(c_int) :: ierr
-      end function lbfast_backend_versions
-      function lbfast_fused_lb_setup(nbytes_shared) bind(C,name='lbfast_fused_lb_setup') result(ierr)
-         import :: c_int
-         integer(c_int), value :: nbytes_shared
-         integer(c_int) :: ierr
-      end function lbfast_fused_lb_setup
-      function lbfast_fused_lb_launch(isfluid,hfields_in,hfields_out,forces,omega,fx,fy,fz, &
-       nx,ny,nz,nbuff,nxblock,nyblock,nzblock,gridx,gridy,gridz,blockx,blocky,blockz, &
-       nbytes_shared,stream) bind(C,name='lbfast_fused_lb_launch') result(ierr)
-         import :: c_int,c_float,c_intptr_t
-         type(*), dimension(*), intent(in) :: isfluid,hfields_in,forces
-         type(*), dimension(*) :: hfields_out
-         real(c_float), value :: omega,fx,fy,fz
-         integer(c_int), value :: nx,ny,nz,nbuff,nxblock,nyblock,nzblock
-         integer(c_int), value :: gridx,gridy,gridz,blockx,blocky,blockz,nbytes_shared
-         integer(c_intptr_t), value :: stream
-         integer(c_int) :: ierr
-      end function lbfast_fused_lb_launch
-      function lbfast_fused_lb_last_pointers(addresses) bind(C,name='lbfast_fused_lb_last_pointers') &
-       result(ierr)
-         import :: c_int,c_intptr_t
-         integer(c_intptr_t), dimension(4) :: addresses
-         integer(c_int) :: ierr
-      end function lbfast_fused_lb_last_pointers
-      function lbfast_backend_pointer_info(pointer,address,memory_type,device) &
-       bind(C,name='lbfast_backend_pointer_info') result(ierr)
-         import :: c_int,c_intptr_t
-         type(*), dimension(*) :: pointer
-         integer(c_intptr_t) :: address
-         integer(c_int) :: memory_type,device
-         integer(c_int) :: ierr
-      end function lbfast_backend_pointer_info
-      function lbfast_backend_probe_read(field,nfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
-       nzblock,npos,pos,values,isfluid_values,stream) bind(C,name='lbfast_backend_probe_read') &
-       result(ierr)
-         import :: c_int,c_int8_t,c_float,c_intptr_t
-         type(*), dimension(*), intent(in) :: field,isfluid
-         integer(c_int), value :: nfields,nx,ny,nz,nbuff,nxblock,nyblock,nzblock,npos
-         integer(c_int), dimension(*), intent(in) :: pos
-         real(c_float), dimension(*) :: values
-         integer(c_int8_t), dimension(*) :: isfluid_values
-         integer(c_intptr_t), value :: stream
-         integer(c_int) :: ierr
-      end function lbfast_backend_probe_read
-      function lbfast_backend_probe_write(what,field,nfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
-       nzblock,npos,pos,values,isfluid_values,stream) bind(C,name='lbfast_backend_probe_write') &
-       result(ierr)
-         import :: c_int,c_int8_t,c_float,c_intptr_t
-         type(*), dimension(*) :: field,isfluid
-         integer(c_int), value :: what,nfields,nx,ny,nz,nbuff,nxblock,nyblock,nzblock,npos
-         integer(c_int), dimension(*), intent(in) :: pos
-         real(c_float), dimension(*), intent(in) :: values
-         integer(c_int8_t), dimension(*), intent(in) :: isfluid_values
-         integer(c_intptr_t), value :: stream
-         integer(c_int) :: ierr
-      end function lbfast_backend_probe_write
-   end interface
    ! set by cuda_cpp_probe when the environment variable LBFAST_CUDA_CPP_PROBE is 1: fused_LB_cuda
    ! then also checks the addresses received by the launcher at its first call against
    ! cpp_probe_addr, the device addresses of isfluid, hfields_flip, hfields_flop and forces received
