@@ -68,6 +68,8 @@ set_property(CACHE LBFAST_BACKEND PROPERTY STRINGS cuda_fortran cuda_cpp)
 if(NOT LBFAST_BACKEND MATCHES "^(cuda_fortran|cuda_cpp)$")
   message(FATAL_ERROR "LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '${LBFAST_BACKEND}'.")
 endif()
+option(LBFAST_NVTX
+  "NVTX ranges in the host functions of the C++ backend (LBFAST_BACKEND=cuda_cpp), for Nsight Systems, as make LBFAST_NVTX=1" OFF)
 set(LBFAST_OUTPUT_DIR "" CACHE PATH "Directory of the executable (default: the build directory)")
 # compile_commands.json, read by tests/check_build_systems.py and by editors.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -354,6 +356,11 @@ if(LBFAST_BACKEND STREQUAL "cuda_cpp")
   set_source_files_properties(${LBFAST_CUDA_CPP_SOURCES} PROPERTIES
     COMPILE_OPTIONS "${LBFAST_NVCC_FLAGS};${nvcc_gpu_opts}"
     OBJECT_DEPENDS "${cuda_header_deps}")
+  if(LBFAST_NVTX)
+    # header-only NVTX 3 of the CUDA toolkit, which needs libdl
+    set_property(SOURCE ${LBFAST_CUDA_CPP_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS LBFAST_NVTX)
+    target_link_libraries(lbfast PRIVATE ${CMAKE_DL_LIBS})
+  endif()
 endif()
 set_target_properties(lbfast PROPERTIES
   OUTPUT_NAME "${LBFAST_EXE_NAME}"

@@ -41,9 +41,12 @@ LBFAST_HEADERS = defines.h fused2_stages.h fusedh_stages.h \
 # of the build type (LBFAST_RELEASE_OPT or LBFAST_DEBUG_OPT), the GPU options
 # below and the compute capability GPUCC, and are linked with the Fortran
 # objects; LBFAST_CUDA_CPP is then defined for every source.
-LBFAST_CUDA_CPP_SOURCES = backends/cuda/lbfast_fused_cuda.cu
+LBFAST_CUDA_CPP_SOURCES = backends/cuda/lbfast_fused_cuda.cu \
+	backends/cuda/lbfast_halo_cuda.cu
 LBFAST_CUDA_CPP_HEADERS = backends/lbfast_backend.h \
-	backends/common/fused2_stages_c.h
+	backends/common/fused2_stages_c.h \
+	backends/common/lbfast_halo_kernels.h \
+	backends/common/lbfast_halo_desc_check.h
 LBFAST_NVCC_FLAGS = -std=c++17
 LBFAST_NVCC_RELEASE_GPU_OPTS = -lineinfo -Xptxas -v -maxrregcount=64
 LBFAST_NVCC_DEBUG_GPU_OPTS = -G -Xptxas -v -maxrregcount=64

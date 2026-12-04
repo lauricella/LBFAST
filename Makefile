@@ -54,6 +54,19 @@ endif
 # nvcc code generation for GPUCC: all architectures, or the SASS of one
 # compute capability (GPUCC=80: sm_80)
 NVCC_ARCH = $(if $(filter all,$(GPUCC)),-arch=all,-arch=compute_$(GPUCC) -code=sm_$(GPUCC))
+# NVTX ranges in the host functions of the C++ backend, for Nsight Systems
+# (make ... LBFAST_BACKEND=cuda_cpp LBFAST_NVTX=1); off by default. The ranges
+# use the header-only NVTX 3 of the CUDA toolkit, which needs libdl.
+LBFAST_NVTX ?= 0
+ifeq ($(LBFAST_NVTX),1)
+NVTX_DEFS = -DLBFAST_NVTX
+NVTX_LIBS = -ldl
+else ifeq ($(LBFAST_NVTX),0)
+NVTX_DEFS =
+NVTX_LIBS =
+else
+$(error LBFAST_NVTX must be 0 (the default) or 1, not '$(LBFAST_NVTX)')
+endif
 
 # Flag sets composed from lbfast_build.mk
 FREL  = $(LBFAST_RELEASE_OPT) $(LBFAST_FFLAGS) $(BACKEND_DEFS)
@@ -62,8 +75,8 @@ LDREL = $(LBFAST_RELEASE_LINK_OPT) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LI
 FDBG  = $(LBFAST_DEBUG_OPT) $(LBFAST_FFLAGS) $(BACKEND_DEFS)
 GDBG  = -gpu=cc$(GPUCC),$(LBFAST_DEBUG_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
 LDDBG = $(LBFAST_DEBUG_LINK_OPT) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
-NVREL = $(LBFAST_RELEASE_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_RELEASE_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS)
-NVDBG = $(LBFAST_DEBUG_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_DEBUG_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS)
+NVREL = $(LBFAST_RELEASE_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_RELEASE_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
+NVDBG = $(LBFAST_DEBUG_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_DEBUG_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
 
 # Object lists from lbfast_build.mk; lb_cuda_*.o are compiled with FCUDAFLAGS
 C_OBJS      = $(LBFAST_C_SOURCES:.c=.o)
@@ -179,11 +192,11 @@ nvfortran-nvml-mpi: nvml-check
 	EX=$(EXP) BINROOT=$(BINROOT) seqnvml
 
 seq: $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS)
-	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS)
+	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS) $(NVTX_LIBS)
 
 seqnvml: $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS)
 	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS) \
-	-L$(NVML_LIB) -lnvidia-ml
+	-L$(NVML_LIB) -lnvidia-ml $(NVTX_LIBS)
 
 $(C_OBJS): %.o: %.c
 	$(CC) $(CFLAGS) -c $<
