@@ -55,6 +55,9 @@ module integrator_module
 #ifdef TWOCOMPONENT
    use lb_cuda_driver, only : phase_link_closure_cuda
 #endif
+#ifdef LBFAST_CUDA_CPP
+   use lb_cuda_driver, only : cuda_cpp_probe
+#endif
 #endif
    use profiling_m,   only : timer_init,itime_start, &
       startPreprocessingTime,print_timing_partial, &
@@ -321,6 +324,12 @@ contains
 	  if(ldiagnostic)call start_timing2("LB","ex_hfields_wait")
 	  call exchange_hfields_wait(hfields_flip)
 	  if(ldiagnostic)call end_timing2("LB","ex_hfields_wait")	  
+
+#ifdef LBFAST_CUDA_CPP
+      ! interface probe of the C++ backend, only when the environment variable LBFAST_CUDA_CPP_PROBE
+      ! is 1 (docs/CUDA_CPP_BACKEND.md); the state of the run is unchanged
+      call cuda_cpp_probe(hfields_flip,hfields_flop)
+#endif
 
       ! start diagnostic if requested
       if(ldiagnostic)then

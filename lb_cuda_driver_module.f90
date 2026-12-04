@@ -2,6 +2,9 @@
 #if !defined(_OPENACC)  
 #error "To use this module the macros _OPENACC should be defined."
 #endif
+#ifdef LBFAST_CUDA_CPP
+#include "backends/lbfast_backend_check.h"
+#endif
 
 
 !------------------------------------------------------------------------------------------------
@@ -74,9 +77,90 @@ module lb_cuda_driver
    use lb_cuda_boundary, only: face_wall_phi_ghost_kernel,face_wall_aux_ghost_kernel, &
     face_wall_n_ghost_kernel
 #endif
+#ifdef LBFAST_CUDA_CPP
+   use mpi_template, only: pbc_x,pbc_y,pbc_z
+#endif
 
    implicit none
    
+#ifdef LBFAST_CUDA_CPP
+   ! C++ CUDA backend (LBFAST_BACKEND=cuda_cpp, docs/CUDA_CPP_BACKEND.md): the fused kernel is the
+   ! one of backends/cuda/lbfast_fused_cuda.cu, called through the C interface of
+   ! backends/lbfast_backend.h. Arrays are passed by reference inside host_data use_device, so the
+   ! C functions receive the device addresses of the Fortran arrays; scalars are passed by value.
+   ! The dummies that receive device arrays are assumed-type, type(*), dimension(*) (their element
+   ! type is that of the C prototype): inside host_data the actual arguments carry the device
+   ! attribute of CUDA Fortran, which a typed dummy without it would refuse.
+   interface
+      function lbfast_backend_versions(compiled_version,runtime_version) &
+       bind(C,name='lbfast_backend_versions') result(ierr)
+         import :: c_int
+         integer(c_int) :: compiled_version,runtime_version
+         integer(c_int) :: ierr
+      end function lbfast_backend_versions
+      function lbfast_fused_lb_setup(nbytes_shared) bind(C,name='lbfast_fused_lb_setup') result(ierr)
+         import :: c_int
+         integer(c_int), value :: nbytes_shared
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_setup
+      function lbfast_fused_lb_launch(isfluid,hfields_in,hfields_out,forces,omega,fx,fy,fz, &
+       nx,ny,nz,nbuff,nxblock,nyblock,nzblock,gridx,gridy,gridz,blockx,blocky,blockz, &
+       nbytes_shared,stream) bind(C,name='lbfast_fused_lb_launch') result(ierr)
+         import :: c_int,c_float,c_intptr_t
+         type(*), dimension(*), intent(in) :: isfluid,hfields_in,forces
+         type(*), dimension(*) :: hfields_out
+         real(c_float), value :: omega,fx,fy,fz
+         integer(c_int), value :: nx,ny,nz,nbuff,nxblock,nyblock,nzblock
+         integer(c_int), value :: gridx,gridy,gridz,blockx,blocky,blockz,nbytes_shared
+         integer(c_intptr_t), value :: stream
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_launch
+      function lbfast_fused_lb_last_pointers(addresses) bind(C,name='lbfast_fused_lb_last_pointers') &
+       result(ierr)
+         import :: c_int,c_intptr_t
+         integer(c_intptr_t), dimension(4) :: addresses
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_last_pointers
+      function lbfast_backend_pointer_info(pointer,address,memory_type,device) &
+       bind(C,name='lbfast_backend_pointer_info') result(ierr)
+         import :: c_int,c_intptr_t
+         type(*), dimension(*) :: pointer
+         integer(c_intptr_t) :: address
+         integer(c_int) :: memory_type,device
+         integer(c_int) :: ierr
+      end function lbfast_backend_pointer_info
+      function lbfast_backend_probe_read(field,nfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,npos,pos,values,isfluid_values,stream) bind(C,name='lbfast_backend_probe_read') &
+       result(ierr)
+         import :: c_int,c_int8_t,c_float,c_intptr_t
+         type(*), dimension(*), intent(in) :: field,isfluid
+         integer(c_int), value :: nfields,nx,ny,nz,nbuff,nxblock,nyblock,nzblock,npos
+         integer(c_int), dimension(*), intent(in) :: pos
+         real(c_float), dimension(*) :: values
+         integer(c_int8_t), dimension(*) :: isfluid_values
+         integer(c_intptr_t), value :: stream
+         integer(c_int) :: ierr
+      end function lbfast_backend_probe_read
+      function lbfast_backend_probe_write(what,field,nfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,npos,pos,values,isfluid_values,stream) bind(C,name='lbfast_backend_probe_write') &
+       result(ierr)
+         import :: c_int,c_int8_t,c_float,c_intptr_t
+         type(*), dimension(*) :: field,isfluid
+         integer(c_int), value :: what,nfields,nx,ny,nz,nbuff,nxblock,nyblock,nzblock,npos
+         integer(c_int), dimension(*), intent(in) :: pos
+         real(c_float), dimension(*), intent(in) :: values
+         integer(c_int8_t), dimension(*), intent(in) :: isfluid_values
+         integer(c_intptr_t), value :: stream
+         integer(c_int) :: ierr
+      end function lbfast_backend_probe_write
+   end interface
+   ! set by cuda_cpp_probe when the environment variable LBFAST_CUDA_CPP_PROBE is 1: fused_LB_cuda
+   ! then also checks the addresses received by the launcher at its first call against
+   ! cpp_probe_addr, the device addresses of isfluid, hfields_flip, hfields_flop and forces received
+   ! by the probe
+   logical, save :: lcpp_probe=.false.
+   integer(c_intptr_t), save :: cpp_probe_addr(4)=0
+#endif
 
 contains
 
@@ -1593,10 +1677,36 @@ contains
       integer, parameter :: nbytesf=10*(TILE_DIMx+2)*(TILE_DIMy+2)*(TILE_DIMz+2)*db
 #endif
       logical, save :: lfused_set=.false.
+#ifdef LBFAST_CUDA_CPP
+      integer(c_int) :: ierr_cpp,cver,rver
+      integer(c_intptr_t), save :: probe_addr(4)
+      logical, save :: lfirst_launch=.true.
+#endif
       
 !      if(myrank==0)write(6,*)'step ',step, __LINE__ , __FILE__
       !$acc wait
       istat = cudaDeviceSynchronize
+#ifdef LBFAST_CUDA_CPP
+      ! C++ backend: at the first call, the CUDA version of the backend against the runtime linked by
+      ! nvfortran, the run-time scope (fully periodic domains only so far), then the same setup of
+      ! the shared memory and of the carveout in the backend
+      if(.not. lfused_set)then
+        istat = lbfast_backend_versions(cver,rver)
+        if(myrank==0)then
+          write(6,'(a,i0,a,i0)')'C++ CUDA backend (LBFAST_BACKEND=cuda_cpp): compiled with CUDA ',cver, &
+           ', CUDA runtime ',rver
+          call flush(6)
+        endif
+        if(istat /= cudaSuccess .or. rver < cver)call doerror(6,'the C++ CUDA backend was compiled '// &
+         'with a newer CUDA toolkit than the CUDA runtime linked by nvfortran')
+        if(pbc_x /= 1 .or. pbc_y /= 1 .or. pbc_z /= 1)call doerror(6,'LBFAST_BACKEND=cuda_cpp is '// &
+         'verified only on fully periodic domains (pbc_x = pbc_y = pbc_z = 1); use the default backend')
+        istat = lbfast_fused_lb_setup(int(nbytesf,c_int))
+        if(istat /= cudaSuccess)call doerror(6,'the fused collide-and-stream kernel needs more shared '// &
+         'memory per block than this GPU provides')
+        lfused_set=.true.
+      endif
+#else
       if(.not. lfused_set)then
         ! allow more than 48 KB of dynamic shared memory and prefer the largest shared carveout
 #if defined(HIGHORDER) && (LATTICE == 27) && defined(BOUNCE_BACK)
@@ -1621,7 +1731,19 @@ contains
 #endif
         lfused_set=.true.
       endif
+#endif
 
+#ifdef LBFAST_CUDA_CPP
+      ! C++ backend: the launcher receives the device addresses of the same arrays and the same launch
+      ! configuration, and launches on the default stream of CUDA Fortran; it returns the status of
+      ! cudaGetLastError after the launch
+      !$acc host_data use_device(isfluid,hfields_in,hfields_out,forces)
+      ierr_cpp = lbfast_fused_lb_launch(isfluid,hfields_in,hfields_out,forces,omega,fx,fy,fz, &
+       nx,ny,nz,nbuff,nxblock,nyblock,nzblock,dimGrid%x,dimGrid%y,dimGrid%z, &
+       dimBlock%x,dimBlock%y,dimBlock%z,int(nbytesf,c_int), &
+       int(cudaforGetDefaultStream(),kind=c_intptr_t))
+      !$acc end host_data
+#else
 !$acc host_data use_device(step,iprobe,jprobe,kprobe,flip,flop,nx,ny,nz,coords,isfluid & 
 #ifdef MULTIHIT
 	   !$acc& ,ABCx,ABCy,ABCz &
@@ -1667,6 +1789,7 @@ contains
 	   forces)
 
       !$acc end host_data
+#endif
       ! The GPU power is sampled while the kernel runs (before the synchronization below), once every
       ! stamp_term steps; integrator integrates it over time.
 #if defined(_NVML) && defined(GETPOWER)
@@ -1676,7 +1799,11 @@ contains
 #endif
 
       
+#ifdef LBFAST_CUDA_CPP
+      istat = ierr_cpp
+#else
       istat = cudaGetLastError()         ! or cudaPeekAtLastError
+#endif
       if (istat /= cudaSuccess) then
         if(myrank==0) then
           write(6,*) 'launch error at ', __LINE__, ' file ', __FILE__
@@ -1695,9 +1822,294 @@ contains
       endif
       !$acc wait
       
+#ifdef LBFAST_CUDA_CPP
+      ! interface probe (cuda_cpp_probe): the addresses received by the launcher at its first call
+      ! must be those that the probe received for the same arrays
+      if(lcpp_probe .and. lfirst_launch)then
+        istat = lbfast_fused_lb_last_pointers(probe_addr)
+        call cuda_cpp_probe_launch(probe_addr)
+      endif
+      lfirst_launch=.false.
+#endif
 
       
    end subroutine fused_LB_cuda
+
+#ifdef LBFAST_CUDA_CPP
+   ! Interface probe of the C++ backend (docs/CUDA_CPP_BACKEND.md), run once before the time loop
+   ! when the environment variable LBFAST_CUDA_CPP_PROBE is 1; without it the routine returns at
+   ! once. hfields_a and hfields_b are hfields_flip and hfields_flop, as the integrator passes them
+   ! to fused_LB_cuda at the first step. At eight nodes of the subdomain, interior and halo (corner
+   ! tiles included), it checks with sentinel values that the C functions of the backend receive
+   ! the device addresses of the existing arrays and address them with the Fortran layout, and that
+   ! no field goes through the host:
+   !   1. inside host_data use_device the four arrays (isfluid, hfields_a, hfields_b, forces) reach C
+   !      as device memory of this rank's GPU, at addresses different from the host copies;
+   !   2. reads: the values that a GPU kernel of the backend reads, with the index functions of the
+   !      fused kernel, at all components of the eight nodes of hfields_a, hfields_b, forces and
+   !      isfluid equal bit for bit the values of the host copies (hfields after update host)
+   !      indexed in Fortran;
+   !   3. writes: distinct sentinels written by the backend into hfields_b, forces and isfluid on
+   !      the GPU leave the host copies unchanged, appear at the same Fortran indices after update
+   !      host, and nowhere else (whole arrays compared);
+   !   4. the original values are written back on the GPU by the backend and read back, and the
+   !      host copies of forces and isfluid are restored, so the run continues from its state;
+   !   5. at its first call, the launcher of the fused kernel receives the addresses of point 1
+   !      (cuda_cpp_probe_launch, called by fused_LB_cuda).
+   ! Every rank prints one line per check set; a failure stops the run.
+   subroutine cuda_cpp_probe(hfields_a,hfields_b)
+
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_a,hfields_b
+      integer, parameter :: nnod=8, nph=nnod*nhfields, npf=nnod*nforces
+      integer :: nodes(3,nnod)
+      integer(c_int) :: posh(4,nph),posf(4,npf),posi(4,nnod)
+      real(c_float) :: va(nph),vb(nph),vf(npf),sh(nph),sf(npf),dumf(nph)
+      real(c_float) :: origb(nph),origf(npf)
+      integer(c_int8_t) :: iva(nph),ivb(nph),ivf(npf),ivi(nnod),sisi(nnod),origi(nnod),dumi(nph)
+      integer(c_intptr_t) :: addr(4),hostaddr(4),stream
+      integer(c_int) :: mtype(4),mdev(4),ierr(16)
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: saveb,savef
+      integer(kind=isf), allocatable, dimension(:,:,:) :: savei
+      character(len=16) :: envval
+      integer :: n,m,f,ilen,istatus,myblock,ii,jj,kk
+      integer :: naddr,nra,nrb,nrf,nri,nhost,nsent,nstray,nrest
+      logical :: lok
+
+      envval=' '
+      call get_environment_variable('LBFAST_CUDA_CPP_PROBE',envval,ilen,istatus)
+      if(istatus /= 0 .or. trim(envval) /= '1')return
+      lcpp_probe=.true.
+      stream=int(cudaforGetDefaultStream(),kind=c_intptr_t)
+      ierr=0
+
+      ! eight nodes (i,j,k) of the subdomain, 0 <= i <= nx+1: interior, faces, edges, corners
+      nodes(:,1)=(/1,1,1/)
+      nodes(:,2)=(/nx,ny,nz/)
+      nodes(:,3)=(/0,0,0/)
+      nodes(:,4)=(/nx+1,ny+1,nz+1/)
+      nodes(:,5)=(/0,ny/2,nz+1/)
+      nodes(:,6)=(/nx/2+3,1,nz/)
+      nodes(:,7)=(/nx-1,ny+1,2/)
+      nodes(:,8)=(/5,ny/2+1,nz/2/)
+      do n=1,nnod
+        do f=1,nhfields
+          m=(n-1)*nhfields+f
+          posh(:,m)=(/nodes(1,n),nodes(2,n),nodes(3,n),f/)
+          sh(m)=-real(1000+m,kind=c_float)
+        enddo
+        do f=1,nforces
+          m=(n-1)*nforces+f
+          posf(:,m)=(/nodes(1,n),nodes(2,n),nodes(3,n),f/)
+          sf(m)=-real(5000+m,kind=c_float)
+        enddo
+        posi(:,n)=(/nodes(1,n),nodes(2,n),nodes(3,n),1/)
+        sisi(n)=int(10+n,kind=c_int8_t)
+      enddo
+
+      !$acc wait
+      istat=cudaDeviceSynchronize()
+      ! host copies of the moments from the GPU (they are not used on the host during the run)
+      !$acc update host(hfields_a,hfields_b)
+
+      ! 1. addresses received by C inside host_data use_device
+      !$acc host_data use_device(isfluid,hfields_a,hfields_b,forces)
+      ierr(1)=lbfast_backend_pointer_info(isfluid,addr(1),mtype(1),mdev(1))
+      ierr(2)=lbfast_backend_pointer_info(hfields_a,addr(2),mtype(2),mdev(2))
+      ierr(3)=lbfast_backend_pointer_info(hfields_b,addr(3),mtype(3),mdev(3))
+      ierr(4)=lbfast_backend_pointer_info(forces,addr(4),mtype(4),mdev(4))
+      !$acc end host_data
+      hostaddr(1)=int(loc(isfluid),kind=c_intptr_t)
+      hostaddr(2)=int(loc(hfields_a),kind=c_intptr_t)
+      hostaddr(3)=int(loc(hfields_b),kind=c_intptr_t)
+      hostaddr(4)=int(loc(forces),kind=c_intptr_t)
+      cpp_probe_addr=addr
+      naddr=0
+      do n=1,4
+        ! cudaMemoryTypeDevice = 2
+        if(ierr(n) == 0 .and. mtype(n) == 2 .and. mdev(n) == mydev .and. addr(n) /= hostaddr(n))naddr=naddr+1
+      enddo
+      write(6,'(a,i0,a,i0,a,4(1x,z16),a,4(1x,z16),a,4(1x,i0),a,4(1x,i0))')'cuda_cpp probe rank ',myrank, &
+       ': addresses on GPU device memory of this rank ',naddr,'/4; device',addr,'; host',hostaddr, &
+       '; memory type',mtype,'; device',mdev
+
+      ! 2. reads by the backend against the host copies indexed in Fortran
+      !$acc host_data use_device(isfluid,hfields_a,hfields_b,forces)
+      ierr(5)=lbfast_backend_probe_read(hfields_a,nhfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,nph,posh,va,iva,stream)
+      ierr(6)=lbfast_backend_probe_read(hfields_b,nhfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,nph,posh,vb,ivb,stream)
+      ierr(7)=lbfast_backend_probe_read(forces,nforces,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,npf,posf,vf,ivf,stream)
+      !$acc end host_data
+      nra=0
+      nrb=0
+      nrf=0
+      nri=0
+      do m=1,nph
+        call probe_tile(posh(:,m),myblock,ii,jj,kk)
+        if(same4(va(m),hfields_a(ii,jj,kk,posh(4,m),myblock)))nra=nra+1
+        if(same4(vb(m),hfields_b(ii,jj,kk,posh(4,m),myblock)))nrb=nrb+1
+      enddo
+      do m=1,npf
+        call probe_tile(posf(:,m),myblock,ii,jj,kk)
+        if(same4(vf(m),forces(ii,jj,kk,posf(4,m),myblock)))nrf=nrf+1
+      enddo
+      do n=1,nnod
+        ivi(n)=iva((n-1)*nhfields+1)
+        if(ivi(n) == isfluid(nodes(1,n),nodes(2,n),nodes(3,n)))nri=nri+1
+      enddo
+      ! values on the GPU before the writes, restored at point 4
+      origb=vb
+      origf=vf
+      origi=ivi
+      write(6,'(a,i0,a,8(i0,a))')'cuda_cpp probe rank ',myrank, &
+       ': reads by the backend equal to the host copies: hfields_flip ',nra,'/',nph, &
+       ', hfields_flop ',nrb,'/',nph,', forces ',nrf,'/',npf,', isfluid ',nri,'/',nnod
+
+      ! 3. sentinel writes by the backend on the GPU: hfields_b and forces at all components of the
+      ! eight nodes, isfluid at the eight nodes
+      allocate(saveb,source=hfields_b)
+      allocate(savef,source=forces)
+      allocate(savei,source=isfluid)
+      dumf=0.0_c_float
+      dumi=0_c_int8_t
+      !$acc host_data use_device(isfluid,hfields_b,forces)
+      ierr(8)=lbfast_backend_probe_write(1,hfields_b,nhfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,nph,posh,sh,dumi,stream)
+      ierr(9)=lbfast_backend_probe_write(1,forces,nforces,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,npf,posf,sf,dumi,stream)
+      ierr(10)=lbfast_backend_probe_write(2,forces,nforces,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,nnod,posi,dumf,sisi,stream)
+      !$acc end host_data
+      ! the host copies must still hold their values: the writes went to device memory only
+      nhost=0
+      do m=1,nph
+        call probe_tile(posh(:,m),myblock,ii,jj,kk)
+        if(same4(hfields_b(ii,jj,kk,posh(4,m),myblock),saveb(ii,jj,kk,posh(4,m),myblock)))nhost=nhost+1
+      enddo
+      do m=1,npf
+        call probe_tile(posf(:,m),myblock,ii,jj,kk)
+        if(same4(forces(ii,jj,kk,posf(4,m),myblock),savef(ii,jj,kk,posf(4,m),myblock)))nhost=nhost+1
+      enddo
+      do n=1,nnod
+        if(isfluid(nodes(1,n),nodes(2,n),nodes(3,n)) == savei(nodes(1,n),nodes(2,n),nodes(3,n)))nhost=nhost+1
+      enddo
+      ! after update host the sentinels must be at the Fortran indices of the positions
+      !$acc update host(hfields_b,forces,isfluid)
+      nsent=0
+      do m=1,nph
+        call probe_tile(posh(:,m),myblock,ii,jj,kk)
+        if(same4(hfields_b(ii,jj,kk,posh(4,m),myblock),sh(m)))nsent=nsent+1
+        saveb(ii,jj,kk,posh(4,m),myblock)=sh(m)
+      enddo
+      do m=1,npf
+        call probe_tile(posf(:,m),myblock,ii,jj,kk)
+        if(same4(forces(ii,jj,kk,posf(4,m),myblock),sf(m)))nsent=nsent+1
+        savef(ii,jj,kk,posf(4,m),myblock)=sf(m)
+      enddo
+      do n=1,nnod
+        if(isfluid(nodes(1,n),nodes(2,n),nodes(3,n)) == sisi(n))nsent=nsent+1
+        savei(nodes(1,n),nodes(2,n),nodes(3,n))=sisi(n)
+      enddo
+      ! and nowhere else: the whole arrays against the saved ones with the sentinels put in
+      nstray=count(transfer(hfields_b,0_c_int32_t,size(hfields_b)) /= transfer(saveb,0_c_int32_t,size(saveb)))
+      nstray=nstray+count(transfer(forces,0_c_int32_t,size(forces)) /= transfer(savef,0_c_int32_t,size(savef)))
+      nstray=nstray+count(isfluid /= savei)
+      write(6,'(a,i0,5(a,i0),a)')'cuda_cpp probe rank ',myrank, &
+       ': writes by the backend on the GPU: host copies unchanged before update host ',nhost,'/', &
+       nph+npf+nnod,', sentinels at the Fortran indices after update host ',nsent,'/',nph+npf+nnod, &
+       ', other elements changed ',nstray,' (whole arrays)'
+
+      ! 4. original values back on the GPU through the backend, then read back by the backend; host
+      ! copies: forces and isfluid as before the probe, hfields_b equal to the GPU
+      !$acc host_data use_device(isfluid,hfields_b,forces)
+      ierr(11)=lbfast_backend_probe_write(1,hfields_b,nhfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,nph,posh,origb,dumi,stream)
+      ierr(12)=lbfast_backend_probe_write(1,forces,nforces,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,npf,posf,origf,dumi,stream)
+      ierr(13)=lbfast_backend_probe_write(2,forces,nforces,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,nnod,posi,dumf,origi,stream)
+      ierr(14)=lbfast_backend_probe_read(hfields_b,nhfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,nph,posh,vb,ivb,stream)
+      ierr(15)=lbfast_backend_probe_read(forces,nforces,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+       nzblock,npf,posf,vf,ivf,stream)
+      !$acc end host_data
+      nrest=0
+      do m=1,nph
+        if(same4(vb(m),origb(m)))nrest=nrest+1
+      enddo
+      do m=1,npf
+        if(same4(vf(m),origf(m)))nrest=nrest+1
+      enddo
+      do n=1,nnod
+        if(ivb((n-1)*nhfields+1) == origi(n))nrest=nrest+1
+      enddo
+      do m=1,nph
+        call probe_tile(posh(:,m),myblock,ii,jj,kk)
+        hfields_b(ii,jj,kk,posh(4,m),myblock)=origb(m)
+      enddo
+      do m=1,npf
+        call probe_tile(posf(:,m),myblock,ii,jj,kk)
+        savef(ii,jj,kk,posf(4,m),myblock)=origf(m)
+      enddo
+      do n=1,nnod
+        savei(nodes(1,n),nodes(2,n),nodes(3,n))=origi(n)
+      enddo
+      forces=savef
+      isfluid=savei
+      deallocate(saveb,savef,savei)
+      write(6,'(a,i0,a,i0,a,i0,a,16(1x,i0))')'cuda_cpp probe rank ',myrank, &
+       ': original values back on the GPU ',nrest,'/',nph+npf+nnod,'; status of the C calls',ierr
+      lok=naddr == 4 .and. nra == nph .and. nrb == nph .and. nrf == npf .and. nri == nnod .and. &
+       nhost == nph+npf+nnod .and. nsent == nph+npf+nnod .and. nstray == 0 .and. &
+       nrest == nph+npf+nnod .and. all(ierr == 0)
+      write(6,'(a,i0,a,a)')'cuda_cpp probe rank ',myrank,': interface before the time loop ', &
+       merge('PASS','FAIL',lok)
+      call flush(6)
+      if(.not. lok)call doerror(6,'cuda_cpp probe failed (see the lines above)')
+
+   contains
+
+      ! array block and local indices of the node pos(1:3), as the fused kernel computes them
+      subroutine probe_tile(pos,myblock,ii,jj,kk)
+         integer(c_int), intent(in) :: pos(4)
+         integer, intent(out) :: myblock,ii,jj,kk
+         integer :: xblock,yblock,zblock
+         xblock=(pos(1)+2*TILE_DIMx-1)/TILE_DIMx
+         yblock=(pos(2)+2*TILE_DIMy-1)/TILE_DIMy
+         zblock=(pos(3)+2*TILE_DIMz-1)/TILE_DIMz
+         myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
+         ii=pos(1)-xblock*TILE_DIMx+2*TILE_DIMx
+         jj=pos(2)-yblock*TILE_DIMy+2*TILE_DIMy
+         kk=pos(3)-zblock*TILE_DIMz+2*TILE_DIMz
+      end subroutine probe_tile
+
+      ! bit-for-bit equality of two 4-byte reals
+      logical function same4(x,y)
+         real(c_float), intent(in) :: x,y
+         same4=transfer(x,0_c_int32_t) == transfer(y,0_c_int32_t)
+      end function same4
+
+   end subroutine cuda_cpp_probe
+
+   ! Point 5 of cuda_cpp_probe: the addresses received by the launcher at its first call
+   ! (isfluid, hfields_in, hfields_out, forces) against those received by the probe (isfluid,
+   ! hfields_flip, hfields_flop, forces).
+   subroutine cuda_cpp_probe_launch(addr)
+
+      implicit none
+      integer(c_intptr_t), intent(in) :: addr(4)
+      integer :: nsame
+
+      nsame=count(addr == cpp_probe_addr)
+      write(6,'(a,i0,a,i0,a,a)')'cuda_cpp probe rank ',myrank,': launcher received the probe addresses ', &
+       nsame,'/4 at its first call: ',merge('PASS','FAIL',nsame == 4)
+      call flush(6)
+      if(nsame /= 4)call doerror(6,'cuda_cpp probe failed: the launcher received other addresses')
+
+   end subroutine cuda_cpp_probe_launch
+#endif
    
    ! Phase-field update (TWOCOMPONENT only): explicit step of the phase-field equation,
    !   phi_out = phi_in - u.grad(phi) + tau_diff lap(phi) - sharp_c div(phi (1-phi) n),

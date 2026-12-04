@@ -33,13 +33,37 @@ SHELL=/bin/sh
 # default (change calling: make GPUCC=80)
 GPUCC ?= all
 
+# GPU backend of the fused collide-and-stream kernel (docs/CUDA_CPP_BACKEND.md):
+# cuda_fortran, the default, or cuda_cpp, the C++ CUDA backend of backends/,
+# given on the command line: make nvfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp.
+# cuda_cpp compiles LBFAST_CUDA_CPP_SOURCES with NVCC and defines
+# LBFAST_CUDA_CPP for every source; configurations it does not support stop
+# the build (backends/lbfast_backend_check.h).
+LBFAST_BACKEND ?= cuda_fortran
+NVCC ?= nvcc
+NVCCFLAGS=undefined
+ifeq ($(LBFAST_BACKEND),cuda_cpp)
+BACKEND_DEFS = -DLBFAST_CUDA_CPP
+BACKEND_OBJS = $(LBFAST_CUDA_CPP_SOURCES:.cu=.o)
+else ifeq ($(LBFAST_BACKEND),cuda_fortran)
+BACKEND_DEFS =
+BACKEND_OBJS =
+else
+$(error LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '$(LBFAST_BACKEND)')
+endif
+# nvcc code generation for GPUCC: all architectures, or the SASS of one
+# compute capability (GPUCC=80: sm_80)
+NVCC_ARCH = $(if $(filter all,$(GPUCC)),-arch=all,-arch=compute_$(GPUCC) -code=sm_$(GPUCC))
+
 # Flag sets composed from lbfast_build.mk
-FREL  = $(LBFAST_RELEASE_OPT) $(LBFAST_FFLAGS)
+FREL  = $(LBFAST_RELEASE_OPT) $(LBFAST_FFLAGS) $(BACKEND_DEFS)
 GREL  = -gpu=cc$(GPUCC),$(LBFAST_RELEASE_GPU_OPTS) $(LBFAST_INFO)
 LDREL = $(LBFAST_RELEASE_LINK_OPT) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO)
-FDBG  = $(LBFAST_DEBUG_OPT) $(LBFAST_FFLAGS)
+FDBG  = $(LBFAST_DEBUG_OPT) $(LBFAST_FFLAGS) $(BACKEND_DEFS)
 GDBG  = -gpu=cc$(GPUCC),$(LBFAST_DEBUG_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
 LDDBG = $(LBFAST_DEBUG_LINK_OPT) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
+NVREL = $(LBFAST_RELEASE_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_RELEASE_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS)
+NVDBG = $(LBFAST_DEBUG_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_DEBUG_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS)
 
 # Object lists from lbfast_build.mk; lb_cuda_*.o are compiled with FCUDAFLAGS
 C_OBJS      = $(LBFAST_C_SOURCES:.c=.o)
@@ -66,6 +90,9 @@ all:
 	@echo "                                   "
 	@echo "                                   "
 	@echo "Please examine Makefile for further details "
+	@echo "                                   "
+	@echo "Add LBFAST_BACKEND=cuda_cpp to build the C++ CUDA backend of the"
+	@echo "fused kernel (docs/CUDA_CPP_BACKEND.md); the default is cuda_fortran."
 
 .PHONY: nvml-check
 
@@ -75,6 +102,7 @@ nvfortran:
 	$(MAKE) CC=nvcc \
 	FC=nvfortran \
 	CFLAGS="$(LBFAST_RELEASE_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
 	FCUDAFLAGS="$(FREL) $(LBFAST_CUDAFLAGS) $(GREL) -I$(CURDIR) " \
 	FFLAGS="$(FREL) $(GREL) -I$(CURDIR) " \
 	LDFLAGS="$(LDREL) -I$(CURDIR) -o" \
@@ -85,6 +113,7 @@ nvfortran-debug:
 	$(MAKE) CC=nvcc \
 	FC=nvfortran \
 	CFLAGS="$(LBFAST_DEBUG_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVDBG) -I$(CURDIR) " \
 	FCUDAFLAGS="$(FDBG) $(LBFAST_CUDAFLAGS) $(GDBG) -I$(CURDIR) " \
 	FFLAGS="$(FDBG) $(GDBG) -I$(CURDIR) " \
 	LDFLAGS="$(LDDBG) -I$(CURDIR) -o" \
@@ -95,6 +124,7 @@ nvfortran-mpi:
 	$(MAKE) CC=mpicc \
 	FC=mpif90 \
 	CFLAGS="$(LBFAST_RELEASE_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
 	FCUDAFLAGS="$(FREL) $(LBFAST_CUDAFLAGS) $(GREL) -I$(CURDIR) " \
 	FFLAGS="$(FREL) $(GREL) -DMPI -I$(CURDIR) " \
 	LDFLAGS="$(LDREL) -DMPI -I$(CURDIR) -o" \
@@ -105,6 +135,7 @@ nvfortran-mpi-debug:
 	$(MAKE) CC=mpicc \
 	FC=mpif90 \
 	CFLAGS="$(LBFAST_DEBUG_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVDBG) -I$(CURDIR) " \
 	FCUDAFLAGS="$(FDBG) $(LBFAST_CUDAFLAGS) $(GDBG) -I$(CURDIR) " \
 	FFLAGS="$(FDBG) $(GDBG) -DMPI -I$(CURDIR) " \
 	LDFLAGS="$(LDDBG) -DMPI -I$(CURDIR) -o" \
@@ -127,6 +158,7 @@ nvfortran-nvml: nvml-check
 	$(MAKE) CC=nvcc \
 	FC=nvfortran \
 	CFLAGS="$(LBFAST_RELEASE_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
 	CFLAGSNVML="$(LBFAST_RELEASE_OPT) -I$(NVML_INC) -D_NVML -I$(CURDIR) " \
 	FCUDAFLAGS="$(FREL) $(LBFAST_CUDAFLAGS) $(GREL) -D_NVML -I$(CURDIR) " \
 	FFLAGS="$(FREL) $(GREL) -D_NVML -I$(CURDIR) " \
@@ -138,6 +170,7 @@ nvfortran-nvml-mpi: nvml-check
 	$(MAKE) CC=mpicc \
 	FC=mpif90 \
 	CFLAGS="$(LBFAST_RELEASE_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
 	CFLAGSNVML="$(LBFAST_RELEASE_OPT) -I$(NVML_INC) -D_NVML -I$(CURDIR) " \
 	FCUDAFLAGS="$(FREL) $(LBFAST_CUDAFLAGS) $(GREL) -D_NVML -I$(CURDIR) " \
 	FFLAGS="$(FREL) $(GREL) -D_NVML -DMPI -I$(CURDIR) " \
@@ -145,15 +178,20 @@ nvfortran-nvml-mpi: nvml-check
 	TYPE=seqnvml \
 	EX=$(EXP) BINROOT=$(BINROOT) seqnvml
 
-seq: $(C_OBJS) $(F_OBJS)
-	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(F_OBJS)
+seq: $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS)
+	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS)
 
-seqnvml: $(C_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS)
-	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS) \
+seqnvml: $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS)
+	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS) \
 	-L$(NVML_LIB) -lnvidia-ml
 
 $(C_OBJS): %.o: %.c
 	$(CC) $(CFLAGS) -c $<
+
+ifeq ($(LBFAST_BACKEND),cuda_cpp)
+$(BACKEND_OBJS): %.o: %.cu $(LBFAST_HEADERS) $(LBFAST_CUDA_CPP_HEADERS)
+	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+endif
 
 $(NVML_C_OBJS): %.o: %.c $(LBFAST_HEADERS)
 	$(CC) $(CFLAGSNVML) -c $<
@@ -165,7 +203,7 @@ $(CUDA_OBJS): %.o: %.f90 $(LBFAST_HEADERS)
 	$(FC) $(FCUDAFLAGS) -c $<
 
 clean-all:
-	rm -rf *.mod *.o *.x *.dat *.i
+	rm -rf *.mod *.o *.x *.dat *.i $(LBFAST_CUDA_CPP_SOURCES:.cu=.o)
 
 clean:
-	rm -rf *.mod *.o *.i
+	rm -rf *.mod *.o *.i $(LBFAST_CUDA_CPP_SOURCES:.cu=.o)

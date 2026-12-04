@@ -62,6 +62,12 @@ option(LBFAST_USE_DEFINES_H
 set(LBFAST_EXTRA_DEFINES "" CACHE STRING
   "Additional macros for every source, e.g. BOUNCE_BACK;GETPOWER or NAME=value")
 set(LBFAST_EXE_NAME "main.x" CACHE STRING "Name of the executable")
+set(LBFAST_BACKEND "cuda_fortran" CACHE STRING
+  "GPU backend of the fused collide-and-stream kernel: cuda_fortran (default) or cuda_cpp (docs/CUDA_CPP_BACKEND.md)")
+set_property(CACHE LBFAST_BACKEND PROPERTY STRINGS cuda_fortran cuda_cpp)
+if(NOT LBFAST_BACKEND MATCHES "^(cuda_fortran|cuda_cpp)$")
+  message(FATAL_ERROR "LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '${LBFAST_BACKEND}'.")
+endif()
 set(LBFAST_OUTPUT_DIR "" CACHE PATH "Directory of the executable (default: the build directory)")
 # compile_commands.json, read by tests/check_build_systems.py and by editors.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -102,7 +108,9 @@ foreach(var IN ITEMS LBFAST_C_SOURCES LBFAST_NVML_C_SOURCES LBFAST_NVML_F_SOURCE
     LBFAST_F_SOURCES LBFAST_HEADERS LBFAST_FFLAGS LBFAST_CUDAFLAGS LBFAST_INFO
     LBFAST_LDFLAGS LBFAST_LINK_GPU_OPTS LBFAST_RELEASE_OPT LBFAST_RELEASE_LINK_OPT
     LBFAST_RELEASE_GPU_OPTS LBFAST_DEBUG_OPT LBFAST_DEBUG_LINK_OPT
-    LBFAST_DEBUG_GPU_OPTS LBFAST_DEBUG_CHECKS)
+    LBFAST_DEBUG_GPU_OPTS LBFAST_DEBUG_CHECKS LBFAST_CUDA_CPP_SOURCES
+    LBFAST_CUDA_CPP_HEADERS LBFAST_NVCC_FLAGS LBFAST_NVCC_RELEASE_GPU_OPTS
+    LBFAST_NVCC_DEBUG_GPU_OPTS)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "${var} is missing from lbfast_build.mk")
   endif()
@@ -113,11 +121,34 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   set(link_opt ${LBFAST_DEBUG_LINK_OPT})
   set(gpu_opts ${LBFAST_DEBUG_GPU_OPTS})
   set(checks ${LBFAST_DEBUG_CHECKS})
+  set(nvcc_gpu_opts ${LBFAST_NVCC_DEBUG_GPU_OPTS})
 else()
   set(opt ${LBFAST_RELEASE_OPT})
   set(link_opt ${LBFAST_RELEASE_LINK_OPT})
   set(gpu_opts ${LBFAST_RELEASE_GPU_OPTS})
   set(checks "")
+  set(nvcc_gpu_opts ${LBFAST_NVCC_RELEASE_GPU_OPTS})
+endif()
+
+# C++ CUDA backend (LBFAST_BACKEND=cuda_cpp): its sources are compiled with
+# nvcc, for the compute capability GPUCC, with the optimisation flags of the
+# build type (opt, below) and the nvcc options of lbfast_build.mk, as make
+# does. The executable is linked by nvfortran -cuda, which provides the CUDA
+# runtime, so CMake must not add a second copy of it.
+if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+  if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
+    set(CMAKE_CUDA_COMPILER nvcc)
+  endif()
+  if(GPUCC STREQUAL "all")
+    set(CMAKE_CUDA_ARCHITECTURES all)
+  else()
+    set(CMAKE_CUDA_ARCHITECTURES "${GPUCC}-real")
+  endif()
+  set(CMAKE_CUDA_RUNTIME_LIBRARY None)
+  enable_language(CUDA)
+  foreach(cfg IN ITEMS RELEASE DEBUG RELWITHDEBINFO MINSIZEREL)
+    set(CMAKE_CUDA_FLAGS_${cfg} "")
+  endforeach()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -211,6 +242,9 @@ else()
   endforeach()
   file(CONFIGURE OUTPUT "${LBFAST_CONFIG_HEADER}" CONTENT "${config}" @ONLY)
   list(APPEND config_definitions LBFAST_CMAKE_CONFIG)
+endif()
+if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+  list(APPEND config_definitions LBFAST_CUDA_CPP)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -311,6 +345,16 @@ endforeach()
 
 add_executable(lbfast ${c_sources})
 target_link_libraries(lbfast PRIVATE ${fortran_targets})
+if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+  target_sources(lbfast PRIVATE ${LBFAST_CUDA_CPP_SOURCES})
+  set(cuda_header_deps ${header_deps})
+  foreach(header IN LISTS LBFAST_CUDA_CPP_HEADERS)
+    list(APPEND cuda_header_deps "${CMAKE_CURRENT_SOURCE_DIR}/${header}")
+  endforeach()
+  set_source_files_properties(${LBFAST_CUDA_CPP_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "${LBFAST_NVCC_FLAGS};${nvcc_gpu_opts}"
+    OBJECT_DEPENDS "${cuda_header_deps}")
+endif()
 set_target_properties(lbfast PROPERTIES
   OUTPUT_NAME "${LBFAST_EXE_NAME}"
   SUFFIX ""
@@ -382,7 +426,7 @@ else()
   set(macro_source "${LBFAST_CONFIG_HEADER}")
 endif()
 message(STATUS "LBFAST ${PROJECT_VERSION}: ${CMAKE_BUILD_TYPE}, GPUCC=${GPUCC}, "
-  "MPI=${LBFAST_MPI}, NVML=${LBFAST_NVML}, executable ${LBFAST_EXE_NAME}")
+  "MPI=${LBFAST_MPI}, NVML=${LBFAST_NVML}, backend ${LBFAST_BACKEND}, executable ${LBFAST_EXE_NAME}")
 message(STATUS "LBFAST macros from ${macro_source}")
 if(LBFAST_EXTRA_DEFINES)
   message(STATUS "LBFAST extra macros: ${LBFAST_EXTRA_DEFINES}")
