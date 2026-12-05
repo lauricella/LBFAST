@@ -49,11 +49,12 @@ DROP_WITH_ARGUMENT = {"-o", "-module", "-isystem", "-rpath", "-I", "-L"}
 DROP_PREFIXES = ("-I", "-L", "-l", "-Wl,")
 DROP_EXACT = {"-c", "-pthread"}
 DROP_SUFFIXES = (".o", ".f90", ".c", ".cu", ".so", ".a", ".x")
-# nvcc options that CMake adds to name the language and to pass host options; the code generation
+# nvcc options that CMake adds to name the language and to pass host options (and its options file,
+# which holds the include directories); the code generation
 # option of CMake, --generate-code=arch=compute_CC,code=[sm_CC], is written as make writes it,
 # -arch=compute_CC -code=sm_CC.
 NVCC_DROP_EXACT = {"-forward-unknown-to-host-compiler"}
-NVCC_DROP_PAIRS = {"-x"}
+NVCC_DROP_PAIRS = {"-x", "--options-file"}
 
 
 def run(arguments, cwd, log=None):

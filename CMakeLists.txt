@@ -246,8 +246,11 @@ else()
   file(CONFIGURE OUTPUT "${LBFAST_CONFIG_HEADER}" CONTENT "${config}" @ONLY)
   list(APPEND config_definitions LBFAST_CMAKE_CONFIG)
 endif()
+# The macro of the C++ backend, for the Fortran and CUDA sources only, as make gives it (the C
+# helpers get none)
+set(backend_definitions "")
 if(LBFAST_BACKEND STREQUAL "cuda_cpp")
-  list(APPEND config_definitions LBFAST_CUDA_CPP)
+  set(backend_definitions LBFAST_CUDA_CPP)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -352,7 +355,7 @@ foreach(tgt IN LISTS fortran_targets)
   else()
     target_compile_options(${tgt} PRIVATE ${fortran_flags})
   endif()
-  target_compile_definitions(${tgt} PRIVATE ${config_definitions} ${LBFAST_EXTRA_DEFINES})
+  target_compile_definitions(${tgt} PRIVATE ${config_definitions} ${backend_definitions} ${LBFAST_EXTRA_DEFINES})
   if(cuda_fortran_source)
     target_compile_options(${tgt} PRIVATE ${LBFAST_CUDAFLAGS})
   elseif(LBFAST_MPI)
@@ -377,6 +380,7 @@ if(LBFAST_BACKEND STREQUAL "cuda_cpp")
   endforeach()
   set_source_files_properties(${LBFAST_CUDA_CPP_SOURCES} PROPERTIES
     COMPILE_OPTIONS "${LBFAST_NVCC_FLAGS};${nvcc_gpu_opts}"
+    COMPILE_DEFINITIONS "${backend_definitions}"
     OBJECT_DEPENDS "${cuda_header_deps}")
   if(LBFAST_NVTX)
     # header-only NVTX 3 of the CUDA toolkit, which needs libdl
