@@ -68,7 +68,7 @@ module integrator_module
    use lb_cuda_driver, only : phase_link_closure_cuda
 #endif
 #ifdef LBFAST_CUDA_CPP
-   use lb_cuda_driver, only : cuda_cpp_probe,cuda_cpp_default_stream
+   use lb_cuda_driver, only : cuda_cpp_probe
 #endif
 #endif
 #ifdef LBFAST_CUDA_CPP
@@ -143,7 +143,7 @@ contains
       ! C++ backend: hfields_flip, hfields_flop, isfluid, forces and the output arrays rhoprint and
       ! velprint are not in the region; their device allocations belong to the backend context,
       ! created here (backend_fields_module.f90)
-      call fields_setup(cuda_cpp_default_stream())
+      call fields_setup()
       !$acc data copy(step,lx,ly,lz,nx,ny,nz,coords,myoffset,myrank, &
       !$acc& radius,width,center,iprobe,jprobe,kprobe,wettab_r,wettab_b, &
 #else

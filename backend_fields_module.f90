@@ -16,7 +16,7 @@
 ! Life cycle (integrator_module.f90):
 !   fields_setup      before the OpenACC data region, after the initial condition, the isfluid
 !                     halo and the allocation of the output arrays: creates the context on the
-!                     rank's GPU, allocates the fields (forces zero-filled: FUSED_MOMENTS never
+!                     rank's GPU with a non-blocking stream of its own, allocates the fields (forces zero-filled: FUSED_MOMENTS never
 !                     writes it; the output arrays zero), uploads hfields_flip, hfields_flop and
 !                     isfluid (the bytes the data region used to copy in);
 !   fields_loop_mark  at the start and at the end of the time loop: the transfers between the two
@@ -101,11 +101,9 @@ contains
       c=ctx
    end function fields_ctx
 
-   ! Creates the context and the fields, uploads the host state; stream: the stream of the
-   ! context (stream mode 0: the caller's stream)
-   subroutine fields_setup(stream)
+   ! Creates the context, with a stream of its own, and the fields; uploads the host state
+   subroutine fields_setup()
 
-      integer(c_intptr_t), intent(in) :: stream
       type(lbfast_ctx_desc) :: desc
       integer(c_int) :: istat,ids(lbfast_nfields)
       integer :: codes(3),cmin(3),cmax(3),n,ierr
@@ -186,8 +184,11 @@ contains
          desc%nzskip=nzskip
       endif
       desc%stepskip=stepskip
-      desc%stream_mode=0
-      desc%stream=stream
+      ! a non-blocking stream created, owned and destroyed by the context: the fused kernel, the
+      ! output kernel, the transfers and the halo exchange run on it, each function waiting for it
+      ! (and the fused step for the whole device) before it returns
+      desc%stream_mode=1
+      desc%stream=0
       istat=lbfast_ctx_create(desc,ctx)
       if(istat/=0)call fail_status('lbfast_ctx_create',istat)
 
