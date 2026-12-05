@@ -529,7 +529,9 @@ contains
    ! minus free memory of the current device as reported by the OpenACC runtime, so it also
    ! counts memory used by other contexts on the same GPU; fout2 is the total device memory.
    ! The values are not reduced over the MPI ranks. The Makefile builds compile with OpenACC
-   ! and do not define CUDA, so the CUDA branch is not compiled.
+   ! and do not define CUDA, so the CUDA branch is not compiled. With LBFAST_DEVICE_API the
+   ! backend reports the memory of the GPU selected for the rank (backends/lbfast_backend.h,
+   ! "Devices"; also counted: every context on that GPU).
    subroutine get_memory_gpu(fout,fout2)
 
       !***********************************************************************
@@ -541,7 +543,10 @@ contains
       !     last modification July 2018
       !
       !***********************************************************************
-#ifdef _OPENACC
+#if defined(LBFAST_DEVICE_API)
+      use iso_c_binding
+      use backend_interface, only: lbfast_device_memory
+#elif defined(_OPENACC)
 !      use openacc
 #if defined(_OPENACC) && !defined(CRAY)
       use accel_lib
@@ -556,7 +561,9 @@ contains
       real(kind=db), intent(out) :: fout,fout2
       real(kind=db) :: myd(2),myd2(2)
       integer :: istat
-#ifdef _OPENACC
+#if defined(LBFAST_DEVICE_API)
+      integer(c_int64_t) :: myfree, total
+#elif defined(_OPENACC)
       integer(c_size_t) :: myfree, total
 #elif defined(CUDA)
       integer(kind=cuda_count_kind) :: myfree, total
@@ -564,7 +571,12 @@ contains
       integer :: myfree, total
 #endif
 
-#if defined(_OPENACC) && !defined(CRAY)
+#if defined(LBFAST_DEVICE_API)
+      if(lbfast_device_memory(myfree,total)/=0)then
+        myfree=0
+        total=0
+      endif
+#elif defined(_OPENACC) && !defined(CRAY)
       myfree=acc_get_free_memory()
       total=acc_get_memory()
 #elif defined(CUDA)
@@ -725,6 +737,68 @@ contains
       return
 
    end subroutine printDeviceProperties
+#endif
+#ifdef LBFAST_DEVICE_API
+   ! Rank 0 prints ngpus (GPUs per node) and the name, global memory (GiB), vendor and driver of
+   ! the GPU selected for the rank, from the device interface of the backend: the lines of
+   ! printDeviceProperties without OpenACC.
+   subroutine print_device_info(ngpus,iu)
+
+      use iso_c_binding
+      use backend_interface, only: lbfast_device_info,lbfast_device_query,lbfast_device_current
+
+      integer, intent(in) :: ngpus,iu
+      type(lbfast_device_info) :: info
+      integer(c_int) :: dev
+      character(len=255) :: myname,myvendor,mydriver
+
+      if(myrank/=0)return
+      myname=' '
+      myvendor=' '
+      mydriver=' '
+      info%struct_bytes=int(c_sizeof(info),c_int)
+      info%total_memory=0
+      if(lbfast_device_current(dev)==0)then
+        if(lbfast_device_query(dev,info)==0)then
+          myname=ctext(info%name)
+          myvendor=ctext(info%vendor)
+          write(mydriver,'(i0)')info%driver_version
+        endif
+      endif
+      write(iu,907)"                                                                               "
+      write(iu,907)"*****************************GPU FEATURE MONITOR*******************************"
+      write(iu,907)"                                                                               "
+
+      write (iu,900) "Device Number: "      ,ngpus,' per node'
+      write (iu,901) "Device Name: "        ,trim(myname)
+      write (iu,903) "Total Global Memory: ",real(info%total_memory)/(1024.0**3.0)," Gbytes"
+      write (iu,901) "Vendor: "        ,trim(myvendor)
+      write (iu,901) "Driver: "        ,trim(mydriver)
+
+      write(iu,907)"                                                                               "
+      write(iu,907)"*******************************************************************************"
+      write(iu,907)"                                                                               "
+
+900   format (a,i0,a)
+901   format (a,a)
+903   format (a,f16.8,a)
+907   format (a)
+
+   contains
+
+      ! a zero-terminated C text as a Fortran character variable
+      function ctext(c) result(s)
+         character(kind=c_char), dimension(:), intent(in) :: c
+         character(len=255) :: s
+         integer :: k
+         s=' '
+         do k=1,min(size(c),len(s))
+            if(c(k)==c_null_char)exit
+            s(k:k)=c(k)
+         enddo
+      end function ctext
+
+   end subroutine print_device_info
 #endif
 
    ! Fills on the GPU the printed arrays from the moments at the nodes (i*stepskip, j*stepskip,

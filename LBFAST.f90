@@ -28,7 +28,7 @@ program threadsafeLB
    use mpi_template, only : doerror
 #endif
 #ifdef LBFAST_DEVICE_API
-   use mpi_template, only : ndev,mydev,device_report
+   use mpi_template, only : ndev,device_report
 #endif
 #ifdef _OPENACC
    use openacc
@@ -103,9 +103,6 @@ program threadsafeLB
 #ifdef LBFAST_DEVICE_API
    ! GPUs visible to the rank, counted by the backend in start_mpi
    ngpus=ndev
-#ifdef _OPENACC
-   devNum=mydev
-#endif
 #elif defined(_OPENACC)
    devNum=acc_get_device_num(devType)
    ngpus=acc_get_num_devices(devType)

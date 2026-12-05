@@ -118,14 +118,17 @@ module backend_halo
    integer(c_int32_t), parameter :: bits_after=int(z'7FC0BEEF',c_int32_t)
    integer(c_int32_t), parameter :: bits_sentinel=int(z'5EADBEEF',c_int32_t)
 
+#ifdef _OPENACC
    interface
-      ! CUDA stream of an OpenACC queue (C API of the NVIDIA HPC SDK); printed by the probe only
+      ! CUDA stream of an OpenACC queue (C API of the OpenACC runtime of the NVIDIA HPC SDK); printed
+      ! by the probe only, when the OpenACC runtime is linked
       function acc_queue_cuda_stream(async) bind(C,name='acc_get_cuda_stream') result(stream)
          import :: c_long_long,c_ptr
          integer(c_long_long), value :: async
          type(c_ptr) :: stream
       end function acc_queue_cuda_stream
    end interface
+#endif
 
 contains
 
@@ -261,9 +264,13 @@ contains
          endif
          if(lprobe)then
             istat=lbfast_ctx_stream(fields_ctx(),ctx_stream)
+#ifdef _OPENACC
             write(6,'(a,i0,a,i0)')'C++ CUDA backend: CUDA stream of the OpenACC synchronous queue ', &
              transfer(acc_queue_cuda_stream(-1_c_long_long),0_c_intptr_t), &
              ', stream of the backend context ',ctx_stream
+#else
+            write(6,'(a,i0)')'C++ CUDA backend: stream of the backend context ',ctx_stream
+#endif
          endif
          call flush(6)
       endif

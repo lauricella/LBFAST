@@ -41,7 +41,9 @@ module integrator_module
    use prints, only : get_memory_gpu,print_memory_registration_gpu, &
     driver_print_raw_sync,driver_print_raw_sync, &
     init_output,driver_print_vtk_sync,set_dir_out,make_dir_out,restart_validate, &
-#ifdef _OPENACC
+#if defined(LBFAST_DEVICE_API)
+    print_device_info, &
+#elif defined(_OPENACC)
     printdeviceproperties, &
 #endif
     restart_load,write_restart,restart_isfluid_frame,restart_cut_diagnostics, &
@@ -206,7 +208,9 @@ contains
       ! which buffers really have to be kept? All of them are needed!
       !$acc wait
       
-#ifdef _OPENACC
+#if defined(LBFAST_DEVICE_API)
+      call print_device_info(ngpus,6)
+#elif defined(_OPENACC)
       call printDeviceProperties(ngpus,devNum,devType,6)
 #endif
       iframe=0
