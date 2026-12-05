@@ -79,8 +79,10 @@ module integrator_module
            exchange_hfields_intpbc=>halo_hfields_intpbc,exchange_hfields_wait=>halo_hfields_wait, &
            halo_hfields_setup,halo_hfields_finalize,halo_hfields_probe
    ! the device fields belong to a context of the backend (backend_fields_module.f90)
-   use backend_fields, only : fields_setup,fields_finalize,fields_loop_mark
-   use backend_interface, only : lbfast_field_hfields_flip,lbfast_field_hfields_flop
+   use backend_fields, only : fields_setup,fields_finalize,fields_loop_mark,fields_upload,fields_download
+   use backend_interface, only : lbfast_field_hfields_flip,lbfast_field_hfields_flop, &
+           lbfast_transfer_productive
+   use prints, only : restart_other_buffer
 #endif
    use profiling_m,   only : timer_init,itime_start, &
       startPreprocessingTime,print_timing_partial, &
@@ -320,6 +322,12 @@ contains
 #else
          call restart_load(iframe,iframe2D,step0,hfields_flip,hfields_flop)
 #endif
+#ifdef LBFAST_CUDA_CPP
+         ! C++ backend: the loaded state to the device fields (the bytes that restart_load updates
+         ! on the device in the default build)
+         call fields_upload(HF_FLIP,lbfast_transfer_productive)
+         call fields_upload(HF_FLOP,lbfast_transfer_productive)
+#endif
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
          ! restored target: prints the drift of the loaded field; a file without target (declared
          ! warm start): the target is adopted from the loaded field
@@ -368,7 +376,7 @@ contains
 #ifdef LBFAST_CUDA_CPP
       ! interface probe of the C++ backend, only when the environment variable LBFAST_CUDA_CPP_PROBE
       ! is 1 (docs/CUDA_CPP_BACKEND.md); the state of the run is unchanged
-      call cuda_cpp_probe(hfields_flip,hfields_flop)
+      call cuda_cpp_probe()
       ! halo probe, only when LBFAST_CUDA_CPP_HALO_PROBE is 1; the state of the run is restored
       call halo_hfields_probe(lbfast_field_hfields_flip,'hfields_flip')
       call halo_hfields_probe(lbfast_field_hfields_flop,'hfields_flop')
@@ -1168,12 +1176,21 @@ contains
 #ifdef TWOCOMPONENT
             call write_restart(iframe,iframe2D,step,hfields_flip,hfields_flop,phifields_flip,phifields_flop)
 #else      
+#ifdef LBFAST_CUDA_CPP
+            ! C++ backend: host copies of the newest buffer and, when the file holds it, of the other
+            call fields_download(HF_FLIP,lbfast_transfer_productive)
+            if(restart_other_buffer())call fields_download(HF_FLOP,lbfast_transfer_productive)
+#endif
             call write_restart(iframe,iframe2D,step,hfields_flip,hfields_flop)
 #endif
          else
 #ifdef TWOCOMPONENT
             call write_restart(iframe,iframe2D,step,hfields_flop,hfields_flip,phifields_flop,phifields_flip)
 #else      
+#ifdef LBFAST_CUDA_CPP
+            call fields_download(HF_FLOP,lbfast_transfer_productive)
+            if(restart_other_buffer())call fields_download(HF_FLIP,lbfast_transfer_productive)
+#endif
             call write_restart(iframe,iframe2D,step,hfields_flop,hfields_flip)
 #endif
          endif

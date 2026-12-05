@@ -345,6 +345,12 @@ int lbfast_halo_count_field(intptr_t handle, int field, int region, int32_t bits
      field 5, element (i,j,k): 69*2**23 + m(i + 37*j + 1369*k);
      field 6, element (c,i,j,k): 70*2**23 + m(c + 37*i + 1369*j + 50653*k). */
 int lbfast_field_fill(intptr_t ctx, int field, int32_t bits);
+/* lbfast_backend_probe_read and lbfast_backend_probe_write on the fields of the context: field is
+   a buffer of the moments or forces; isfluid is that of the context (what = 2 writes it). */
+int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const int *pos, float *values,
+                            int8_t *isfluid_values);
+int lbfast_field_probe_write(intptr_t ctx, int what, int field, int npos, const int *pos,
+                             const float *values, const int8_t *isfluid_values);
 int lbfast_field_count(intptr_t ctx, int field, int32_t bits, int64_t *count);
 int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismatches);
 

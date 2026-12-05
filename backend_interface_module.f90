@@ -431,6 +431,28 @@ module backend_interface
          integer(c_int) :: ierr
       end function lbfast_field_fill
 
+      function lbfast_field_probe_read(ctx,field,npos,pos,values,isfluid_values) &
+       bind(C,name='lbfast_field_probe_read') result(ierr)
+         import :: c_int,c_intptr_t,c_float,c_int8_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field,npos
+         integer(c_int), dimension(*), intent(in) :: pos
+         real(c_float), dimension(*) :: values
+         integer(c_int8_t), dimension(*) :: isfluid_values
+         integer(c_int) :: ierr
+      end function lbfast_field_probe_read
+
+      function lbfast_field_probe_write(ctx,what,field,npos,pos,values,isfluid_values) &
+       bind(C,name='lbfast_field_probe_write') result(ierr)
+         import :: c_int,c_intptr_t,c_float,c_int8_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: what,field,npos
+         integer(c_int), dimension(*), intent(in) :: pos
+         real(c_float), dimension(*), intent(in) :: values
+         integer(c_int8_t), dimension(*), intent(in) :: isfluid_values
+         integer(c_int) :: ierr
+      end function lbfast_field_probe_write
+
       function lbfast_field_count(ctx,field,bits,count) bind(C,name='lbfast_field_count') result(ierr)
          import :: c_int,c_intptr_t,c_int32_t,c_int64_t
          integer(c_intptr_t), value :: ctx

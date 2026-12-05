@@ -69,7 +69,7 @@ module backend_fields
 
    private
    public :: fields_setup,fields_finalize,fields_loop_mark,fields_ctx,fields_upload,fields_download, &
-    fields_print
+    fields_print,fields_poison_host_again
 
    ! the context and its state
    integer(c_intptr_t), save :: ctx=0
@@ -264,6 +264,15 @@ contains
       if(lreport)call report_memory('after the setup')
 
    end subroutine fields_setup
+
+   ! With LBFAST_CUDA_CPP_FIELDS_POISON=host or both: the host arrays of the moments and of forces
+   ! poisoned again (after a probe that downloaded them)
+   subroutine fields_poison_host_again()
+      if(.not. lpoison_host)return
+      hfields_flip=transfer(bits_poison,1.0_strdb)
+      hfields_flop=transfer(bits_poison,1.0_strdb)
+      forces=transfer(bits_poison,1.0_strdb)
+   end subroutine fields_poison_host_again
 
    ! Allocation of a field (fill mode 0: an upload follows), released on failure
    subroutine alloc(field,fill)

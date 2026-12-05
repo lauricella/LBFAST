@@ -1449,6 +1449,18 @@ contains
 #endif
 
    end subroutine restart_id_list
+#ifdef LBFAST_CUDA_CPP
+
+   ! C++ backend: true when the restart file this run writes holds arrays of the other buffer of the
+   ! moments (ids 2xx, with lrestart_full), whose host copy write_restart then needs
+   logical function restart_other_buffer()
+      implicit none
+      integer :: narr
+      integer, dimension(RESTART_MAX_NARR) :: ids
+      call restart_id_list(narr,ids)
+      restart_other_buffer=any(ids(1:narr)/100==2)
+   end function restart_other_buffer
+#endif
 
    ! Scalar records this run writes, ascending ids, values widened exactly to real64.
    subroutine restart_scalar_list(nscal,sids,svals)
@@ -1757,10 +1769,15 @@ contains
       if(rb==8)allocate(buf8(nx,ny,nz))
 
       ! host copies of the buffers the file holds
+#ifdef LBFAST_CUDA_CPP
+      ! C++ backend: hnew and hold are already host copies: the integrator downloads them from the
+      ! device fields before this call (restart_other_buffer tells whether hold is written)
+#else
       !$acc update host(hnew)
       if(any(ids(1:narr)/100==2))then
         !$acc update host(hold)
       endif
+#endif
 #ifdef TWOCOMPONENT
       !$acc update host(phinew)
       if(any(ids(1:narr)==401))then
@@ -2731,7 +2748,10 @@ contains
         endif
       enddo
 #endif
+#ifndef LBFAST_CUDA_CPP
+      ! (C++ backend: the integrator uploads hflip and hflop to the device fields after this call)
       !$acc update device(hflip,hflop)
+#endif
 #ifdef TWOCOMPONENT
       !$acc update device(phiflip,phiflop)
       !$acc update device(global_phi_sum_ini,global_phi_change)

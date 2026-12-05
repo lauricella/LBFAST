@@ -594,3 +594,45 @@ extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, 
   if (!e) e = transfer(ctx, LBFAST_FIELD_VELPRINT, velprint, vel_bytes, 4, LBFAST_TRANSFER_PRODUCTIVE, 1);
   return e;
 }
+
+/* fields read and written by the interface probe: the moments and forces (tiled) */
+static int probe_field(Ctx *c, int field, const char *what, int *nfields)
+{
+  int e = check_field(c, field, what, true);
+  if (!e) e = check_field(c, LBFAST_FIELD_ISFLUID, what, true);
+  if (e) return e;
+  if (field != LBFAST_FIELD_HFIELDS_FLIP && field != LBFAST_FIELD_HFIELDS_FLOP && field != LBFAST_FIELD_FORCES)
+    return fail(cudaErrorInvalidValue, "device fields: %s of field %d (the moments or forces)", what, field);
+  *nfields = field == LBFAST_FIELD_FORCES ? c->d.nforces : c->d.nhfields;
+  return 0;
+}
+
+extern "C" int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const int *pos, float *values,
+                                       int8_t *isfluid_values)
+{
+  Ctx *c = ctx_of(ctx);
+  int nfields = 0;
+  const int e = probe_field(c, field, "lbfast_field_probe_read", &nfields);
+  if (e) return e;
+  const lbfast_ctx_desc &d = c->d;
+  const int st = lbfast_backend_probe_read(static_cast<const float *>(c->f[field].ptr), nfields,
+                                           static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), d.nx, d.ny,
+                                           d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, npos, pos, values,
+                                           isfluid_values, reinterpret_cast<intptr_t>(c->stream));
+  return st == 0 ? 0 : fail_rt(static_cast<cudaError_t>(st), "device fields: probe read of field %d", field);
+}
+
+extern "C" int lbfast_field_probe_write(intptr_t ctx, int what, int field, int npos, const int *pos,
+                                        const float *values, const int8_t *isfluid_values)
+{
+  Ctx *c = ctx_of(ctx);
+  int nfields = 0;
+  const int e = probe_field(c, field, "lbfast_field_probe_write", &nfields);
+  if (e) return e;
+  const lbfast_ctx_desc &d = c->d;
+  const int st = lbfast_backend_probe_write(what, static_cast<float *>(c->f[field].ptr), nfields,
+                                            static_cast<int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), d.nx, d.ny, d.nz,
+                                            d.nbuff, d.nxblock, d.nyblock, d.nzblock, npos, pos, values,
+                                            isfluid_values, reinterpret_cast<intptr_t>(c->stream));
+  return st == 0 ? 0 : fail_rt(static_cast<cudaError_t>(st), "device fields: probe write (%d) of field %d", what, field);
+}
