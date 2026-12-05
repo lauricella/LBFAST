@@ -176,6 +176,15 @@ if(LBFAST_BACKEND STREQUAL "cuda_cpp")
   foreach(cfg IN ITEMS RELEASE DEBUG RELWITHDEBINFO MINSIZEREL)
     set(CMAKE_CUDA_FLAGS_${cfg} "")
   endforeach()
+  # The Fortran compiler links the executable with the CUDA runtime given explicitly, as make does
+  # (-L<toolkit>/lib64 -lcudart_static -ldl -lrt -lpthread). The implicit link directories and
+  # libraries that CMake detected for the CUDA compiler, those of the toolkit and of the host
+  # compiler of nvcc, are not added: with gfortran and an nvcc whose host compiler is another gcc
+  # (-ccbin), the directories of that gcc come first and give the linker an older libgfortran.
+  foreach(kind IN ITEMS IMPLICIT HOST_IMPLICIT)
+    set(CMAKE_CUDA_${kind}_LINK_DIRECTORIES "")
+    set(CMAKE_CUDA_${kind}_LINK_LIBRARIES "")
+  endforeach()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -319,6 +328,15 @@ if(LBFAST_MPI)
   if(NOT MPI_Fortran_HAVE_F90_MODULE)
     message(FATAL_ERROR "The MPI library found (${MPI_Fortran_COMPILER}) has no Fortran module mpi "
       "usable by ${CMAKE_Fortran_COMPILER}: use an MPI library built with this compiler.")
+  endif()
+  # The compile options of the MPI Fortran wrapper (for instance -fexceptions -pthread of an Open
+  # MPI built with gcc; none with the MPI of the NVIDIA HPC SDK) belong to the Fortran sources, as
+  # with make, where only mpif90 adds them: the C helpers and the CUDA sources of the executable,
+  # which links MPI::MPI_Fortran, must not receive them.
+  get_target_property(mpi_fortran_options MPI::MPI_Fortran INTERFACE_COMPILE_OPTIONS)
+  if(mpi_fortran_options)
+    list(TRANSFORM mpi_fortran_options REPLACE "^(.+)$" "$<$<COMPILE_LANGUAGE:Fortran>:\\1>")
+    set_property(TARGET MPI::MPI_Fortran PROPERTY INTERFACE_COMPILE_OPTIONS "${mpi_fortran_options}")
   endif()
 endif()
 
