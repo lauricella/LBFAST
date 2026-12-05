@@ -142,9 +142,12 @@ contains
 #ifdef LBFAST_CUDA_CPP
       ! C++ backend: hfields_flip, hfields_flop, isfluid, forces and the output arrays rhoprint and
       ! velprint are not in the region; their device allocations belong to the backend context,
-      ! created here (backend_fields_module.f90)
+      ! created here (backend_fields_module.f90). Nor are step, flip and flop: no device code reads
+      ! them and they are not updated on the device, so the copy back at the end of the region would
+      ! overwrite the host values with those of its start (step is read after the loop: steps
+      ! executed, GLUPS, compare_benchmark)
       call fields_setup()
-      !$acc data copy(step,lx,ly,lz,nx,ny,nz,coords,myoffset,myrank, &
+      !$acc data copy(lx,ly,lz,nx,ny,nz,coords,myoffset,myrank, &
       !$acc& radius,width,center,iprobe,jprobe,kprobe,wettab_r,wettab_b, &
 #else
       !$acc data copy(step,lx,ly,lz,nx,ny,nz,coords,myoffset,isfluid,myrank, &
@@ -175,7 +178,11 @@ contains
 	 !$acc& rep_mask,q_th,cosOppT,pwr,A_rep,win, &
 #endif
 #endif
+#ifdef LBFAST_CUDA_CPP
+      !$acc& stepskip,nxskip,nyskip,nzskip, &
+#else
       !$acc& flip,flop,stepskip,nxskip,nyskip,nzskip, &
+#endif
 #ifdef WRITEPRESS
       !$acc& pressprint, &
 #endif
