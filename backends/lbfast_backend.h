@@ -312,6 +312,16 @@ int lbfast_field_device_address(intptr_t ctx, int field, void **address);
 int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, float omega, float fx, float fy,
                          float fz);
 
+/* The output arrays from a buffer of the moments (copy_print of print_module.f90 for the
+   one-component flows of FUSED_MOMENTS): on the GPU, rhoprint(i,j,k) and velprint(1:3,i,j,k) of the
+   output grid from field (LBFAST_FIELD_HFIELDS_FLIP or _FLOP) and isfluid, with the velocity
+   after the moment update at the fluid nodes when moment_update is nonzero (u + 0.5*fx, each
+   operation rounded), into the output fields of the context; then both are downloaded into the
+   host arrays rhoprint and velprint (rho_bytes and vel_bytes: their sizes, those of the fields),
+   as productive transfers. */
+int lbfast_print_moments(intptr_t ctx, int field, int moment_update, float fx, float fy, float fz,
+                         float *rhoprint, int64_t rho_bytes, float *velprint, int64_t vel_bytes);
+
 /* A halo exchange of the moments created from a context: its stream and GPU are those of the
    context, with which it registers (the context cannot be destroyed before it). The functions with
    the suffix _field take the identifier of a buffer of the moments (LBFAST_FIELD_HFIELDS_FLIP or

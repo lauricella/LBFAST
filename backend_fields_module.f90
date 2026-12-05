@@ -6,7 +6,8 @@
 !
 ! Ownership. A backend context (backends/lbfast_backend.h, "Context and device fields") is the only
 ! owner of the device allocations of the fields: the two buffers of the moments hfields_flip and
-! hfields_flop, isfluid and forces. Fortran keeps the host arrays (vars_module.f90), which are the
+! hfields_flop, isfluid, forces and, with output, the output arrays rhoprint and velprint (computed
+! on the GPU by fields_print, copy_print). Fortran keeps the host arrays (vars_module.f90), which are the
 ! data of the initialization, of the input and output and of the restart; they leave the OpenACC
 ! data region of the integrator. Data move only through whole-field transfers by field identifier
 ! (lbfast_field_*, the same values in C and Fortran, compared at the setup), each counted by the
@@ -57,7 +58,7 @@ module backend_fields
    use iso_c_binding
    use vars, only: nx,ny,nz,nxblock,nyblock,nzblock,strdb,isf,printdb,lprint, &
     nxskip,nyskip,nzskip,stepskip,hfields_flip,hfields_flop,isfluid,forces
-   use vars, only: nhfields,nforces
+   use vars, only: nhfields,nforces,rhoprint,velprint,fx,fy,fz
    use mpi_template, only: myrank,mydev,nbuff,doerror
    use backend_interface
 #ifdef MPI
@@ -67,7 +68,8 @@ module backend_fields
    implicit none
 
    private
-   public :: fields_setup,fields_finalize,fields_loop_mark,fields_ctx,fields_upload,fields_download
+   public :: fields_setup,fields_finalize,fields_loop_mark,fields_ctx,fields_upload,fields_download, &
+    fields_print
 
    ! the context and its state
    integer(c_intptr_t), save :: ctx=0
@@ -200,6 +202,11 @@ contains
       desc%nxskip=0
       desc%nyskip=0
       desc%nzskip=0
+      if(lprint)then
+         desc%nxskip=nxskip
+         desc%nyskip=nyskip
+         desc%nzskip=nzskip
+      endif
       desc%stepskip=stepskip
       desc%stream_mode=0
       desc%stream=stream
@@ -216,6 +223,11 @@ contains
          istat=lbfast_field_alloc(ctx,lbfast_field_forces,1_c_int,0_c_int32_t)
       endif
       if(istat/=0)call fail_status('lbfast_field_alloc (forces)',istat,release=.true.)
+      ! the output arrays (with output): written on the GPU by the output kernel, then downloaded
+      if(lprint)then
+         call alloc(lbfast_field_rhoprint,1_c_int)
+         call alloc(lbfast_field_velprint,1_c_int)
+      endif
 
       if(lprobe)call layout_probe()
 
@@ -278,6 +290,12 @@ contains
       case(lbfast_field_forces)
          istat=lbfast_field_upload(ctx,field,forces,nbytes_r(size(forces,kind=c_int64_t)), &
           int(storage_size(forces)/8,c_int),kind)
+      case(lbfast_field_rhoprint)
+         istat=lbfast_field_upload(ctx,field,rhoprint,nbytes_p(size(rhoprint,kind=c_int64_t)), &
+          int(storage_size(rhoprint)/8,c_int),kind)
+      case(lbfast_field_velprint)
+         istat=lbfast_field_upload(ctx,field,velprint,nbytes_p(size(velprint,kind=c_int64_t)), &
+          int(storage_size(velprint)/8,c_int),kind)
       case default
          call doerror(6,'ERROR: fields_upload of a field without a host array')
       end select
@@ -301,6 +319,12 @@ contains
       case(lbfast_field_forces)
          istat=lbfast_field_download(ctx,field,forces,nbytes_r(size(forces,kind=c_int64_t)), &
           int(storage_size(forces)/8,c_int),kind)
+      case(lbfast_field_rhoprint)
+         istat=lbfast_field_download(ctx,field,rhoprint,nbytes_p(size(rhoprint,kind=c_int64_t)), &
+          int(storage_size(rhoprint)/8,c_int),kind)
+      case(lbfast_field_velprint)
+         istat=lbfast_field_download(ctx,field,velprint,nbytes_p(size(velprint,kind=c_int64_t)), &
+          int(storage_size(velprint)/8,c_int),kind)
       case default
          call doerror(6,'ERROR: fields_download of a field without a host array')
       end select
@@ -313,6 +337,27 @@ contains
       integer(c_int64_t) :: b
       b=n*int(storage_size(1.0_strdb)/8,c_int64_t)
    end function nbytes_r
+
+   ! Bytes of n output reals
+   pure function nbytes_p(n) result(b)
+      integer(c_int64_t), intent(in) :: n
+      integer(c_int64_t) :: b
+      b=n*int(storage_size(1.0_printdb)/8,c_int64_t)
+   end function nbytes_p
+
+   ! copy_print of print_module.f90: the output arrays rhoprint and velprint from the buffer of the
+   ! moments field (an identifier), computed on the GPU and downloaded (productive transfers); lupd:
+   ! the velocity after the moment update at the fluid nodes (lprint_moments_update)
+   subroutine fields_print(field,lupd)
+      integer, intent(in) :: field
+      logical, intent(in) :: lupd
+      integer(c_int) :: istat
+      if(.not. lsetup)call doerror(6,'ERROR: fields_print before fields_setup')
+      istat=lbfast_print_moments(ctx,int(field,c_int),merge(1_c_int,0_c_int,lupd),real(fx,c_float), &
+       real(fy,c_float),real(fz,c_float),rhoprint,nbytes_p(size(rhoprint,kind=c_int64_t)),velprint, &
+       nbytes_p(size(velprint,kind=c_int64_t)))
+      if(istat/=0)call fail_status('lbfast_print_moments',istat)
+   end subroutine fields_print
 
    ! Transitional mapping of a field into OpenACC (see the module header)
    subroutine map(field)
@@ -501,7 +546,7 @@ contains
       character(len=300) :: msg
       nbad=0
       do f=1,lbfast_nfields
-         if(f==lbfast_field_rhoprint .or. f==lbfast_field_velprint)cycle
+         if((f==lbfast_field_rhoprint .or. f==lbfast_field_velprint) .and. .not. lprint)cycle
          istat=lbfast_field_info(ctx,f,bytes,elem,mtype,mdev)
          if(istat/=0)call fail_status('lbfast_field_info',istat,release=.true.)
          bad=0
@@ -523,6 +568,12 @@ contains
             allocate(save5,source=forces)
             call codes_tiled(forces,f)
             if(bytes/=nbytes_r(size(forces,kind=c_int64_t)))bad=bad+1
+         case(lbfast_field_rhoprint)
+            call codes_rho(rhoprint)
+            if(bytes/=nbytes_p(size(rhoprint,kind=c_int64_t)))bad=bad+1
+         case(lbfast_field_velprint)
+            call codes_vel(velprint)
+            if(bytes/=nbytes_p(size(velprint,kind=c_int64_t)))bad=bad+1
          end select
          if(mtype/=2 .or. mdev/=mydev)bad=bad+1
          call fields_upload(f,lbfast_transfer_diagnostic)
@@ -551,6 +602,16 @@ contains
             call fields_download(f,lbfast_transfer_diagnostic)
             bad_down=count_bad_tiled(forces,f)
             forces=save5
+         case(lbfast_field_rhoprint)
+            rhoprint=0
+            call fields_download(f,lbfast_transfer_diagnostic)
+            bad_down=count_bad_rho(rhoprint)
+            rhoprint=0
+         case(lbfast_field_velprint)
+            velprint=0
+            call fields_download(f,lbfast_transfer_diagnostic)
+            bad_down=count_bad_vel(velprint)
+            velprint=0
          end select
          bad=bad+bad_down
          if(allocated(save5))deallocate(save5)
@@ -561,6 +622,12 @@ contains
          write(6,'(a)')trim(msg)
          nbad=nbad+bad
       enddo
+      ! the output arrays zero again on the GPU (as at the allocation; the host arrays were zero)
+      if(lprint)then
+         istat=lbfast_field_fill(ctx,lbfast_field_rhoprint,0_c_int32_t)
+         if(istat==0)istat=lbfast_field_fill(ctx,lbfast_field_velprint,0_c_int32_t)
+         if(istat/=0)call fail_status('lbfast_field_fill',istat,release=.true.)
+      endif
       ! forces again zero-filled (or poisoned) on the GPU
       if(lpoison_device)then
          istat=lbfast_field_fill(ctx,lbfast_field_forces,bits_poison)
@@ -625,6 +692,78 @@ contains
          enddo
       enddo
    end function count_bad_tiled
+
+   ! rhoprint(i,j,k): 69*2**23 + modulo(i + 37*j + 1369*k, 2**23)
+   pure function code_rho(i,j,k) result(v)
+      integer, intent(in) :: i,j,k
+      integer(c_int32_t) :: v
+      v=int(69_c_int64_t*8388608_c_int64_t+modulo(int(i,c_int64_t)+37_c_int64_t*j+1369_c_int64_t*k, &
+       8388608_c_int64_t),c_int32_t)
+   end function code_rho
+
+   ! velprint(c,i,j,k): 70*2**23 + modulo(c + 37*i + 1369*j + 50653*k, 2**23)
+   pure function code_vel(c,i,j,k) result(v)
+      integer, intent(in) :: c,i,j,k
+      integer(c_int32_t) :: v
+      v=int(70_c_int64_t*8388608_c_int64_t+modulo(int(c,c_int64_t)+37_c_int64_t*i+1369_c_int64_t*j+ &
+       50653_c_int64_t*k,8388608_c_int64_t),c_int32_t)
+   end function code_vel
+
+   subroutine codes_rho(a)
+      real(kind=printdb), dimension(:,:,:), intent(out) :: a
+      integer :: i,j,k
+      do k=1,size(a,3)
+         do j=1,size(a,2)
+            do i=1,size(a,1)
+               a(i,j,k)=transfer(code_rho(i,j,k),1.0_printdb)
+            enddo
+         enddo
+      enddo
+   end subroutine codes_rho
+
+   function count_bad_rho(a) result(nb)
+      real(kind=printdb), dimension(:,:,:), intent(in) :: a
+      integer(c_int64_t) :: nb
+      integer :: i,j,k
+      nb=0
+      do k=1,size(a,3)
+         do j=1,size(a,2)
+            do i=1,size(a,1)
+               if(transfer(a(i,j,k),0_c_int32_t)/=code_rho(i,j,k))nb=nb+1
+            enddo
+         enddo
+      enddo
+   end function count_bad_rho
+
+   subroutine codes_vel(a)
+      real(kind=printdb), dimension(:,:,:,:), intent(out) :: a
+      integer :: c,i,j,k
+      do k=1,size(a,4)
+         do j=1,size(a,3)
+            do i=1,size(a,2)
+               do c=1,size(a,1)
+                  a(c,i,j,k)=transfer(code_vel(c,i,j,k),1.0_printdb)
+               enddo
+            enddo
+         enddo
+      enddo
+   end subroutine codes_vel
+
+   function count_bad_vel(a) result(nb)
+      real(kind=printdb), dimension(:,:,:,:), intent(in) :: a
+      integer(c_int64_t) :: nb
+      integer :: c,i,j,k
+      nb=0
+      do k=1,size(a,4)
+         do j=1,size(a,3)
+            do i=1,size(a,2)
+               do c=1,size(a,1)
+                  if(transfer(a(c,i,j,k),0_c_int32_t)/=code_vel(c,i,j,k))nb=nb+1
+               enddo
+            enddo
+         enddo
+      enddo
+   end function count_bad_vel
 
    ! isfluid(i,j,k), i from 1-nbuff: mod(i+nbuff + 3*(j+nbuff) + 7*(k+nbuff), 200) - 100
    subroutine codes_isf(a)

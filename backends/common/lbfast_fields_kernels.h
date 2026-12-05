@@ -130,3 +130,52 @@ __global__ void fields_check_print_kernel(const unsigned int *p, int ncomp, int 
   }
   if (c) atomicAdd(bad, c);
 }
+
+/* The output arrays from one buffer of the moments (copy_print of print_module.f90 for the
+   one-component flows of FUSED_MOMENTS): for every node (i,j,k) of the output grid, the subdomain
+   node (ii,jj,kk) = (i,j,k)*stepskip, in tile myblock at the local indices (iii,jjj,kkk);
+     rhoprint(i,j,k)   = h(iii,jjj,kkk,1,myblock)
+     velprint(c,i,j,k) = h(iii,jjj,kkk,1+c,myblock) + 0.5*f_c/1, at the fluid nodes when update is
+                         nonzero (the velocity after the moment update of moments_LB_kernel, which
+                         the fused kernel applies when it reads the node), else h(iii,jjj,kkk,1+c)
+   in single precision, with the operations of the Fortran expression in its order, each rounded
+   (no contraction into a fused multiply-add). */
+__device__ __forceinline__ float fields_vel_update(float h, float f)
+{
+  return __fadd_rn(h, __fdiv_rn(__fmul_rn(0.5f, f), 1.0f));
+}
+
+__global__ void fields_print_kernel(const float *h, const int8_t *isf, float *rho, float *vel, int nxs, int nys,
+                                    int nzs, int stepskip, int nx, int ny, int nbuff, int nxblock, int nxyblock,
+                                    int update, float fx, float fy, float fz)
+{
+  const int64_t n = static_cast<int64_t>(nxs) * nys * nzs;
+  for (int64_t o = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; o < n;
+       o += static_cast<int64_t>(gridDim.x) * blockDim.x) {
+    const int i = static_cast<int>(o % nxs) + 1;
+    const int j = static_cast<int>((o / nxs) % nys) + 1;
+    const int k = static_cast<int>(o / (static_cast<int64_t>(nxs) * nys)) + 1;
+    const int ii = i * stepskip, jj = j * stepskip, kk = k * stepskip;
+    const int xblock = (ii + 2 * TILE_DIMx - 1) / TILE_DIMx;
+    const int yblock = (jj + 2 * TILE_DIMy - 1) / TILE_DIMy;
+    const int zblock = (kk + 2 * TILE_DIMz - 1) / TILE_DIMz;
+    const int myblock = (xblock - 1) + (yblock - 1) * nxblock + (zblock - 1) * nxyblock + 1;
+    const int iii = ii - xblock * TILE_DIMx + 2 * TILE_DIMx;
+    const int jjj = jj - yblock * TILE_DIMy + 2 * TILE_DIMy;
+    const int kkk = kk - zblock * TILE_DIMz + 2 * TILE_DIMz;
+    rho[o] = h[fields_tiled(iii, jjj, kkk, 1, 10, myblock)];
+    const float u = h[fields_tiled(iii, jjj, kkk, 2, 10, myblock)];
+    const float v = h[fields_tiled(iii, jjj, kkk, 3, 10, myblock)];
+    const float w = h[fields_tiled(iii, jjj, kkk, 4, 10, myblock)];
+    const int flag = isf[fields_isf_offset(ii, jj, kk, nx, ny, nbuff)];
+    if (update && (flag == 1 || flag == -1)) {
+      vel[3 * o] = fields_vel_update(u, fx);
+      vel[3 * o + 1] = fields_vel_update(v, fy);
+      vel[3 * o + 2] = fields_vel_update(w, fz);
+    } else {
+      vel[3 * o] = u;
+      vel[3 * o + 1] = v;
+      vel[3 * o + 2] = w;
+    }
+  }
+}

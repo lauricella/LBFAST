@@ -567,3 +567,30 @@ extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, f
   err = cudaDeviceSynchronize();
   return err == cudaSuccess ? 0 : fail_rt(err, "device fields: synchronization after the fused kernel");
 }
+
+extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, float fx, float fy, float fz,
+                                    float *rhoprint, int64_t rho_bytes, float *velprint, int64_t vel_bytes)
+{
+  Ctx *c = ctx_of(ctx);
+  int e = check_field(c, field, "lbfast_print_moments", true);
+  if (!e) e = check_field(c, LBFAST_FIELD_ISFLUID, "lbfast_print_moments", true);
+  if (!e) e = check_field(c, LBFAST_FIELD_RHOPRINT, "lbfast_print_moments", true);
+  if (!e) e = check_field(c, LBFAST_FIELD_VELPRINT, "lbfast_print_moments", true);
+  if (e) return e;
+  if (field != LBFAST_FIELD_HFIELDS_FLIP && field != LBFAST_FIELD_HFIELDS_FLOP)
+    return fail(cudaErrorInvalidValue, "device fields: lbfast_print_moments of field %d, which is not a buffer of the "
+                "moments", field);
+  const lbfast_ctx_desc &d = c->d;
+  const int64_t n = static_cast<int64_t>(d.nxskip) * d.nyskip * d.nzskip;
+  fields_print_kernel<<<blocks_for(n), kThreads, 0, c->stream>>>(
+      static_cast<const float *>(c->f[field].ptr), static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr),
+      static_cast<float *>(c->f[LBFAST_FIELD_RHOPRINT].ptr), static_cast<float *>(c->f[LBFAST_FIELD_VELPRINT].ptr),
+      d.nxskip, d.nyskip, d.nzskip, d.stepskip, d.nx, d.ny, d.nbuff, d.nxblock, d.nxblock * d.nyblock,
+      moment_update, fx, fy, fz);
+  const cudaError_t err = cudaGetLastError();
+  if (err != cudaSuccess) return fail_rt(err, "device fields: launch of the output kernel on field %d", field);
+  /* the downloads wait for the kernel (same stream) and for themselves */
+  e = transfer(ctx, LBFAST_FIELD_RHOPRINT, rhoprint, rho_bytes, 4, LBFAST_TRANSFER_PRODUCTIVE, 1);
+  if (!e) e = transfer(ctx, LBFAST_FIELD_VELPRINT, velprint, vel_bytes, 4, LBFAST_TRANSFER_PRODUCTIVE, 1);
+  return e;
+}

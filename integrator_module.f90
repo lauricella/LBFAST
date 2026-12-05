@@ -139,14 +139,16 @@ contains
       ! back to the host at the end of the region; the MPI buffers in create() are allocated on the
       ! GPU without a copy. Kernels and halo exchanges work on the device copies.
 #ifdef LBFAST_CUDA_CPP
-      ! C++ backend: hfields_flip, hfields_flop, isfluid and forces are not in the region; their
-      ! device allocations belong to the backend context, created here (backend_fields_module.f90)
+      ! C++ backend: hfields_flip, hfields_flop, isfluid, forces and the output arrays rhoprint and
+      ! velprint are not in the region; their device allocations belong to the backend context,
+      ! created here (backend_fields_module.f90)
       call fields_setup(cuda_cpp_default_stream())
       !$acc data copy(step,lx,ly,lz,nx,ny,nz,coords,myoffset,myrank, &
+      !$acc& radius,width,center,iprobe,jprobe,kprobe,wettab_r,wettab_b, &
 #else
       !$acc data copy(step,lx,ly,lz,nx,ny,nz,coords,myoffset,isfluid,myrank, &
-#endif
       !$acc& rhoprint,velprint,radius,width,center,iprobe,jprobe,kprobe,wettab_r,wettab_b, &
+#endif
 	  !$acc& tau1,visc1,rho_r,rho_b,invrho_r,invrho_b,omega,arr_3d, &
       !$acc& intpbc_dir,num_links_pops,links_pops,f_datampi,uwall,udotc,uu, &
       !$acc& f_send_extr,f_recv_extr,openbc,openbc_type_x,openbc_type_y,openbc_type_z, &
@@ -278,7 +280,7 @@ contains
       ! the initial condition (also at a restart, as in the first leg); the benchmark files on
       ! unit 142 are opened here only by a fresh run.
       if(lprint)then
-	     call copy_print(iframe,hfields_flip &
+	     call copy_print(iframe,HF_FLIP &
 #ifdef TWOCOMPONENT	      
 	      ,phifields_flip &
 #endif
@@ -661,7 +663,7 @@ contains
          if(lprint)then 
            if(mod(step,stamp).eq.0 .or. mod(step,stamp2D).eq.0 .or. mod(step,stamp_term).eq.0)then
              if(ldiagnostic)call start_timing2("IO","print")
-	         call copy_print(iframe,hfields_flip &
+	         call copy_print(iframe,HF_FLIP &
 #ifdef TWOCOMPONENT	      
 	          ,phifields_flip &
 #endif
@@ -1004,7 +1006,7 @@ contains
          if(lprint)then 
            if(mod(step,stamp).eq.0 .or. mod(step,stamp2D).eq.0 .or. mod(step,stamp_term).eq.0)then
              if(ldiagnostic)call start_timing2("IO","print")
-	         call copy_print(iframe,hfields_flop &
+	         call copy_print(iframe,HF_FLOP &
 #ifdef TWOCOMPONENT	      
 	          ,phifields_flop &
 #endif

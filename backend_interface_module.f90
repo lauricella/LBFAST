@@ -361,6 +361,18 @@ module backend_interface
          integer(c_int) :: ierr
       end function lbfast_fused_lb_step
 
+      ! the output arrays from a buffer of the moments, computed on the GPU and downloaded
+      function lbfast_print_moments(ctx,field,moment_update,fx,fy,fz,rhoprint,rho_bytes,velprint,vel_bytes) &
+       bind(C,name='lbfast_print_moments') result(ierr)
+         import :: c_int,c_intptr_t,c_float,c_int64_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field,moment_update
+         real(c_float), value :: fx,fy,fz
+         type(*), dimension(*) :: rhoprint,velprint
+         integer(c_int64_t), value :: rho_bytes,vel_bytes
+         integer(c_int) :: ierr
+      end function lbfast_print_moments
+
       ! halo exchange of the moments created from a context; fields by identifier
       function lbfast_halo_create_in(ctx,desc,handle) bind(C,name='lbfast_halo_create_in') result(ierr)
          import :: lbfast_halo_desc,c_int,c_intptr_t

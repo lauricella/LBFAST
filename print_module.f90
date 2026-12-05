@@ -42,6 +42,10 @@ module prints
     lsizes,skip_lsizes,skip_myoffset,skip_gsizes,read_isfluid_parallel, &
     write_file_raw_par_isfluid,read_init_parallel,bcast_world_iarr,barrier_world, &
     restart_abort,sum_world_i8arr,min_world_i8,pbc_x,pbc_y,pbc_z,proc_x,proc_y,proc_z
+#ifdef LBFAST_CUDA_CPP
+   ! C++ backend: the output arrays are computed by the backend from its device fields
+   use backend_fields, only : fields_print
+#endif
 
    implicit none
 
@@ -743,7 +747,12 @@ contains
       implicit none
       
       integer, intent(in) :: iframe
+#ifdef LBFAST_CUDA_CPP
+      ! C++ backend: the identifier of a buffer of the moments in the backend context
+      integer, intent(in) :: hfields_s
+#else
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
+#endif
 #ifdef TWOCOMPONENT
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
 #endif    
@@ -759,6 +768,11 @@ contains
 #ifdef FUSED_MOMENTS
       lupd=lprint_moments_update
 #endif
+#ifdef LBFAST_CUDA_CPP
+      ! C++ backend: the same arrays computed on the GPU by the backend (lbfast_print_moments) from
+      ! the buffer of the moments named by hfields_s, then downloaded into rhoprint and velprint
+      call fields_print(hfields_s,lupd)
+#else
 #ifdef ACCNOKERNELS
 #if defined(DENSRATIO) && defined(TWOCOMPONENT)
 #ifdef WRITEPRESS
@@ -895,6 +909,7 @@ contains
          !$acc update host(rhoprint,velprint)
 #endif
          !$acc wait
+#endif
 
    end subroutine copy_print
 
