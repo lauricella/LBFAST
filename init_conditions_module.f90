@@ -164,6 +164,9 @@ contains
 #else
                  rhophi_loc = 1.0_db
 #endif	
+#else
+                 ! one component: the density is 1 (rhophi_loc was undefined here)
+                 rhophi_loc = 1.0_db
 #endif                
                 tempphi2 = tempphi*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)
 				loc_press = loc_press + tempphi2
