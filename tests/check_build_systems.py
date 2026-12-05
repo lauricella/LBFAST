@@ -7,8 +7,9 @@ separate build directory. The check passes when
 
   1. both compile the same source files;
   2. every source and the link step get the same compiler and the same
-     flags, apart from include paths and module, output and library options,
-     and NVML builds use the same nvml.h and libnvidia-ml;
+     flags, apart from include paths and module, output and library options
+     (for nvcc: the same binary, by its resolved path, and the same host
+     compiler), and NVML builds use the same nvml.h and libnvidia-ml;
   3. with --input, both executables write byte-identical output files,
      including the final RAW fields and the restart file (in the storage
      precision) that the check enables in its copy of the input;
@@ -61,6 +62,18 @@ DROP_SUFFIXES = (".o", ".f90", ".c", ".cu", ".so", ".a", ".x")
 # -arch=compute_CC -code=sm_CC.
 NVCC_DROP_EXACT = {"-forward-unknown-to-host-compiler"}
 NVCC_DROP_PAIRS = {"-x", "--options-file"}
+# nvcc options that name its host compiler, with the compiler as the next token or after "=";
+# compared as one flag "-ccbin=<resolved path>". The nvcc binary itself is compared by its resolved
+# path ("nvcc=<path>"): two toolkits of the same release give the same name.
+NVCC_CCBIN = ("-ccbin", "--compiler-bindir")
+
+
+def resolved(program):
+    found = shutil.which(program) or program
+    try:
+        return str(Path(found).resolve())
+    except OSError:
+        return found
 
 
 def run(arguments, cwd, log=None):
@@ -96,9 +109,22 @@ def normalise(command, link=False):
     compiler = real_compiler(tokens[0])
     flags = []
     skip = False
+    ccbin = False
+    if compiler == "nvcc":
+        flags.append("nvcc=" + resolved(tokens[0]))
     for token in tokens[1:]:
         if skip:
             skip = False
+            continue
+        if ccbin:
+            ccbin = False
+            flags.append("-ccbin=" + resolved(token))
+            continue
+        if compiler == "nvcc" and token in NVCC_CCBIN:
+            ccbin = True
+            continue
+        if compiler == "nvcc" and token.startswith(tuple(c + "=" for c in NVCC_CCBIN)):
+            flags.append("-ccbin=" + resolved(token.split("=", 1)[1]))
             continue
         if token in DROP_WITH_ARGUMENT or (compiler == "nvcc" and token in NVCC_DROP_PAIRS):
             skip = True
