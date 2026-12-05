@@ -329,13 +329,13 @@ if(LBFAST_MPI)
     message(FATAL_ERROR "The MPI library found (${MPI_Fortran_COMPILER}) has no Fortran module mpi "
       "usable by ${CMAKE_Fortran_COMPILER}: use an MPI library built with this compiler.")
   endif()
-  # The compile options of the MPI Fortran wrapper (for instance -fexceptions -pthread of an Open
-  # MPI built with gcc; none with the MPI of the NVIDIA HPC SDK) belong to the Fortran sources, as
-  # with make, where only mpif90 adds them: the C helpers and the CUDA sources of the executable,
-  # which links MPI::MPI_Fortran, must not receive them.
+  # The compile options of the MPI wrappers (for instance -fexceptions -pthread of an Open MPI built
+  # with gcc, which mpif90 and mpicc both add; none with the MPI of the NVIDIA HPC SDK) reach the
+  # Fortran sources and the C helpers, as with make, but not the CUDA sources, which make compiles
+  # with nvcc and no wrapper: the executable links MPI::MPI_Fortran, which would pass them to nvcc.
   get_target_property(mpi_fortran_options MPI::MPI_Fortran INTERFACE_COMPILE_OPTIONS)
   if(mpi_fortran_options)
-    list(TRANSFORM mpi_fortran_options REPLACE "^(.+)$" "$<$<COMPILE_LANGUAGE:Fortran>:\\1>")
+    list(TRANSFORM mpi_fortran_options REPLACE "^(.+)$" "$<$<NOT:$<COMPILE_LANGUAGE:CUDA>>:\\1>")
     set_property(TARGET MPI::MPI_Fortran PROPERTY INTERFACE_COMPILE_OPTIONS "${mpi_fortran_options}")
   endif()
 endif()
