@@ -76,6 +76,11 @@ LBFAST_LDFLAGS = -cuda
 # the backend (make: its library directory CUDA_LIBDIR, CMake: CUDA::cudart_static) and the
 # libraries it needs.
 LBFAST_CUDART_LIBS = -lcudart_static -ldl -lrt -lpthread
+# The C++ run time, for the debug builds of LBFAST_BACKEND=cuda_cpp only: the backend objects that
+# nvcc compiles without optimization (-O0 -g -G) keep the exception tables of their host code, which
+# name the C++ personality routine (__gxx_personality_v0); the optimized objects do not, and their
+# link is left as it is.
+LBFAST_CXX_RUNTIME_LIBS = -lstdc++
 LBFAST_LINK_GPU_OPTS = lineinfo
 
 # Release builds (make nvfortran, nvfortran-mpi, nvfortran-nvml*;

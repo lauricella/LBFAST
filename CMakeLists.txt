@@ -118,7 +118,7 @@ foreach(var IN ITEMS LBFAST_C_SOURCES LBFAST_NVML_C_SOURCES LBFAST_NVML_F_SOURCE
     LBFAST_RELEASE_GPU_OPTS LBFAST_DEBUG_OPT LBFAST_DEBUG_LINK_OPT
     LBFAST_DEBUG_GPU_OPTS LBFAST_DEBUG_CHECKS LBFAST_CUDA_CPP_SOURCES
     LBFAST_CUDA_CPP_HEADERS LBFAST_NVCC_FLAGS LBFAST_NVCC_RELEASE_GPU_OPTS
-    LBFAST_NVCC_DEBUG_GPU_OPTS LBFAST_GNU_FFLAGS LBFAST_GNU_RELEASE_OPT LBFAST_GNU_DEBUG_OPT
+    LBFAST_CXX_RUNTIME_LIBS LBFAST_NVCC_DEBUG_GPU_OPTS LBFAST_GNU_FFLAGS LBFAST_GNU_RELEASE_OPT LBFAST_GNU_DEBUG_OPT
     LBFAST_GNU_DEBUG_CHECKS)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "${var} is missing from lbfast_build.mk")
@@ -455,6 +455,11 @@ if(LBFAST_BACKEND STREQUAL "cuda_cpp")
   find_package(CUDAToolkit REQUIRED)
   target_link_options(lbfast PRIVATE ${fortran_link_opt} ${fortran_checks})
   target_link_libraries(lbfast PRIVATE CUDA::cudart_static)
+  # debug builds: the C++ run time for the exception tables of the unoptimized backend objects
+  # (LBFAST_CXX_RUNTIME_LIBS of lbfast_build.mk, as the debug targets of make)
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_link_libraries(lbfast PRIVATE ${LBFAST_CXX_RUNTIME_LIBS})
+  endif()
 else()
   target_link_options(lbfast PRIVATE
     ${link_opt} ${acc_flags} ${LBFAST_LDFLAGS} "-gpu=cc${GPUCC},${LBFAST_LINK_GPU_OPTS}" ${LBFAST_INFO} ${checks})

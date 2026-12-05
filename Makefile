@@ -57,7 +57,7 @@ HOST_GDBG = $(LBFAST_DEBUG_CHECKS)
 F_SOURCES = $(filter-out lb_cuda_%.f90,$(LBFAST_F_SOURCES))
 CUDA_LIBDIR ?= $(abspath $(shell $(NVCC) --dryrun -c -x cu /dev/null -o /dev/null 2>&1 | sed -n 's/^\#\$$ TOP=//p' | head -1)/lib64)
 LINK_GPU =
-LINK_LIBS = -L$(CUDA_LIBDIR) $(LBFAST_CUDART_LIBS)
+LINK_LIBS = -L$(CUDA_LIBDIR) $(LBFAST_CUDART_LIBS) $(if $(LBFAST_DEBUG_LINK),$(LBFAST_CXX_RUNTIME_LIBS))
 CUDART_CHECK = cudart-check
 else ifeq ($(LBFAST_BACKEND),cuda_fortran)
 BACKEND_DEFS =
@@ -72,6 +72,9 @@ CUDART_CHECK =
 else
 $(error LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '$(LBFAST_BACKEND)')
 endif
+# The debug targets tell their link (the sub-make, through the environment) that it is a debug
+# build: with cuda_cpp it adds the C++ run time (LBFAST_CXX_RUNTIME_LIBS); no effect otherwise.
+nvfortran-debug nvfortran-mpi-debug gfortran-debug gfortran-mpi-debug: export LBFAST_DEBUG_LINK = 1
 # nvcc code generation for GPUCC: all architectures, or the SASS of one
 # compute capability (GPUCC=80: sm_80)
 NVCC_ARCH = $(if $(filter all,$(GPUCC)),-arch=all,-arch=compute_$(GPUCC) -code=sm_$(GPUCC))
