@@ -1,4 +1,4 @@
-# C++ CUDA backend: fused kernel and halo exchange of the moments
+# C++ CUDA backend: fused kernel, halo exchange and device fields
 
 ## Purpose
 
@@ -8,7 +8,7 @@ the Fortran code as the host, which runs the time loop, the MPI exchanges and
 the output, and to move the GPU kernels into C++ backends behind a common C
 interface, as OpenMM does with its CUDA, HIP and OpenCL platforms.
 
-This document describes the first two steps, for one configuration, D3Q19 in
+This document describes the first three steps, for one configuration, D3Q19 in
 single precision, selected with a build option:
 
 1. the second-order fused collide-and-stream kernel `fused_LB_kernel` of
@@ -16,7 +16,12 @@ single precision, selected with a build option:
 2. the halo exchange of the moments: the backend owns the exchange buffers and
    does the packing, unpacking and periodic copies, while Fortran keeps the
    decomposition and the MPI communication
-   ([Halo exchange of the moments](#halo-exchange-of-the-moments)).
+   ([Halo exchange of the moments](#halo-exchange-of-the-moments));
+3. the device fields: a context of the backend owns the device memory of the
+   moments, of `isfluid`, `forces` and of the output arrays, and computes the
+   output arrays; Fortran keeps the host arrays and moves data only through
+   whole-field transfers by identifier, and no OpenACC construct names a field
+   any more ([Device fields](#device-fields)).
 
 The default build still uses CUDA Fortran and is unchanged.
 
@@ -29,12 +34,13 @@ The default build still uses CUDA Fortran and is unchanged.
 | Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`) |
 | Other macros | no `BOUNCE_BACK`, no `SMAGORINSKI` |
 | Tiles | `GPUTILEX = GPUTILEY = GPUTILEZ = 8` |
-| Domain | fully periodic (`pbc_x = pbc_y = pbc_z = 1`) |
-| Ported | `fused_LB_kernel` and its setup (dynamic shared memory, carveout); the halo exchange of the moments (`hfields`): buffers, packing, unpacking, periodic copies |
-| Not ported | every other kernel, the OpenACC data region (the moments stay in it), the other halo exchanges (not used in this configuration, except that of `isfluid`, done on the host) and the output |
+| Domain | fully periodic (`pbc_x = pbc_y = pbc_z = 1`), no solid node (`isfluid = 0`) |
+| Ported | `fused_LB_kernel` and its setup (dynamic shared memory, carveout); the halo exchange of the moments (`hfields`): buffers, packing, unpacking, periodic copies; the device memory of `hfields_flip`, `hfields_flop`, `isfluid`, `forces`, `rhoprint`, `velprint` and their transfers; the output arrays (`copy_print`) |
+| Not ported | every other kernel (compiled, not called in this configuration), the OpenACC data region of the other arrays (scalars, tables, the buffers of the other halo exchanges), the other halo exchanges (not used in this configuration, except that of `isfluid`, done on the host), the writers of the output and of the restart file (host code) |
 
 The build stops for any other configuration (see [Building](#building)), and a
-run that is not fully periodic stops at start-up with a message.
+run that is not fully periodic, or whose `isfluid` has a solid node (for
+instance read from `isfluid.raw`), stops at start-up with a message.
 
 ## Building
 
@@ -115,26 +121,32 @@ cuda_cpp`.
 | `backends/cuda/lbfast_halo_cuda.cu` | Halo exchange: buffers, launches, waits, test functions |
 | `backends/common/lbfast_halo_kernels.h` | Packing, unpacking and periodic-copy kernels, in the subset of CUDA C++ that HIP accepts |
 | `backends/common/lbfast_halo_desc_check.h` | Host check of the descriptor of an exchange |
-| `backend_interface_module.f90` | `bind(C)` interfaces of all the C functions (an empty module without `cuda_cpp`) |
+| `backends/cuda/lbfast_fields_cuda.cu` | Context and device fields: creation, allocation, transfers and their counters, the step of the fused kernel and the output arrays on the fields, probes and test functions |
+| `backends/cuda/lbfast_ctx_cuda.h` | Internal interface between the context and the halo exchange of the CUDA backend |
+| `backends/common/lbfast_fields_kernels.h` | Kernels of the fields (fill, count, layout probe, output arrays), in the subset of CUDA C++ that HIP accepts |
+| `backend_interface_module.f90` | `bind(C)` interfaces of all the C functions and the field identifiers (an empty module without `cuda_cpp`) |
+| `backend_fields_module.f90` | Device fields: context life cycle, transfers, output arrays, diagnostics (an empty module without `cuda_cpp`) |
 | `lb_cuda_driver_module.f90` | The call in `fused_LB_cuda`, the probe |
-| `backend_halo_module.f90` | Halo exchange of the moments: path selection, MPI on the backend buffers, diagnostics (an empty module without `cuda_cpp`) |
+| `backend_halo_module.f90` | Halo exchange of the moments: MPI on the backend buffers, diagnostics (an empty module without `cuda_cpp`) |
+| `tests/backend/` | Unit tests of the C interface (life cycle of the context, of the fields and of the halo exchange), `run_unit_tests.sh` |
 
 **Calls from Fortran.** `fused_LB_cuda` keeps its structure: it waits for the
-OpenACC queues and synchronizes the device, sets up the kernel at the first
-call, launches, checks the launch status, synchronizes and checks again. With
-`LBFAST_CUDA_CPP` the setup and the launch call the C functions
-`lbfast_fused_lb_setup` and `lbfast_fused_lb_launch` through `bind(C)`
-interfaces. The arrays (`isfluid`, `hfields_in`, `hfields_out`, `forces`) are
-passed inside `!$acc host_data use_device`, so C receives the device
-addresses of the arrays of the OpenACC data region, in their Fortran layout,
-and nothing is copied through the host. The corresponding dummies are
-assumed-type (`type(*), dimension(*)`): inside `host_data` the actual
-arguments carry the `device` attribute of CUDA Fortran, which a typed dummy
-would refuse. Scalars (`omega`, `fx`, `fy`, `fz`, sizes, launch
-configuration) are passed by value. The kernel is launched on the default
-stream of CUDA Fortran (`cudaforGetDefaultStream`), and the launcher returns
-the status of `cudaGetLastError`. At its first call the launcher also checks
-that the four arrays are device memory of the current GPU.
+OpenACC queues, sets up the kernel at the first call, launches, checks the
+status. With `LBFAST_CUDA_CPP` it receives the identifiers of the input and
+output buffers of the moments (`lbfast_field_hfields_flip`,
+`lbfast_field_hfields_flop`) instead of arrays, and calls
+`lbfast_fused_lb_setup` once and `lbfast_fused_lb_step` at every step through
+`bind(C)` interfaces. `lbfast_fused_lb_step` synchronizes the device, launches
+`lbfast_fused_lb_launch` on the device fields of the context (`isfluid`, the
+input and output buffers, `forces`) on the stream of the context, synchronizes
+the device again and returns the status of the launch or of a
+synchronization. Scalars (`omega`, `fx`, `fy`, `fz`) are passed by value; the
+sizes and the launch configuration come from the context. No device address
+reaches the Fortran code, except in the interface probe. Up to step 2 the
+arrays of the OpenACC data region were passed inside `!$acc host_data
+use_device` to assumed-type dummies; the launcher and its dummies are
+unchanged, and at its first call it still checks that the four addresses are
+device memory of the current GPU.
 
 **Kernel.** The CUDA kernel reproduces the CUDA Fortran kernel statement by
 statement: one block per interior tile and one thread per node, the 488 halo
@@ -167,26 +179,28 @@ git diff --stat fused2_stages.h fusedh_stages.h backends/common/fused2_stages_c.
 With the environment variable `LBFAST_CUDA_CPP_PROBE=1`, a `cuda_cpp`
 executable checks the interface before the time loop, on every rank, at eight
 nodes of its subdomain (interior, face, edge and corner nodes of the halo
-included), with sentinel values:
+included), with sentinel values. Since step 3 the four fields are the device
+fields of the context ([Device fields](#device-fields)):
 
-1. inside `host_data use_device` the four arrays reach C as device memory of
-   the rank's GPU, at addresses different from the host copies;
+1. `hfields_flip`, `hfields_flop`, `isfluid` and `forces` of the context are
+   device memory of the rank's GPU, at addresses different from the host
+   arrays;
 2. the values read on the GPU by a kernel of the backend, with the index
-   functions of the fused kernel, at all components of the eight nodes of
-   `hfields_flip`, `hfields_flop`, `forces` and `isfluid`, equal bit for bit
-   the host copies indexed in Fortran;
+   functions of the fused kernel, at all components of the eight nodes of the
+   four fields, equal bit for bit the host arrays (after a download) indexed
+   in Fortran;
 3. distinct sentinels written by the backend into `hfields_flop`, `forces`
-   and `isfluid` on the GPU leave the host copies unchanged, appear at the
-   same Fortran indices after `!$acc update host`, and nowhere else (the whole
-   arrays are compared);
-4. the original values are written back on the GPU and read back, and the host
-   copies of `forces` and `isfluid` are restored;
+   and `isfluid` on the GPU leave the host arrays unchanged, appear at the
+   same Fortran indices after a download, and nowhere else (the whole arrays
+   are compared);
+4. the original values are written back on the GPU and read back;
 5. at its first call, the launcher of the fused kernel receives the
    addresses of point 1.
 
-Each rank prints its counts and `PASS` or `FAIL`; a failure stops the run.
-The state of the run is unchanged: the moments after two steps of runs with
-and without the probe are identical bit for bit, on one rank and on two.
+Every transfer of the probe is counted as a diagnostic transfer of the
+context. Each rank prints its counts and `PASS` or `FAIL`; a failure stops the
+run. The state of the run is unchanged: the moments after two steps of runs
+with and without the probe are identical bit for bit, on one rank and on two.
 
 ## Verification
 
@@ -362,6 +376,21 @@ exact, restart file and `taylorgreen.dat` byte-identical to the
 uninterrupted runs; the switch between `cuda_fortran` and `cuda_cpp` is still
 refused in both directions (X4c).
 
+The device fields of the context (step 3) do not change the restart file
+either: before `write_restart` the integrator downloads the newest buffer and,
+when the file holds it (`lrestart_full`), the other one; after `restart_load`
+it uploads both. These are the bytes that `!$acc update` moved before, the
+parity rule is unchanged (the newest state is in `hfields_flop` after an odd
+number of steps of the run, a time-limit exit in the FLIP half). Checked on the
+Taylor-Green vortex `64^3` with a body force, on one rank, `1x1x2` and `2x2x1`,
+with `lrestart_full` `.true.` and `.false.` (jobs 1371700 on `6385250` and 1371723 on `e48c887`):
+checkpoints at the even step 104 and at the odd step 105, each continued to
+the even step 200 and to the odd step 199 (time-limit exits), within the new
+build, from files of `61fbe19` (`cuda_cpp`) and the reverse: all exact,
+restart file and `taylorgreen.dat` byte-identical to the uninterrupted runs of
+both builds and to the same procedure on `61fbe19`; the switch between the
+backends is refused (X4c) with the run directory unchanged.
+
 ## Performance
 
 Taylor-Green vortex `256^3`, D3Q19 single precision, `nsteps = 500`, one
@@ -417,19 +446,22 @@ copies within the rank where the neighbour is the rank itself. With
 | decomposition, neighbour ranks, the tables of the 26 directions (`setup_mpi`: boxes, flags, segment offsets) | the send and receive buffers (device memory) |
 | MPI datatypes, tags, requests; every `MPI_Isend`, `MPI_Irecv`, `MPI_Waitall`, in the order of `exchange_hfields_sendrecv` | packing of the send regions, unpacking into the halo, periodic copies |
 | the integrator: when to exchange, on which buffer of the double buffering | the check of the tables it receives, the stream of its work |
-| the OpenACC data region that holds the moments | nothing else: it borrows the device address of the moments at each call |
+| which buffer of the moments to exchange, by identifier | the moments themselves: since step 3 they are device fields of the context from which the exchange is created ([Device fields](#device-fields)); up to step 2 they belonged to the OpenACC data region and their address was borrowed at each call |
 
 The integrator keeps its calls `exchange_hfields_sendrecv`,
 `exchange_hfields_intpbc` and `exchange_hfields_wait` at the same places;
 with `cuda_cpp` these names refer, through use renaming, to the routines of
-`backend_halo_module.f90`. Before the first exchange, `halo_hfields_setup`
-builds the descriptor of the exchange from the tables of `setup_mpi` and the
-backend checks it: the send boxes must be the interior layer and the receive boxes
+`backend_halo_module.f90`, and their argument is the identifier of the buffer
+(`HF_FLIP` and `HF_FLOP` of `integrator_module.f90` expand to the arrays in the
+default build and to the identifiers in `cuda_cpp`). Before the first
+exchange, `halo_hfields_setup` builds the descriptor of the exchange from the
+tables of `setup_mpi`, and `lbfast_halo_create_in` creates it from the context
+and checks it: the send boxes must be the interior layer and the receive boxes
 the first halo layer of their direction (against its own table of the 26
 directions), the segments must not overlap, every direction must be
 exchanged or copied (fully periodic domain). The buffers keep the layout and
 the offsets of the OpenACC buffers of `mpi_module.f90`, so the MPI datatypes,
-tags and partners are those of the OpenACC exchange.
+tags and partners are those of the OpenACC exchange of the default build.
 
 ### Sequence and synchronization
 
@@ -438,12 +470,12 @@ every time step and before the time loop):
 
 | Call | Fortran | Backend | Returns when |
 |---|---|---|---|
-| `exchange_hfields_sendrecv` | `host_data use_device` of the moments | `lbfast_halo_pack`: one packing kernel per send direction, enqueued | |
+| `exchange_hfields_sendrecv` | identifier of the buffer | `lbfast_halo_pack_field`: one packing kernel per send direction, enqueued | |
 | | | `lbfast_halo_send_ready`: waits for the stream | the send buffer is complete |
 | | `MPI_Isend`, `MPI_Irecv` for l = 1..26 on the segment addresses | | the requests are posted |
-| `exchange_hfields_intpbc` | | `lbfast_halo_periodic`: one copy kernel per periodic direction, then `lbfast_halo_synchronize` | the copies are complete |
+| `exchange_hfields_intpbc` | | `lbfast_halo_periodic_field`: one copy kernel per periodic direction, then `lbfast_halo_synchronize` | the copies are complete |
 | `exchange_hfields_wait` | `MPI_Waitall` | | the messages have arrived |
-| | | `lbfast_halo_unpack`: one kernel per receive direction, then `lbfast_halo_synchronize` | the halo is complete |
+| | | `lbfast_halo_unpack_field`: one kernel per receive direction, then `lbfast_halo_synchronize` | the halo is complete |
 
 The dependencies this order satisfies:
 
@@ -464,50 +496,56 @@ copies write halo nodes of disjoint boxes, so the work of different
 directions is independent; `copy_print`, between the exchange and the fused
 kernel every `stamp_term` steps, reads interior nodes only.
 
-**OpenACC and CUDA.** The backend orders its work only within its own stream
-(the default stream of CUDA Fortran, `cudaforGetDefaultStream`, on which the
-fused kernel is launched); it does not wait for any other stream or OpenACC
-queue, and nothing else waits for it. The synchronous OpenACC queue of NVHPC
-24.3 uses another CUDA stream (stream 2, printed by the halo probe). The
-ordering between them therefore rests on host waits on both sides, as the
-contract of `backends/lbfast_backend.h` states:
+**OpenACC and CUDA.** The backend orders its work only within its own stream;
+it does not wait for any other stream or OpenACC queue, and nothing else waits
+for it. Up to step 2 that stream was the default stream of CUDA Fortran
+(`cudaforGetDefaultStream`); since step 3 it is the stream of the context, a
+non-blocking stream that the context creates (`cudaStreamNonBlocking`), on
+which the fused kernel, the halo exchange, the output arrays and the transfers
+of the fields run. The synchronous OpenACC queue of NVHPC 24.3 uses another
+CUDA stream (stream 2, printed by the halo probe with the stream of the
+context). The ordering between them therefore rests on host waits on both
+sides, as the contract of `backends/lbfast_backend.h` states:
 
 - **Before the backend reads or writes the moments**, the work that wrote them
-  is complete. They are written only by the fused kernel (`fused_LB_cuda`
-  waits for the device after the launch) and by synchronous OpenACC constructs
-  (the code has no `async` clause), so no work on them is pending when the
-  integrator calls the exchange.
+  is complete. They are written only by the backend: the fused kernel
+  (`lbfast_fused_lb_step` waits for the device after the launch), the halo
+  exchange and the uploads of the context, which all return when their work
+  is complete; no OpenACC construct names them since step 3.
 - **Before anything else reads the halo or the interior again, or MPI reads
   the send buffer**, the backend work is complete: every routine of
   `backend_halo_module.f90` returns only after `lbfast_halo_send_ready` or
-  `lbfast_halo_synchronize`, as the synchronous OpenACC regions of the other
-  path do.
+  `lbfast_halo_synchronize`.
 
 Correctness depends neither on the stream that the OpenACC queue uses nor on
-the implicit synchronization of the legacy default stream of CUDA: by
-construction a non-blocking stream given to the backend would work the same
-(not exercised). Running on the
-stream of the fused kernel only prepares the removal of some waits
-(optimization 2 below). The waits that are redundant today (the `!$acc wait`
-around `MPI_Waitall`, the synchronization at the entry of `fused_LB_cuda`) are
-kept.
+the implicit synchronization of the legacy default stream of CUDA: the stream
+of the context does not synchronize with the legacy default stream, and the
+results are identical bit for bit to those of step 2
+([Device fields](#device-fields)). The waits that are redundant today (the
+`!$acc wait` around `MPI_Waitall`, the device-wide synchronizations around the
+fused kernel) are kept (optimization 2 below).
 
 ### Buffers, pointers and MPI
 
 - **Ownership.** The backend allocates the two buffers (`cudaMalloc`), zeroes
-  them, and frees them; Fortran never reads or writes them. The moments are
-  owned by the OpenACC data region of the integrator and only borrowed: their
-  device addresses reach the backend through `host_data use_device` at every
-  call, nothing is copied through the host. The backend accepts the two
+  them, and frees them; Fortran never reads or writes them. Since step 3 the
+  moments are device fields of the context from which the exchange is created
+  (`lbfast_halo_create_in`): the `_field` functions take the identifier of a
+  buffer and the exchange reads its address from the context, nothing is
+  copied through the host. Up to step 2 they were owned by the OpenACC data
+  region of the integrator and their addresses reached the backend through
+  `host_data use_device` at every call (`lbfast_halo_create` and the functions
+  without `_field`, kept for the unit tests). The backend accepts the two
   addresses of the double buffering and checks at their first use that they
   are device memory of the rank's GPU.
-- **Lifetime.** The exchange is created once, inside the data region, after
-  `setup_cuda` and before the first exchange, and destroyed after the last
-  `MPI_Waitall`, before the end of the data region and before `MPI_Finalize`
-  (a second `halo_hfields_setup` stops the run). The buffers are never moved
-  or resized. The handle (`calloc`) and the descriptor stay in host memory;
-  the two buffers and the counter of the diagnostics are device memory
-  (`cudaMalloc`).
+- **Lifetime.** The exchange is created once, after the context
+  (`fields_setup`), `setup_cuda` and before the first exchange, and destroyed
+  after the last `MPI_Waitall`, before the context (`fields_finalize`) and
+  before `MPI_Finalize` (a second `halo_hfields_setup` stops the run). It
+  registers with the context, which refuses to be destroyed while the exchange
+  exists. The buffers are never moved or resized. The handle (`calloc`) and
+  the descriptor stay in host memory; the two buffers and the counter of the
+  diagnostics are device memory (`cudaMalloc`).
 - **Allocation failures.** `lbfast_halo_create` either returns a complete
   exchange or frees everything it allocated, the handle included, and
   returns the status with its text (for instance `out of memory` and the
@@ -543,8 +581,8 @@ kept.
 
 | Environment variable | Values | Effect |
 |---|---|---|
-| `LBFAST_CUDA_CPP_HALOS` | `backend` (default), `openacc` | path of the exchange: the backend, or the OpenACC routines of `mpi_module.f90`, kept in the `cuda_cpp` build to compare the two paths in the same executable |
-| `LBFAST_CUDA_CPP_HALO_PROBE` | `0` (default), `1` | before the time loop, on both buffers and both paths: the interior gets values that encode the component and the global node, the halo tiles a sentinel; after one exchange every node is checked on the host (interior unchanged, every node of the first halo layer equal to its periodic image, corners included, deeper halo tiles unchanged) and the two paths must agree; the state of the run is then restored |
+| `LBFAST_CUDA_CPP_HALOS` | `backend` (default and only path); `openacc` is refused | up to step 2, `openacc` selected the OpenACC routines of `mpi_module.f90`, kept in the `cuda_cpp` build to compare the two paths in the same executable; since step 3 the moments are no longer in the OpenACC data region, and the value stops the run at start-up with a message (the OpenACC exchange runs in the default build) |
+| `LBFAST_CUDA_CPP_HALO_PROBE` | `0` (default), `1` | before the time loop, on both buffers: the interior gets values that encode the component and the global node, the halo tiles a sentinel (through diagnostic transfers of the context since step 3); after one exchange every node is checked on the host (interior unchanged, every node of the first halo layer equal to its periodic image, corners included, deeper halo tiles unchanged); up to step 2 both paths ran and had to agree; the state of the run is then restored |
 | `LBFAST_CUDA_CPP_HALO_POISON` | `none` (default), `before`, `after`, `both` | `before`: before every exchange the first halo layer (and the receive buffer) is filled with a NaN pattern, and after it no component may still hold it (completeness); `after`: after every exchange the corners of the first halo layer, the halo-tile nodes beyond it and the buffers are filled with NaN, so that any read of them would change the results (regions not to be read) |
 | `LBFAST_CUDA_CPP_HALO_ORDER` | `normal` (default), `serial` | the periodic copies run after `MPI_Waitall` instead of before: a control run for the overlap measure |
 
@@ -555,6 +593,10 @@ diagnostic variables the routines do no work beyond a few logical tests per
 call.
 
 ### Verification
+
+The tests of step 2 follow; the OpenACC path they compare with was retired in
+step 3, whose tests repeat the halo probe, the poisoning and the comparisons
+with the baseline on the device fields ([Device fields](#device-fields)).
 
 Taylor-Green D3Q19 single precision, NVIDIA A30, NVHPC 24.3, against `0ad8a02`
 built with `LBFAST_BACKEND=cuda_cpp` (the baseline: same fused kernel, halos
@@ -681,28 +723,30 @@ assumption on the warp or wavefront width, blocks of 256 threads), and the
 descriptor check (`backends/common/lbfast_halo_desc_check.h`) is plain C++. A
 HIP backend would provide the host file only (`hipMalloc`,
 `hipStreamSynchronize`, `hipPointerGetAttributes`) and include the same two
-headers. To be verified on LUMI-G: the CCE Fortran counterpart of `host_data
-use_device` with `type(*)` dummies, the HIP stream of the CCE OpenACC queue
-(the host waits make the design independent of it), and Cray MPICH with
-`MPICH_GPU_SUPPORT_ENABLED=1` on `hipMalloc` buffers.
+headers. Since step 3 the moments reach the exchange by identifier from the
+context, so the CCE Fortran counterpart of `host_data use_device` with
+`type(*)` dummies is no longer needed for them; still to be verified on LUMI-G:
+Cray MPICH with `MPICH_GPU_SUPPORT_ENABLED=1` on `hipMalloc` buffers.
 
 OpenCL needs more: a `cl_mem` is a handle without an address that MPI can
 use, so the buffers need the Intel unified shared memory extension (and an
 MPI that accepts those allocations) or host staging
 (`lbfast_halo_buffer_location` = 2, two more copies per exchange); there is
-no OpenACC for Intel GPUs in this toolchain, so the moments cannot come from
-OpenACC `host_data` and the backend must own them first; the kernels must
-become OpenCL C (no C++ in the kernels, address-space qualifiers, built at run
-time); in-order command queues and `clFinish` take the place of the stream and
-its waits.
+no OpenACC for Intel GPUs in this toolchain, so the moments could not come
+from OpenACC `host_data`: since step 3 the backend owns them, as such a
+backend needs; the kernels must become OpenCL C (no C++ in the kernels,
+address-space qualifiers, built at run time); in-order command queues and
+`clFinish` take the place of the stream and its waits.
 
 ### Possible optimizations, not implemented
 
 1. One launch per operation instead of one per direction (up to 26 launches
    per call today).
 2. Removal of the synchronizations that are redundant (the waits after the
-   periodic copies and after the unpacking, if the fused kernel is ordered
-   after them on the same stream; the `!$acc wait` around `MPI_Waitall`).
+   periodic copies and after the unpacking, since the fused kernel is ordered
+   after them on the stream of the context; the device-wide synchronizations
+   of `lbfast_fused_lb_step`; the `!$acc wait` around `MPI_Waitall` and at the
+   entry of `fused_LB_cuda`, once no OpenACC work remains in the time step).
 3. Posting `MPI_Irecv` before the packing.
 4. A split of the fused kernel into tiles at the faces of the subdomain and
    interior tiles, so that the interior is computed while the messages travel
@@ -738,16 +782,284 @@ Not explained by this step; none of them changes the results.
   that the trace wrapper writes statuses into the sentinel is the likely
   cause, not a proven one.
 
+## Device fields
+
+Since step 3 a **context** of the backend is the only owner of the device
+memory of the fields of the [Scope](#scope) (`backends/lbfast_backend.h`,
+section "Context and device fields"; `backend_fields_module.f90`). Fortran keeps
+the host arrays of `vars_module.f90`, which remain the data of the
+initialization, of the input and output and of the restart, and moves data
+only through whole-field transfers by **identifier**; no OpenACC construct
+names a field, and no device address of a field reaches the Fortran code
+(except in the interface probe).
+
+### Fields and identifiers
+
+| Id | Field | Layout (Fortran, as the host array) | Device allocation | Transfers |
+|---:|---|---|---|---|
+| 1 | `hfields_flip` | `(8,8,8,10,nblocks)` reals | at the setup | upload at the setup and after a restart load; download before a restart write |
+| 2 | `hfields_flop` | same | at the setup | same |
+| 3 | `isfluid` | `(1-nbuff:nx+nbuff, ...)` `int8` | at the setup | upload at the setup |
+| 4 | `forces` | `(8,8,8,3,nblocks)` reals | at the setup, zero-filled | none: in this configuration nothing computes it, and the fused kernel reads it only at nodes that are not fluid, which are refused |
+| 5 | `rhoprint` | `(nxskip,nyskip,nzskip)` 4-byte reals | at the setup, with `lprint` | computed on the GPU from the initial state and at each output step, then downloaded |
+| 6 | `velprint` | `(3,nxskip,nyskip,nzskip)` 4-byte reals | same | same |
+
+The identifiers are `#define` constants in C and parameters of
+`backend_interface_module.f90`; the setup compares the two lists through
+`lbfast_field_id_table`. Each device field has exactly the bytes and the element
+order of its host array, which the transfer functions check (size, element
+size, field allocated). The two buffers of the moments keep their identity: the
+roles of input and output alternate with the time step (`HF_FLIP`, `HF_FLOP` of
+the integrator), the buffers are never swapped.
+
+### Life cycle
+
+| When | Fortran (`integrator_module.f90`) | Context |
+|---|---|---|
+| before the OpenACC data region, after the initial condition, the `isfluid` halo and the allocation of the output arrays | `fields_setup` | stops the run if `isfluid` has a solid node (any rank); creates the context on the rank's GPU with a non-blocking stream of its own; allocates the six fields (four without output: no `rhoprint`, `velprint`); uploads `hfields_flip`, `hfields_flop`, `isfluid` |
+| setup of the halo exchange | `halo_hfields_setup` | `lbfast_halo_create_in`: the exchange registers with the context |
+| restart load | `restart_load`, then `fields_upload` of both buffers | two uploads |
+| time loop | `fields_loop_mark(1)` and `(2)` around it | only the fused kernel, the halo exchange and, at output steps, the output arrays and their two downloads |
+| restart write | `fields_download` of the newest buffer and, when the file holds it, of the other one, then `write_restart` | one or two downloads |
+| end of the run | `halo_hfields_finalize`, then `fields_finalize` | the exchange is destroyed first; the context waits for the device and frees every allocation once; nothing is copied back to the host |
+
+Every C function returns 0 or a status whose text `lbfast_backend_status_text`
+gives. A failed creation or allocation leaves nothing allocated (the handle is
+0) and no pending error of the CUDA runtime; a null context, an unknown field,
+a field not allocated or a transfer of the wrong size are refused with a
+message. A failed allocation during the setup destroys the context before the run stops.
+The context refuses to be destroyed while a halo exchange created from it
+exists.
+
+During the port (commits C3 to C6 of the branch) the fields of the context were
+also associated with the OpenACC runtime (`acc_map_data`, removed with
+`acc_unmap_data` before their release), so that the OpenACC operations not yet
+ported ran on the memory of the context. The association was removed with the
+last of them; the setup and the start of the time loop now check, with
+`acc_is_present`, that the OpenACC runtime holds no copy of any field.
+
+### Transfers
+
+The context counts every transfer per field, per direction and per kind:
+productive (setup, restart, output) or diagnostic (probes). With
+`LBFAST_CUDA_CPP_FIELDS_REPORT=1`, rank 0 prints the device memory after the
+setup and at the end of the loop, and the transfers of every field in three
+phases: setup, time loop, after the loop. In a run without output the time
+loop has no transfer; each output step (`stamp`, `stamp2D` or `stamp_term`)
+downloads `rhoprint` and `velprint`; the setup uploads the two buffers of the
+moments and `isfluid`, and, with `lprint`, downloads the output arrays of the
+initial state (frame 0 and the references of the benchmark diagnostics, as
+before). At a restart the setup uploads are followed by the uploads of the
+loaded state, as the copy into the data region was followed by `update device`
+before.
+
+| Event | Uploads | Downloads |
+|---|---|---|
+| setup | `hfields_flip`, `hfields_flop`, `isfluid` | `rhoprint`, `velprint` (with `lprint`: the initial state) |
+| restart load | `hfields_flip`, `hfields_flop` | |
+| time step without output | | |
+| output step | | `rhoprint`, `velprint` |
+| restart write | | the newest buffer, and the other one when the file holds it (`lrestart_full`) |
+| end of the run | | |
+
+### Output arrays
+
+`copy_print` (`print_module.f90`) calls `lbfast_print_moments` through
+`fields_print`: a kernel of the backend (`fields_print_kernel`,
+`backends/common/lbfast_fields_kernels.h`) computes `rhoprint` and `velprint`
+on the output grid (every `stepskip`-th node) from the buffer of the moments
+and `isfluid`, with the velocity after the moment update at fluid nodes when
+the integrator asks for it (`u + 0.5*fx/1` in single precision, each operation
+rounded as in the Fortran expression, no contraction); the two arrays are then
+downloaded. The writers of the frames, of the planes, of `taylorgreen.dat` and
+of the probe line run on the host arrays as before.
+
+### Stream and synchronization
+
+The context creates its own non-blocking stream (`stream_mode` 1), on which
+the fused kernel, the halo exchange, the output kernel, the transfers and the
+diagnostic kernels run; up to commit C7 of the branch it used the default
+stream of CUDA Fortran, which the C++ path no longer queries
+(`cuda_cpp_default_stream` was removed). Every function of the context returns
+when its work is complete; `lbfast_fused_lb_step` also waits for the whole
+device before and after the launch, as `fused_LB_cuda` does around the CUDA
+Fortran kernel. The ordering with OpenACC therefore rests on host waits only,
+as for the halo exchange ([Sequence and synchronization](#sequence-and-synchronization)).
+No device code of the C++ path reads the scalars `step`, `flip` and `flop`: in
+`cuda_cpp` builds they are no longer updated on the device at every half step,
+and they are not in the OpenACC data region, whose copy back at its end would
+otherwise restore their initial values on the host (the default build is
+unchanged).
+
+### Diagnostics
+
+| Environment variable | Values | Effect |
+|---|---|---|
+| `LBFAST_CUDA_CPP_FIELDS_PROBE` | `0` (default), `1` | layout probe at the setup: every element of the host arrays gets a code of its Fortran indices (`backends/lbfast_backend.h`), which a kernel of the backend recomputes over every element after the upload, and which a download returns unchanged; sizes, element sizes, memory type and GPU of every field; then the state is restored (diagnostic transfers) |
+| `LBFAST_CUDA_CPP_FIELDS_POISON` | `none` (default), `host`, `device`, `both` | `host`: after the uploads the host arrays of the moments and of `forces` hold a NaN pattern, which no result, output or restart may show (no host read without a download); `device`: `forces` holds a NaN pattern on the GPU (no read of `forces` in this configuration) |
+| `LBFAST_CUDA_CPP_FIELDS_REPORT` | `0` (default), `1` | device memory and transfers (above) |
+
+The values are read once on every rank and must be the same on all of them;
+a difference or an unknown value stops the run at start-up. The unit tests of
+the C interface (life cycle of the context, of the fields and of the halo
+exchange, refusals, failed allocations, transfer counters) are in
+`tests/backend/`:
+
+```bash
+tests/backend/run_unit_tests.sh --gpucc 80 [--sanitizer]
+```
+
+builds each test with `nvcc` and the sources of `backends/cuda/` in a
+temporary directory and runs it on the current GPU; `defines.h` must be
+configured as for a `cuda_cpp` build (the tests include it).
+
+### Verification
+
+Taylor-Green D3Q19 single precision, NVIDIA A30, NVHPC 24.3, against `61fbe19`
+built with `LBFAST_BACKEND=cuda_cpp` (the baseline: the same kernels and halo
+exchange, device fields of OpenACC). Final commit `e48c887`; the jobs of the
+default build ran on `6385250`, whose default build has the same code (its
+preprocessed sources differ only in two `__LINE__` values inside comments).
+
+| Test | Cases | Result | Job |
+|---|---|---|---|
+| Moments against the baseline | the eight decompositions of one node (1, `1x1x2`, `2x1x1`, `1x2x1`, `2x2x1`, `2x1x2`, `1x2x2`, `1x1x4`); after steps 1-2, 9-10 (with and without body force) and 1999-2000, and the energy history; `256^3`, 2000 steps, at 1 rank and `1x1x2`; the serial build; every decomposition against one rank | identical bit for bit, 54 comparisons | 1371722 |
+| Two nodes | 8 ranks (`2x2x2`, `1x1x8`), and 4 ranks two per node on free GPUs (`2x2x1`, `1x1x4`); 10 and 2000 steps; halo and fields probes; poisoning | identical; probes PASS | 1371730 |
+| Restart | see [Restart](#restart) | exact, byte-identical, 468 comparisons | 1371723 |
+| Output, byte for byte against the baseline | 3D frames (`.raw` with `.xdmf`; `.vti` at one rank only: on two ranks the parallel VTK writer stops in `MPI_Type_free` with both backends, already at `61fbe19`), 2D planes along x, y, z, the `isfluid` frame, `taylorgreen.dat`, `taylorgreen_theory.dat`, the probe lines; frames at odd and even steps; `stepskip` 1 and 2; with and without body force; `lprint` off; continued runs from even and odd checkpoints (frame numbers continue, files identical to the uninterrupted run); 1 rank, `1x1x2`, `2x2x1`; the same for the default build against `61fbe19` | every file identical, 48 comparisons; the line of the steps executed identical | 1371731 |
+| Body force | `64^3`, force (1.0e-5, -0.7e-5, 0.4e-5), mean velocity of the 3D frames of steps 3 to 18 (the frame of step 0 precedes the first moment update); zero force | slope of the mean velocity over the force 0.99997, 1.00000, 1.00000 (x, y, z), mean velocity at step 18 equal to 17.5 times the force; below 1e-12 without force; the baseline and the CUDA Fortran build give the same means | 1371733 |
+| `lprint` off | `64^3`, 20 steps, 1 rank and `1x1x2` | moment arrays of the last two steps and mask identical to the run with output (the restart file differs only in its frame counters), and to the baseline; no frame written | 1371733 |
+| Layout probe of the fields | every element of the six fields, the eight decompositions, subdomains `32x24x16`, `8x8x8` and the `128^3` grid | PASS on every rank | 1371721 |
+| Halo probe and poisoning, fields poisoning (host arrays of the moments and of `forces`; `forces` on the GPU), all the probes together | `128^3`, 10 steps with body force, 1 rank, `1x1x2`, `2x2x1`, `1x2x2` | identical to the baseline; probes PASS | 1371721 |
+| Selection and scope | `LBFAST_CUDA_CPP_HALOS=openacc`, invalid values, different settings on the ranks; `isfluid.raw` with one solid node (a build without `DOBENCHMARK`), 1 rank and `1x1x2` | stopped at start-up with a message; the same build runs with an all-fluid `isfluid.raw` | 1371721 |
+| Commits C1 to C9 | each one built in both backends, 10 steps at 1 rank and `1x1x2` | identical to the baseline of its backend | 1371724 |
+| `compute-sanitizer` | `memcheck` at `1x1x2` and `2x2x1`, with and without the probes; `initcheck` at 1 rank and `1x1x2`, this branch and the baseline | `memcheck`: only the 4 reports per rank of `cuCtxGetDevice` inside `MPI_Init` (UCX), as in step 2; `initcheck`: 0 errors | 1371724 |
+| Unit tests (`tests/backend`) | life cycle of the context and fields (21 checks) and of the halo exchange (27), under `compute-sanitizer --leak-check full` | all pass; no leak; under the sanitizer the device-memory comparisons are shifted by its own allocations and its 2 errors are the failed allocations the tests provoke | 1371725 |
+| Taylor-Green case of the full suite in D3Q19 FP32 | `cuda_cpp` serial, 1 rank, `1x1x2`, `1x1x4`; the baseline at `1x1x4`; `cuda_fortran` serial, `1x1x2`, `1x1x4` | PASS: viscosity error 1.666 %, fit RMS 4.83e-4; `taylorgreen.dat` of this branch and of the baseline byte-identical | 1371725 |
+| Default build | preprocessed sources against `61fbe19`; runs at 1, `1x1x2`, `2x2x1`, `1x1x4`; 14 negative builds; CMake against make | code identical (comments and `__LINE__` only), one new empty module; runs identical; refusals as before | 1371724 |
+| Full validation suite, default build | 1, 2 and 4 ranks | 5 of 5 at each rank count, every metric equal in all printed digits to the `v1.2.0` runs | 1371711, 1371716, 1371705 |
+| Smoke suite, obstacle rank-layout regression, build matrix | default build | 6 of 6; PASS; `compile.sh` and `compile_cmake.sh` 24 of 24 | 1371717, 1371718 |
+
+### Memory and transfers
+
+Taylor-Green `256^3` per rank, jobs 1371726 (context counters, `nvidia-smi`
+sampled every 100 ms) and 1371727 (Nsight Systems, one rank, the 179 steps
+after the first 20 of a 200-step run):
+
+| Quantity | Baseline | This branch |
+|---|---|---|
+| device memory of the six fields per rank | (in the OpenACC data region) | 2037.99 MiB |
+| peak device memory, one rank | 2403 MiB | 2403 MiB |
+| peak device memory per rank, `2x2x1` | 2461 MiB | 2437 MiB (the OpenACC buffers of the moment exchange are no longer created) |
+| field copies per time step without output (traced) | none | none |
+| copies per output step | `rhoprint`, `velprint` | the same, 2 downloads (counted) |
+| host-to-device copies before the loop (traced) | 2102 MiB | 1616 MiB (no copy of `forces` and of the output arrays) |
+| device-to-host copies after the loop (traced) | 2102 MiB (copy back of the data region) | 64 MiB (`arr_3d`, still in the data region) |
+| restart write (`lrestart_full`) | `update host` of both buffers | 2 downloads, 1535 MiB |
+| restart load | copy-in, then `update device` | the setup uploads, then 2 uploads of the loaded buffers |
+| memsets per time step (traced) | 3 (the scalar updates) | none |
+
+### Performance
+
+Paired runs, builds made with the same command (`make nvfortran-mpi
+GPUCC=80 LBFAST_BACKEND=cuda_cpp`), back to back on the same GPUs in
+alternated order, 10 rounds, gnode01 exclusive, no probe, sanitizer or
+profiler: **O** `61fbe19`, **N** `e48c887` (jobs 1371728 and 1371729). The
+time step is the elapsed time of the loop over the steps; `post` is the time
+from the end of the loop to the end of the run (restart write, release),
+`setup` from the start of the setup to the start of the loop.
+
+| Case | Step O (ms) | Step N - O | End of run (`post`) N - O | Whole run N - O |
+|---|---:|---:|---:|---:|
+| `256^3`, 1 rank, 500 steps | 4.515 | +0.36 % [+0.11, +0.61] | -0.38 s (-91 %) | -6.3 % |
+| `256^3`, `1x1x2` | 2.615 | -0.36 % [-0.76, +0.04] | -0.23 s | -6.6 % |
+| `256^3`, `2x2x1` | 2.087 | -0.64 % [-2.18, +0.90] | -0.11 s | -3.1 % [-8.1, +2.0] |
+| `256x256x512`, `1x1x2` | 4.761 | +0.06 % [-0.31, +0.43] | -0.39 s | -6.5 % |
+| `512x512x256`, `2x2x1` | 6.156 | +1.53 % [+0.56, +2.51] | -0.42 s | -4.5 % |
+| `256^3`, 1 rank, output every 10 steps | 9.492 | +0.34 % [-0.47, +1.15] | -0.39 s | -4.7 % |
+| `256^3`, 1 rank, raw frames every 50 steps | 6.779 | +0.23 % [-0.83, +1.28] | -0.38 s | -7.5 % |
+| `256^3`, 1 rank, 20 steps, restart written | | | 1.50 -> 1.15 s | -7.1 % |
+| `256^3`, 1 rank, 20 steps from a restart file | | | -0.38 s | -7.8 % |
+
+- The end of the run is 0.1 to 0.4 s shorter: the data region no longer
+  copies the fields back to the host.
+- The output step does not change (`print` timer, 51 and 107 ms per call,
+  differences within the noise), and the setup is 1 % shorter in the output
+  cases and unchanged otherwise.
+- The time step does not change in five of seven cases; it was 0.36 % longer
+  at one rank and 1.5 % longer at `512x512x256` on `2x2x1` in this job. A
+  second job with three builds (12 rounds, job 1371732: O, **M** `73e192e`,
+  the device fields of the context still on the default stream of CUDA
+  Fortran, and N) does not reproduce these two differences: N - O is +0.08 %
+  [-0.12, +0.29] at one rank and +0.59 % [-0.46, +1.64] at `512x512x256`
+  (M - O +0.23 % and +1.10 % [+0.37, +1.84], N - M -0.15 % and -0.50 %, both
+  within the noise). The time step changes by less than about 1 %, with no
+  consistent sign.
+- At one rank the halo exchange (26 periodic copies) takes 5 to 7 us more per
+  call (+1.2 to +1.7 %, 12 of 12 rounds in both jobs): about two thirds of it
+  appear with the device fields of the context (M - O +1.19 %), the rest with
+  the stream of the context (N - M +0.53 %). The cause is not identified; the
+  host work per call grew (the identifier is resolved and checked by the
+  context at each call).
+
+### Residual dependencies of the `cuda_cpp` build
+
+After step 3 no OpenACC construct and no CUDA Fortran kernel acts on a field
+at run time, but the `cuda_cpp` build still needs `nvfortran -acc -cuda`. The
+list below comes from the sources preprocessed with the flags of
+`make nvfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp` and the Taylor-Green
+D3Q19 single-precision configuration; "removable" means that nothing in this
+configuration needs it, "needed" that a replacement is required before the
+dependency can go.
+
+| Dependency | Where | Role in `cuda_cpp` | Status |
+|---|---|---|---|
+| `-acc` at compile and link time | `lbfast_build.mk` (`LBFAST_FFLAGS`, `LBFAST_LDFLAGS`), `CMakeLists.txt` | every Fortran source; `use openacc` in `vars_module.f90`, `mpi_module.f90`, `profiling_m.f90`, `integrator_module.f90`, `LBFAST.f90`, `use accel_lib` in `print_module.f90` | removable once the items below are replaced or guarded |
+| OpenACC data region | `integrator_module.f90` (`!$acc data copy(...) create(...)`) | copies scalars and tables (`step`, sizes, `arr_3d`, `intpbc_dir`, `links_pops`, the `*_extr` tables, `auxfields`, `locauxfields`, ...) and creates the MPI buffers of the other exchanges; no kernel of this configuration reads them (no OpenACC kernel is launched); at the end of the run it copies `arr_3d` back (64 MiB at `256^3`) | removable |
+| `!$acc wait` | integrator (after the region entry, time-limit checks), `fused_LB_cuda`, `halo_hfields_wait`, `fields_finalize`, `restart_load`, `write_restart`, `current_time`, the reductions of `mpi_module.f90` | no OpenACC work is pending in this configuration | removable |
+| `!$acc routine seq` | six functions of `vars_module.f90` | device versions not called | removable |
+| GPU selection | `start_mpi`, `setup_mpi` (`acc_get_num_devices`, `acc_set_device_num`, `mydev`) under `_OPENACC` | `mydev`, the GPU of the rank, given to the context | **needed**: a backend device count and selection (without it every rank uses GPU 0) |
+| device queries | `acc_get_device_type`, `acc_get_device_num`, `acc_get_num_devices` (`LBFAST.f90`), `printDeviceProperties` and `get_memory_gpu` (`accel_lib`) of `print_module.f90` | the device printout and the "DEVICE memory occupied" lines | removable (diagnostics) or replaced by `lbfast_ctx_memory` |
+| `acc_is_present` | `check_not_present` of `backend_fields_module.f90` (under `_OPENACC`) | proves that OpenACC holds no field | removable with `-acc` |
+| `acc_get_cuda_stream` | `backend_halo_module.f90`, a `bind(C)` binding not guarded | printed by the halo probe | removable; must be guarded before linking without the OpenACC runtime |
+| OpenACC exchanges | `mpi_module.f90` (`packaging_*`, `depackaging_*`, `exchange_*_intpbc`, `exchange_*_wait`) | not called (the moments by the backend, no other exchange in this configuration) | without `-acc` they compile into host loops that nothing calls |
+| `-cuda` and `use cudafor` | the eight `lb_cuda_*.f90` modules | the CUDA Fortran kernels of the default backend, compiled and not launched | removable from a `cuda_cpp` build after the split below |
+| `setup_cuda` | `lb_cuda_driver_module.f90` | `cudaSetDevice(mydev)` (the context sets the device again), `cudaGetDeviceProperties` (printout, `mshared`), the `constant` sizes of `lb_cuda_vars_module.f90` (read only by CUDA Fortran kernels), tile checks and grids | tile checks needed (vendor-neutral); the rest removable |
+| `fused_LB_cuda` | `lb_cuda_driver_module.f90` (uses `cudafor`) | the C++ branch uses only `cudaSuccess` and the `!$acc wait`; the launch is in the backend | needed as a wrapper, to move into a module without `cudafor` |
+| `cuda_cpp_probe` and `printDeviceProperties(prop)` | `lb_cuda_driver_module.f90` | the interface probe (`LBFAST_CUDA_CPP_PROBE=1`); `type(cudaDeviceProp)` | the probe to move with the wrapper; the printout removable |
+| link by `nvfortran -cuda` | `LBFAST_LDFLAGS`; CMake `CMAKE_CUDA_RUNTIME_LIBRARY None` | provides the CUDA runtime to the `.cu` objects | needed as long as CUDA Fortran objects are linked; otherwise `-lcudart` with any linker |
+| CUDA runtime in the backend | `backends/cuda/*.cu` (`cudaMalloc`, streams, `cudaMemcpyAsync`, `cudaMemGetInfo`, `cudaPointerGetAttributes`, `cudaFuncSetAttribute`) | the backend itself | needed (the CUDA backend); a HIP backend replaces the host file |
+| NVTX | `backends/cuda/lbfast_halo_cuda.cu`, only with `LBFAST_NVTX=1` | profiling ranges | optional, off by default |
+| NVML | `nvml_wrapper.c`, `nvml_interface_module.f90`, only with `_NVML` (`make nvfortran-nvml*`, `-DLBFAST_NVML=ON`) | power and energy | optional, off by default; not exercised with `cuda_cpp` |
+| GPU-aware MPI | `MPI_Isend`/`MPI_Irecv` on the device buffers of the halo exchange | the transfers between ranks | needed (or host staging, `lbfast_halo_buffer_location` = 2) |
+
+A build without OpenACC (step 3b) therefore needs, in this order: a device
+count and selection in the backend; the guard of `acc_get_cuda_stream`;
+backend replacements or guards for the device printout and the memory lines;
+a make and CMake variable that drops `-acc` for `cuda_cpp`; then the proof
+that the executable has no `acc_` symbol, that `NVCOMPILER_ACC_NOTIFY` is
+silent and that the results are identical bit for bit to the build with
+`-acc`. A build without CUDA Fortran (for HIP) also needs the vendor-neutral
+part of `lb_cuda_driver_module.f90` (tile geometry, the wrapper of the fused
+step, the probe) in a module without `cudafor`, the `lb_cuda_*` modules left
+out of the build, and a link without `nvfortran -cuda`.
+
 ## Limitations
 
 - Only the configuration of the [Scope](#scope) is supported. Double
   precision needs 80 KB of shared memory per block with the same tiling,
   more than the 64 KB of an AMD MI250X compute unit.
-- The CUDA Fortran kernels stay compiled in the `cuda_cpp` build; only the
-  call of `fused_LB_cuda` and the halo exchange of the moments change.
-- The OpenACC exchange of the moments stays in the `cuda_cpp` build, selectable
-  at run time, for verification; the other kernels, the OpenACC data region,
-  the other halo exchanges and the synchronizations are unchanged.
+- The CUDA Fortran kernels stay compiled in the `cuda_cpp` build, and the
+  build still needs OpenACC and CUDA Fortran (`nvfortran -acc -cuda`): the
+  data region of the other arrays, `setup_cuda`, the device selection and the
+  memory reports remain; [Device fields](#device-fields) lists every residual
+  dependency, the starting point of a build without OpenACC.
+- The OpenACC exchange of the moments was retired from the `cuda_cpp` build in
+  step 3; it stays in the default build. The other halo exchanges and the
+  synchronizations around the fused kernel and `MPI_Waitall` are unchanged.
+- Solid nodes are refused at start-up: the fused kernel reads `forces` only
+  at nodes that are not fluid, and in this configuration nothing computes it
+  (the device field is zero).
 - The halo exchange has been tested on one node (up to four ranks) and on two
   nodes, with NVHPC 24.3 and its HPC-X Open MPI, on A30 GPUs only. On two
   nodes the eight ranks ran on eight distinct GPUs, but two of them (GPUs 0

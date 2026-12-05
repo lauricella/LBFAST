@@ -211,7 +211,7 @@ int lbfast_halo_count(intptr_t handle, const void *field, int region, int32_t bi
    subdomain and the device allocations of the fields, of which it is the only owner. Fortran keeps
    the host arrays (initialization, input and output, restart) and moves data only through the
    transfer functions below, by field identifier; no device address of a field is needed by the
-   Fortran code (lbfast_field_device_address exists for tests and transitional interoperability
+   Fortran code (lbfast_field_device_address exists for the unit tests and the interface probe
    only, and only for backends whose device memory has addresses).
 
    Field identifiers (the same values as the parameters lbfast_field_* of
@@ -303,7 +303,8 @@ int lbfast_field_download(intptr_t ctx, int field, void *host, int64_t bytes, in
    counts[2] downloads, counts[3] bytes downloaded. */
 int lbfast_field_transfers(intptr_t ctx, int field, int kind, int64_t counts[4]);
 
-/* Device address of a field: tests and the transitional mapping into OpenACC only. */
+/* Device address of a field: the unit tests and the interface probe of lb_cuda_driver_module.f90
+   only (the probe checks that the fused kernel receives the fields of the context). */
 int lbfast_field_device_address(intptr_t ctx, int field, void **address);
 
 /* One step of the fused kernel (lbfast_fused_lb_launch, unchanged) on the fields of the context:

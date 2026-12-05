@@ -340,7 +340,7 @@ module backend_interface
          integer(c_int) :: ierr
       end function lbfast_field_transfers
 
-      ! tests and the transitional mapping into OpenACC only
+      ! the unit tests and the interface probe (lb_cuda_driver_module.f90) only
       function lbfast_field_device_address(ctx,field,address) bind(C,name='lbfast_field_device_address') &
        result(ierr)
          import :: c_int,c_intptr_t,c_ptr
