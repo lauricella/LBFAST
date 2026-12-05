@@ -1032,14 +1032,20 @@ contains
         endif
       endif
       
+      ! the phase field exists (is allocated) only with TWOCOMPONENT; an unallocated array must not
+      ! be referenced (gfortran stops in this assignment, nvfortran skips it)
       if(flop==1)then
         hfields_flop=hfields_flip
+#ifdef TWOCOMPONENT
         phifields_flop=phifields_flip
+#endif
       else
         hfields_flip=hfields_flop
+#ifdef TWOCOMPONENT
         phifields_flip=phifields_flop
+#endif
       endif
-        
+
 
    end subroutine driver_read_init_raw
    
