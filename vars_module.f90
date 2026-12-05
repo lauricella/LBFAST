@@ -198,6 +198,9 @@ module vars
    integer, parameter :: isf=1 !kind(1.0)
    
 #ifdef PRINTHALF
+#ifndef __NVCOMPILER
+#error "PRINTHALF writes the output arrays as real(kind=2), half precision, which only nvfortran supports: build without PRINTHALF with this compiler."
+#endif
    integer, parameter :: printdb=2
 #else
    integer, parameter :: printdb=4
@@ -1500,9 +1503,10 @@ function my_mod(n, m) result(res)
 end function my_mod
 
 
-elemental function coordblock(idblock,nxblock,nxyblock)
+pure function coordblock(idblock,nxblock,nxyblock)
   !$acc routine seq
   !return block coordinate from id block (idblock start from 1 so we apply minus 1)
+  !pure, not elemental: an elemental function must have a scalar result (gfortran refuses an array)
      implicit none
      integer, intent(in) :: idblock,nxblock,nxyblock
      integer, dimension(3) :: coordblock
