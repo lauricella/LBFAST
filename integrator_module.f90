@@ -421,8 +421,11 @@ contains
 #endif
       ! global step of the state in the flip buffers (0, or the step of the restart file)
       step=step0
+#ifndef LBFAST_CUDA_CPP
       !$acc update device(step)
-#ifdef LBFAST_CUDA_CPP
+#else
+      ! (C++ backend: no device code reads step, flip or flop; they are not updated on the device,
+      ! here and at every half step below)
       ! transfers of the device fields from here to the end of the loop: those of the time steps
       call fields_loop_mark(1)
 #endif
@@ -484,9 +487,11 @@ contains
          ! step, flip and flop are passed to the kernels with host_data use_device, so their device
          ! copies are updated at every step. The field buffers are not indexed by flip and flop: each
          ! call passes hfields_flip/hfields_flop (and the phi buffers) explicitly.
+#ifndef LBFAST_CUDA_CPP
          !$acc wait
          !$acc update device(step,flip,flop)
          !$acc wait
+#endif
 
          ! Step 0 (TWOCOMPONENT and INTERNAL_OBSTACLES): phase-mass diagnostics and, with llagrange,
          ! correction of the input phi and its halo, every lagrange_every steps.
@@ -833,9 +838,11 @@ contains
          step=step+1
          flip=mod(step,2)+1     
          flop = 3 - flip
+#ifndef LBFAST_CUDA_CPP
          !$acc wait
          !$acc update device(step,flip,flop)
          !$acc wait
+#endif
 
 #if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
          if(ldiagnostic)call start_timing2("LB","phase_mass")
