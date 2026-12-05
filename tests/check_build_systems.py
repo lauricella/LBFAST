@@ -9,7 +9,8 @@ separate build directory. The check passes when
   2. every source and the link step get the same compiler and the same
      flags, apart from include paths and module, output and library options
      (for nvcc: the same binary, by its resolved path, and the same host
-     compiler), and NVML builds use the same nvml.h and libnvidia-ml;
+     compiler; for an MPI wrapper of make: the compile flags it adds itself,
+     --showme:compile), and NVML builds use the same nvml.h and libnvidia-ml;
   3. with --input, both executables write byte-identical output files,
      including the final RAW fields and the restart file (in the storage
      precision) that the check enables in its copy of the input;
@@ -52,8 +53,9 @@ TARGETS = {
 
 # Options that only locate files: they differ between the two systems by
 # construction and do not change the generated code.
-DROP_WITH_ARGUMENT = {"-o", "-module", "-isystem", "-rpath", "-I", "-L"}
-DROP_PREFIXES = ("-I", "-L", "-l", "-Wl,")
+DROP_WITH_ARGUMENT = {"-o", "-module", "-isystem", "-rpath", "-I", "-L", "-J"}
+# (-J<dir>: the module directory of gfortran, as -module <dir> of nvfortran)
+DROP_PREFIXES = ("-I", "-L", "-l", "-Wl,", "-J")
 DROP_EXACT = {"-c", "-pthread"}
 DROP_SUFFIXES = (".o", ".f90", ".c", ".cu", ".so", ".a", ".x")
 # nvcc options that CMake adds to name the language and to pass host options (and its options file,
@@ -86,6 +88,24 @@ def run(arguments, cwd, log=None):
                               stdout=stream, stderr=subprocess.STDOUT).returncode
 
 
+def wrapper_compile_flags(name, cache={}):
+    """The compile flags that an MPI wrapper (mpif90, mpicc) adds by itself (Open MPI:
+    --showme:compile), so that a make command through the wrapper is compared with the flags it
+    really passes; CMake writes them explicitly. Empty for a compiler that is not a wrapper."""
+    base = Path(name).name
+    if base not in cache:
+        flags = []
+        if base.startswith("mpi"):
+            try:
+                flags = subprocess.run([base, "--showme:compile"], stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL,
+                                       universal_newlines=True).stdout.split()
+            except OSError:
+                flags = []
+        cache[base] = flags
+    return cache[base]
+
+
 def real_compiler(name, cache={}):
     """Resolve an MPI wrapper (mpif90, mpicc) to the compiler it calls."""
     base = Path(name).name
@@ -116,7 +136,8 @@ def normalise(command, link=False):
     cuda = compiler == "nvcc" and any(t.endswith(".cu") for t in tokens)
     if cuda:
         flags.append("nvcc=" + resolved(tokens[0]))
-    for token in tokens[1:]:
+    extra = [] if link else wrapper_compile_flags(tokens[0])
+    for token in tokens[1:] + extra:
         if skip:
             skip = False
             continue
