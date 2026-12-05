@@ -67,16 +67,15 @@ LBFAST_ACCFLAGS = -acc
 LBFAST_CUDAFLAGS = -cuda
 LBFAST_INFO = -Minfo=accel
 
-# Fortran sources whose named constants (parameter arrays) the CUDA Fortran kernels read on the GPU.
-# nvfortran gives module constants a device image only in a module compiled with a GPU option
-# (-acc or -cuda); the default backend compiles every source with -acc, LBFAST_BACKEND=cuda_cpp
-# compiles these with the flags of the CUDA Fortran sources (without, nvfortran 24.3 stops with a
-# segmentation fault in fort2 on lb_cuda_boundary_module.f90, whose kernel indexes them).
-LBFAST_CUDA_CONST_SOURCES = vars_module.f90
-
-# Link flags, after the OpenACC flag of the default backend; the GPU sub-options are appended to
+# Link flags of the default backend, after its OpenACC flag; the GPU sub-options are appended to
 # -gpu=cc<GPUCC>.
 LBFAST_LDFLAGS = -cuda
+
+# LBFAST_BACKEND=cuda_cpp: no CUDA Fortran source (lb_cuda_*.f90 are left out of LBFAST_F_SOURCES),
+# no -acc, no -cuda; the link adds the static CUDA runtime of the toolkit of the nvcc that compiled
+# the backend (make: its library directory CUDA_LIBDIR, CMake: CUDA::cudart_static) and the
+# libraries it needs.
+LBFAST_CUDART_LIBS = -lcudart_static -ldl -lrt -lpthread
 LBFAST_LINK_GPU_OPTS = lineinfo
 
 # Release builds (make nvfortran, nvfortran-mpi, nvfortran-nvml*;

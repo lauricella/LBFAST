@@ -42,21 +42,33 @@ GPUCC ?= all
 LBFAST_BACKEND ?= cuda_fortran
 NVCC ?= nvcc
 NVCCFLAGS=undefined
-# The default backend compiles and links with OpenACC (BACKEND_ACC) and gives every Fortran source
-# the GPU options; cuda_cpp builds without OpenACC, and only the CUDA Fortran sources lb_cuda_*.f90
-# and the link get the GPU options (HOST_GREL and HOST_GDBG: the GPU options of the other sources).
+# The default backend compiles every Fortran source, the CUDA Fortran sources lb_cuda_*.f90
+# included, with OpenACC (BACKEND_ACC) and the GPU options (HOST_GREL, HOST_GDBG), and links with
+# nvfortran -acc -cuda (LINK_GPU), which provides the CUDA runtime. cuda_cpp builds no CUDA Fortran
+# source (F_SOURCES), gives the Fortran sources no GPU option (the debug checks stay), and links
+# with the compiler alone and the static CUDA runtime (LINK_LIBS) of the toolkit of NVCC, whose
+# library directory CUDA_LIBDIR is taken from nvcc --dryrun (TOP/lib64; set it to use another).
 ifeq ($(LBFAST_BACKEND),cuda_cpp)
 BACKEND_DEFS = -DLBFAST_CUDA_CPP
 BACKEND_OBJS = $(LBFAST_CUDA_CPP_SOURCES:.cu=.o)
 BACKEND_ACC =
 HOST_GREL =
 HOST_GDBG = $(LBFAST_DEBUG_CHECKS)
+F_SOURCES = $(filter-out lb_cuda_%.f90,$(LBFAST_F_SOURCES))
+CUDA_LIBDIR ?= $(abspath $(shell $(NVCC) --dryrun -c -x cu /dev/null -o /dev/null 2>&1 | sed -n 's/^\#\$$ TOP=//p' | head -1)/lib64)
+LINK_GPU =
+LINK_LIBS = -L$(CUDA_LIBDIR) $(LBFAST_CUDART_LIBS)
+CUDART_CHECK = cudart-check
 else ifeq ($(LBFAST_BACKEND),cuda_fortran)
 BACKEND_DEFS =
 BACKEND_OBJS =
 BACKEND_ACC = $(LBFAST_ACCFLAGS)
 HOST_GREL = $(GREL)
 HOST_GDBG = $(GDBG)
+F_SOURCES = $(LBFAST_F_SOURCES)
+LINK_GPU = $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO)
+LINK_LIBS =
+CUDART_CHECK =
 else
 $(error LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '$(LBFAST_BACKEND)')
 endif
@@ -80,10 +92,10 @@ endif
 # Flag sets composed from lbfast_build.mk
 FREL  = $(LBFAST_RELEASE_OPT) $(LBFAST_FFLAGS) $(BACKEND_ACC) $(BACKEND_DEFS)
 GREL  = -gpu=cc$(GPUCC),$(LBFAST_RELEASE_GPU_OPTS) $(LBFAST_INFO)
-LDREL = $(LBFAST_RELEASE_LINK_OPT) $(BACKEND_ACC) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO)
+LDREL = $(LBFAST_RELEASE_LINK_OPT) $(BACKEND_ACC) $(LINK_GPU)
 FDBG  = $(LBFAST_DEBUG_OPT) $(LBFAST_FFLAGS) $(BACKEND_ACC) $(BACKEND_DEFS)
 GDBG  = -gpu=cc$(GPUCC),$(LBFAST_DEBUG_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
-LDDBG = $(LBFAST_DEBUG_LINK_OPT) $(BACKEND_ACC) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
+LDDBG = $(LBFAST_DEBUG_LINK_OPT) $(BACKEND_ACC) $(LINK_GPU) $(LBFAST_DEBUG_CHECKS)
 NVREL = $(LBFAST_RELEASE_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_RELEASE_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
 NVDBG = $(LBFAST_DEBUG_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_DEBUG_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
 
@@ -91,14 +103,9 @@ NVDBG = $(LBFAST_DEBUG_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_DEBUG_GPU_OPTS) $
 C_OBJS      = $(LBFAST_C_SOURCES:.c=.o)
 NVML_C_OBJS = $(LBFAST_NVML_C_SOURCES:.c=.o)
 NVML_F_OBJS = $(LBFAST_NVML_F_SOURCES:.f90=.o)
-F_OBJS      = $(LBFAST_F_SOURCES:.f90=.o)
-# (cuda_cpp: also the sources of LBFAST_CUDA_CONST_SOURCES, whose constants the kernels read)
-ifeq ($(LBFAST_BACKEND),cuda_cpp)
-CUDA_OBJS   = $(filter lb_cuda_%.o $(LBFAST_CUDA_CONST_SOURCES:.f90=.o),$(F_OBJS))
-else
+F_OBJS      = $(F_SOURCES:.f90=.o)
 CUDA_OBJS   = $(filter lb_cuda_%.o,$(F_OBJS))
-endif
-HOST_OBJS   = $(filter-out $(CUDA_OBJS),$(F_OBJS))
+HOST_OBJS   = $(filter-out lb_cuda_%.o,$(F_OBJS))
 
 def:	all
 
@@ -205,12 +212,20 @@ nvfortran-nvml-mpi: nvml-check
 	TYPE=seqnvml \
 	EX=$(EXP) BINROOT=$(BINROOT) seqnvml
 
-seq: $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS)
-	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS) $(NVTX_LIBS)
+seq: $(CUDART_CHECK) $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS)
+	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(F_OBJS) $(strip $(NVTX_LIBS) $(LINK_LIBS))
 
-seqnvml: $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS)
+seqnvml: $(CUDART_CHECK) $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS)
 	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS) \
-	-L$(NVML_LIB) -lnvidia-ml $(NVTX_LIBS)
+	-L$(NVML_LIB) -lnvidia-ml $(strip $(NVTX_LIBS) $(LINK_LIBS))
+
+# cuda_cpp: stop before the link when the static CUDA runtime is not where CUDA_LIBDIR points
+.PHONY: cudart-check
+cudart-check:
+	@test -f "$(CUDA_LIBDIR)/libcudart_static.a" || { \
+	  echo "Error: libcudart_static.a not found in CUDA_LIBDIR=$(CUDA_LIBDIR)"; \
+	  echo "Set CUDA_LIBDIR to the lib64 directory of the CUDA toolkit of NVCC=$(NVCC)."; \
+	  exit 1; }
 
 $(C_OBJS): %.o: %.c
 	$(CC) $(CFLAGS) -c $<

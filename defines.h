@@ -99,8 +99,8 @@
    and from the compiler (_OPENACC, defined by nvfortran -acc):
      LBFAST_GPU             the build runs on a GPU: the default backend (OpenACC and CUDA
                             Fortran) or the C++ backend;
-     LBFAST_CUDA_FORTRAN    the CUDA Fortran modules lb_cuda_*.f90 are part of the build
-                            (lb_cuda_driver: launch configuration, wrappers, interface probe);
+     LBFAST_CUDA_FORTRAN    the CUDA Fortran modules lb_cuda_*.f90 are part of the build (the
+                            default backend; the C++ backend builds without them);
      LBFAST_DEVICE_API      the GPU of each rank is counted, selected and described through the C
                             interface of the backend (backends/lbfast_backend.h, "Devices"), not
                             through the OpenACC runtime;
@@ -111,7 +111,7 @@
 #if defined(_OPENACC) || defined(LBFAST_CUDA_CPP)
 #define LBFAST_GPU
 #endif
-#ifdef LBFAST_GPU
+#if defined(LBFAST_GPU) && !defined(LBFAST_CUDA_CPP)
 #define LBFAST_CUDA_FORTRAN
 #endif
 #ifdef LBFAST_CUDA_CPP
