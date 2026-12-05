@@ -17,24 +17,20 @@
 !   fields_setup      before the OpenACC data region, after the initial condition, the isfluid
 !                     halo and the allocation of the output arrays: creates the context on the
 !                     rank's GPU, allocates the fields (forces zero-filled: FUSED_MOMENTS never
-!                     writes it), uploads hfields_flip, hfields_flop and isfluid (the bytes the data
-!                     region used to copy in), and maps them into OpenACC (below);
+!                     writes it; the output arrays zero), uploads hfields_flip, hfields_flop and
+!                     isfluid (the bytes the data region used to copy in);
 !   fields_loop_mark  at the start and at the end of the time loop: the transfers between the two
 !                     marks are the transfers of the time steps (report below);
 !   fields_finalize   after halo_hfields_finalize (the halo exchange created from the context is
-!                     destroyed first) and before the end of the data region: unmaps the fields,
+!                     destroyed first) and before the end of the data region: waits for the GPU and
 !                     destroys the context, which frees every device allocation once. Nothing is
 !                     copied back to the host at the end of the run.
 !
-! Transitional mapping into OpenACC (until the OpenACC operations on the fields are ported). Each
-! field is associated with its backend allocation through acc_map_data, so that the OpenACC
-! constructs that still name the host array (present, update, host_data) act on the backend memory.
-! Rules: the array is not present before the mapping (checked: no concurrent OpenACC allocation),
-! it appears in no data clause, enter/exit data, declare, acc_delete or acc_free; the mapped device
-! address must remain the backend's (checked at the mapping and at the start of the time loop);
-! acc_unmap_data, which frees nothing, comes after every OpenACC operation and before the context
-! is destroyed; afterwards the array is no longer present (checked). The backend frees the memory,
-! once.
+! No OpenACC on the fields. No OpenACC construct names a field: the fused kernel, the halo exchange
+! (backend_halo_module.f90), the output arrays (copy_print) and the restart transfers go through the
+! context; the OpenACC runtime holds no copy of any field (checked at the setup and at the start of
+! the time loop). The transitional association of the fields with the OpenACC runtime
+! (acc_map_data), used while these operations were ported, has been removed.
 !
 ! Scope (D3 of the plan): LBFAST_BACKEND=cuda_cpp accepts no solid node (isfluid = 0, for instance
 ! from isfluid.raw in a build without DOBENCHMARK): the run stops at the setup. The fused kernel
@@ -74,10 +70,6 @@ module backend_fields
    ! the context and its state
    integer(c_intptr_t), save :: ctx=0
    logical, save :: lsetup=.false.
-   ! transitional mapping into OpenACC, per field
-   logical, parameter :: lscaffold=.true.
-   logical, save :: lmapped(lbfast_nfields)=.false.
-   type(c_ptr), save :: mapped_addr(lbfast_nfields)
    ! diagnostics
    logical, save :: lprobe=.false.,lpoison_host=.false.,lpoison_device=.false.,lreport=.false.
    ! transfer counters at the start and at the end of the time loop: (counter, field, kind)
@@ -90,28 +82,14 @@ module backend_fields
    integer(c_int32_t), parameter :: bits_poison=int(z'7FC0F1E1',c_int32_t)
 
 #ifdef _OPENACC
-   ! C functions of the OpenACC runtime (NVIDIA HPC SDK), for the transitional mapping
+   ! C function of the OpenACC runtime: the check that no field is present in OpenACC
    interface
-      subroutine acc_map_data_c(host,device,bytes) bind(C,name='acc_map_data')
-         import :: c_ptr,c_size_t
-         type(*), dimension(*) :: host
-         type(c_ptr), value :: device
-         integer(c_size_t), value :: bytes
-      end subroutine acc_map_data_c
-      subroutine acc_unmap_data_c(host) bind(C,name='acc_unmap_data')
-         type(*), dimension(*) :: host
-      end subroutine acc_unmap_data_c
       function acc_is_present_c(host,bytes) bind(C,name='acc_is_present') result(present)
          import :: c_size_t,c_int
          type(*), dimension(*) :: host
          integer(c_size_t), value :: bytes
          integer(c_int) :: present
       end function acc_is_present_c
-      function acc_deviceptr_c(host) bind(C,name='acc_deviceptr') result(device)
-         import :: c_ptr
-         type(*), dimension(*) :: host
-         type(c_ptr) :: device
-      end function acc_deviceptr_c
    end interface
 #endif
 
@@ -235,12 +213,7 @@ contains
       call fields_upload(lbfast_field_hfields_flop,lbfast_transfer_productive)
       call fields_upload(lbfast_field_isfluid,lbfast_transfer_productive)
 
-      if(lscaffold)then
-         call map(lbfast_field_hfields_flip)
-         call map(lbfast_field_hfields_flop)
-         call map(lbfast_field_isfluid)
-         call map(lbfast_field_forces)
-      endif
+      call check_not_present('at the setup')
 
       ! host poisoning: from here on the host arrays of the moments and of forces must not be read
       ! before a download
@@ -252,8 +225,9 @@ contains
       lsetup=.true.
 
       if(myrank==0)then
-         write(6,'(a,l1,a)')'C++ CUDA backend: device fields owned by the backend context (hfields_flip, '// &
-          'hfields_flop, isfluid, forces zero-filled); transitional mapping into OpenACC: ',lscaffold
+         write(6,'(a)')'C++ CUDA backend: device fields owned by the backend context (hfields_flip, '// &
+          'hfields_flop, isfluid, forces zero-filled'//trim(merge(', rhoprint, velprint',repeat(' ',20),lprint))// &
+          '); none in OpenACC'
          if(lprobe .or. lpoison_host .or. lpoison_device .or. lreport)then
             write(6,'(a,l1,a,l1,a,l1,a,l1)')'C++ CUDA backend: fields diagnostics: probe ',lprobe, &
              ', poisoning of the host arrays ',lpoison_host,', poisoning of forces on the GPU ', &
@@ -368,104 +342,43 @@ contains
       if(istat/=0)call fail_status('lbfast_print_moments',istat)
    end subroutine fields_print
 
-   ! Transitional mapping of a field into OpenACC (see the module header)
-   subroutine map(field)
-      integer(c_int), intent(in) :: field
-#ifdef _OPENACC
-      type(c_ptr) :: dev,seen
-      integer(c_int) :: istat,elem,mtype,mdev
-      integer(c_int64_t) :: bytes
-      istat=lbfast_field_device_address(ctx,field,dev)
-      if(istat==0)istat=lbfast_field_info(ctx,field,bytes,elem,mtype,mdev)
-      if(istat/=0)call fail_status('lbfast_field_device_address',istat,release=.true.)
-      select case(field)
-      case(lbfast_field_hfields_flip)
-         if(acc_is_present_c(hfields_flip,int(bytes,c_size_t))/=0)call map_fail(field,'already present')
-         call acc_map_data_c(hfields_flip,dev,int(bytes,c_size_t))
-         seen=acc_deviceptr_c(hfields_flip)
-      case(lbfast_field_hfields_flop)
-         if(acc_is_present_c(hfields_flop,int(bytes,c_size_t))/=0)call map_fail(field,'already present')
-         call acc_map_data_c(hfields_flop,dev,int(bytes,c_size_t))
-         seen=acc_deviceptr_c(hfields_flop)
-      case(lbfast_field_isfluid)
-         if(acc_is_present_c(isfluid,int(bytes,c_size_t))/=0)call map_fail(field,'already present')
-         call acc_map_data_c(isfluid,dev,int(bytes,c_size_t))
-         seen=acc_deviceptr_c(isfluid)
-      case(lbfast_field_forces)
-         if(acc_is_present_c(forces,int(bytes,c_size_t))/=0)call map_fail(field,'already present')
-         call acc_map_data_c(forces,dev,int(bytes,c_size_t))
-         seen=acc_deviceptr_c(forces)
-      end select
-      lmapped(field)=.true.
-      mapped_addr(field)=dev
-      if(.not. c_associated(seen,dev))call map_fail(field,'mapped to another device address')
-#endif
-   end subroutine map
-
-   ! The mapped device address of every mapped field is still the backend's (called inside the
-   ! data region of the integrator: the region created no copy of its own)
-   subroutine check_mapping(where)
+   ! No field is present in OpenACC: the OpenACC runtime holds no copy of any field, so no OpenACC
+   ! construct can read or write one (checked at the setup and at the start of the time loop, inside
+   ! the data region of the integrator)
+   subroutine check_not_present(where)
       character(len=*), intent(in) :: where
 #ifdef _OPENACC
-      type(c_ptr) :: seen
       integer(c_int) :: f
-      do f=1,lbfast_nfields
-         if(.not. lmapped(f))cycle
-         select case(f)
-         case(lbfast_field_hfields_flip)
-            seen=acc_deviceptr_c(hfields_flip)
-         case(lbfast_field_hfields_flop)
-            seen=acc_deviceptr_c(hfields_flop)
-         case(lbfast_field_isfluid)
-            seen=acc_deviceptr_c(isfluid)
-         case(lbfast_field_forces)
-            seen=acc_deviceptr_c(forces)
-         end select
-         if(.not. c_associated(seen,mapped_addr(f)))call map_fail(f,'no longer mapped to the backend '// &
-          'allocation '//where)
-      enddo
-#endif
-   end subroutine check_mapping
-
-   ! Removes the mapping of every mapped field; afterwards none is present
-   subroutine unmap_all()
-#ifdef _OPENACC
-      integer(c_int) :: f,istat,elem,mtype,mdev
-      integer(c_int64_t) :: bytes
-      integer(c_int) :: present
-      do f=lbfast_nfields,1,-1
-         if(.not. lmapped(f))cycle
-         istat=lbfast_field_info(ctx,f,bytes,elem,mtype,mdev)
-         select case(f)
-         case(lbfast_field_hfields_flip)
-            call acc_unmap_data_c(hfields_flip)
-            present=acc_is_present_c(hfields_flip,int(bytes,c_size_t))
-         case(lbfast_field_hfields_flop)
-            call acc_unmap_data_c(hfields_flop)
-            present=acc_is_present_c(hfields_flop,int(bytes,c_size_t))
-         case(lbfast_field_isfluid)
-            call acc_unmap_data_c(isfluid)
-            present=acc_is_present_c(isfluid,int(bytes,c_size_t))
-         case(lbfast_field_forces)
-            call acc_unmap_data_c(forces)
-            present=acc_is_present_c(forces,int(bytes,c_size_t))
-         case default
-            present=0
-         end select
-         lmapped(f)=.false.
-         if(present/=0)call map_fail(f,'still present after acc_unmap_data')
-      enddo
-#endif
-   end subroutine unmap_all
-
-   subroutine map_fail(field,what)
-      integer(c_int), intent(in) :: field
-      character(len=*), intent(in) :: what
+      integer :: n
       character(len=300) :: msg
-      write(msg,'(a,i0,5a)')'ERROR: rank ',myrank,': transitional OpenACC mapping of ', &
-       trim(field_label(field)),': ',what,' (backend_fields_module.f90)'
-      call doerror(6,trim(msg))
-   end subroutine map_fail
+      n=0
+      do f=1,lbfast_nfields
+         select case(f)
+         case(lbfast_field_hfields_flip)
+            if(acc_is_present_c(hfields_flip,1_c_size_t)/=0)n=n+1
+         case(lbfast_field_hfields_flop)
+            if(acc_is_present_c(hfields_flop,1_c_size_t)/=0)n=n+1
+         case(lbfast_field_isfluid)
+            if(acc_is_present_c(isfluid,1_c_size_t)/=0)n=n+1
+         case(lbfast_field_forces)
+            if(acc_is_present_c(forces,1_c_size_t)/=0)n=n+1
+         case(lbfast_field_rhoprint)
+            if(lprint)then
+               if(acc_is_present_c(rhoprint,1_c_size_t)/=0)n=n+1
+            endif
+         case(lbfast_field_velprint)
+            if(lprint)then
+               if(acc_is_present_c(velprint,1_c_size_t)/=0)n=n+1
+            endif
+         end select
+      enddo
+      if(n/=0)then
+         write(msg,'(a,i0,a,i0,3a)')'ERROR: rank ',myrank,': ',n,' device field(s) present in OpenACC ', &
+          where,' (only the backend context may hold their device memory)'
+         call doerror(6,trim(msg))
+      endif
+#endif
+   end subroutine check_not_present
 
    ! Marks the start (1) and the end (2) of the time loop: transfer counters and, with the report,
    ! the device memory during the run
@@ -480,11 +393,11 @@ contains
          enddo
       enddo
       lmarked(which)=.true.
-      if(lscaffold .and. which==1)call check_mapping('at the start of the time loop')
+      if(which==1)call check_not_present('at the start of the time loop')
       if(lreport .and. which==2)call report_memory('at the end of the time loop')
    end subroutine fields_loop_mark
 
-   ! Waits for the GPU, unmaps the fields, reports and destroys the context (which frees every
+   ! Waits for the GPU, reports and destroys the context (which frees every
    ! device allocation); called after halo_hfields_finalize
    subroutine fields_finalize()
       integer(c_int) :: istat
@@ -492,7 +405,6 @@ contains
       !$acc wait
       istat=lbfast_ctx_synchronize(ctx,1_c_int)
       if(istat/=0)call fail_status('lbfast_ctx_synchronize',istat)
-      call unmap_all()
       if(lreport)call report_transfers()
       istat=lbfast_ctx_destroy(ctx)
       if(istat/=0)call fail_status('lbfast_ctx_destroy',istat)
@@ -820,7 +732,7 @@ contains
    end function env_choice
 
    ! Stops the run with the text of a backend status; release: a failure during fields_setup, the
-   ! mapped fields are unmapped and the context destroyed first (its text is taken before)
+   ! context is destroyed first (its text is taken before)
    subroutine fail_status(what,status,release)
       character(len=*), intent(in) :: what
       integer(c_int), intent(in) :: status
@@ -832,7 +744,6 @@ contains
       write(msg,'(a,i0,4a)')'ERROR: rank ',myrank,': ',what,' failed: ',trim(text)
       if(present(release))then
          if(release .and. ctx/=0)then
-            call unmap_all()
             ierr=lbfast_ctx_destroy(ctx)
             ctx=0
          endif

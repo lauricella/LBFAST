@@ -73,8 +73,7 @@ module integrator_module
 #endif
 #ifdef LBFAST_CUDA_CPP
    ! C++ backend: the halo exchange of the moments goes through backend_halo_module.f90, which runs
-   ! it in the backend or, selected at run time, with the OpenACC routines of mpi_module.f90; the
-   ! calls below keep their names and places (docs/CUDA_CPP_BACKEND.md)
+   ! it in the backend; the calls below keep their names and places (docs/CUDA_CPP_BACKEND.md)
    use backend_halo, only : exchange_hfields_sendrecv=>halo_hfields_sendrecv, &
            exchange_hfields_intpbc=>halo_hfields_intpbc,exchange_hfields_wait=>halo_hfields_wait, &
            halo_hfields_setup,halo_hfields_finalize,halo_hfields_probe
@@ -192,7 +191,9 @@ contains
       !$acc& fvec_send_extr,fvec_recv_extr,fx,fy,fz) &
       !$acc& create(f_send_buffmpi, &
       !$acc& f_recv_buffmpi,fvec_send_buffmpi &
+#ifndef LBFAST_CUDA_CPP
       !$acc& ,b_send_buffmpi,b_recv_buffmpi &
+#endif
       !$acc& ,c_send_buffmpi,c_recv_buffmpi &
       !$acc& ,fvec_recv_buffmpi)
       ! which buffers really have to be kept? All of them are needed!

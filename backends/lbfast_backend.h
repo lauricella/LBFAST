@@ -1,29 +1,32 @@
 /* backends/lbfast_backend.h: C interface between the Fortran host code of LBFAST and its C++ GPU
    backends (docs/CUDA_CPP_BACKEND.md).
 
-   The Fortran host keeps the time loop, the OpenACC data region, the decomposition, the MPI
-   communication and the output; a backend provides the GPU work behind the functions below, which
-   Fortran calls through ISO_C_BINDING interfaces with bind(C) (backend_interface_module.f90): the
-   fused kernel (backends/cuda/lbfast_fused_cuda.cu) and the buffers and kernels of the halo
-   exchange of the moments (backends/cuda/lbfast_halo_cuda.cu). Only the CUDA backend exists so
-   far; nothing in this header is specific to CUDA.
+   The Fortran host keeps the time loop, the decomposition, the MPI communication, the host arrays
+   of the fields and the input and output; a backend provides the GPU work behind the functions
+   below, which Fortran calls through ISO_C_BINDING interfaces with bind(C)
+   (backend_interface_module.f90): a context that owns the device fields
+   (backends/cuda/lbfast_fields_cuda.cu), the fused kernel (backends/cuda/lbfast_fused_cuda.cu), the
+   output arrays and the buffers and kernels of the halo exchange of the moments
+   (backends/cuda/lbfast_halo_cuda.cu). Only the CUDA backend exists so far; nothing in this header
+   is specific to CUDA.
 
    Conventions:
    - every function returns 0 on success, or a nonzero status of the GPU runtime (for CUDA a
      cudaError_t), which the caller reports;
-   - the field arrays are the existing arrays of the Fortran code, passed by the device addresses
-     that the OpenACC construct host_data use_device gives, in their Fortran layout and storage
-     precision: hfields(TILE_DIMx,TILE_DIMy,TILE_DIMz,10,nblocks),
+   - the fields keep the Fortran layout and storage precision of their host arrays:
+     hfields(TILE_DIMx,TILE_DIMy,TILE_DIMz,10,nblocks),
      forces(TILE_DIMx,TILE_DIMy,TILE_DIMz,3,nblocks) and
-     isfluid(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) (int8); nothing is copied through
-     the host;
+     isfluid(1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) (int8). Since phase 3 the Fortran
+     code names them by identifier in a context ("Context and device fields" below); the functions
+     that take device addresses (the launcher, the probes, the halo functions without _field)
+     serve the context, the probes and the unit tests;
    - the tile of the subdomain node (i,j,k), 0 <= i <= nx+1, is the array block
      myblock = (xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxblock*nyblock+1 with
      xblock = (i+2*TILE_DIMx-1)/TILE_DIMx, at the local index ii = i-xblock*TILE_DIMx+2*TILE_DIMx,
      and likewise along y and z (vars_module.f90);
-   - stream is the stream of the Fortran caller (for CUDA the cudaStream_t of
-     cudaforGetDefaultStream, as an integer), on which the kernels are launched; the caller keeps
-     its synchronizations (the launch functions do not synchronize).
+   - stream is the stream on which the kernels are launched (as an integer: for CUDA a
+     cudaStream_t), the stream of the context for the functions of a context; the launch functions
+     do not synchronize, the functions of a context return when their work is complete.
 
    The real kind of the arithmetic and of the storage is single precision: the backend refuses
    other builds (backends/lbfast_backend_check.h). */

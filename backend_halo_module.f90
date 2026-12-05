@@ -9,14 +9,14 @@
 !   mpi_module.f90 builds the decomposition and the tables of the exchange in setup_mpi (neighbour
 !   ranks send_dir/recv_dir, the flags lsend_dir/lrecv_dir/lintpbc_dir/intpbc_dir, the boxes
 !   b_send_extr/b_recv_extr, b_num_extr, the segment offsets b_nbuffmpi_*, the datatypes b_datampi,
-!   the tags b_mpitag) and keeps its OpenACC exchange (exchange_hfields_*). This module
-!   - selects once, identically on every rank, the path of the exchange: the backend (default) or
-!     the OpenACC routines of mpi_module.f90, kept for verification (LBFAST_CUDA_CPP_HALOS below);
-!   - on the backend path hands the tables to the backend (lbfast_halo_create_in, from the context
-!     of the device fields), which owns the send and receive buffers and does the packing,
-!     unpacking and periodic copies on the GPU, and posts
-!     the MPI requests on the device addresses of the backend segments, with the datatypes, tags,
-!     partners and order of exchange_hfields_sendrecv;
+!   the tags b_mpitag) and keeps its OpenACC exchange (exchange_hfields_*) for the default build.
+!   This module
+!   - hands the tables to the backend (lbfast_halo_create_in, from the context of the device
+!     fields), which owns the send and receive buffers and does the packing, unpacking and periodic
+!     copies on the GPU, and posts the MPI requests on the device addresses of the backend
+!     segments, with the datatypes, tags, partners and order of exchange_hfields_sendrecv; the
+!     OpenACC exchange, selectable at run time in phase 2, was retired in phase 3 (the moments are
+!     device fields of the backend context, which OpenACC does not see);
 !   - provides the diagnostic hooks described below.
 !   The integrator calls halo_hfields_sendrecv, halo_hfields_intpbc and halo_hfields_wait under
 !   the names exchange_hfields_* (use renaming), at the places and in the order of the OpenACC
@@ -32,8 +32,9 @@
 !   rests on host waits on both sides, never on the stream the OpenACC queue uses or on the
 !   implicit synchronization of the default CUDA stream:
 !   - before the backend reads or writes the moments, the work that wrote them is complete: they
-!     are written only by the fused kernel (fused_LB_cuda waits for the device after the launch)
-!     and by synchronous OpenACC constructs (the code has no async clause);
+!     are written only by the backend, the fused step (which waits for the device after the
+!     launch) and the transfers of the context (which wait for their stream), no OpenACC construct
+!     names them;
 !   - before anything else reads the halo or the interior again, the backend work is complete:
 !     every routine of this module returns only after lbfast_halo_send_ready or
 !     lbfast_halo_synchronize.
@@ -50,19 +51,19 @@
 ! Environment variables, read once by halo_hfields_setup on every rank; every rank must set the
 ! same values (checked with MPI_Allreduce, a difference stops the run). Without the diagnostic
 ! ones the routines do no work beyond a few logical tests per call.
-!   LBFAST_CUDA_CPP_HALOS=backend|openacc     path of the exchange (default backend)
-!   LBFAST_CUDA_CPP_HALO_PROBE=1              halo_hfields_probe, before the time loop: for each
-!       path, the interior of the field gets values that encode the component and the global node,
+!   LBFAST_CUDA_CPP_HALOS=backend             the only path (openacc, of phase 2, is refused)
+!   LBFAST_CUDA_CPP_HALO_PROBE=1              halo_hfields_probe, before the time loop: the
+!       interior of the field gets values that encode the component and the global node,
 !       the halo tiles a sentinel; after one exchange every node is checked on the host: interior
 !       unchanged, every node of the first halo layer (26 directions, corners included) equal to
-!       its periodic image, the deeper halo tiles still the sentinel; the two paths must give the
-!       same arrays; the state of the run is then restored (host and device copies)
+!       its periodic image, the deeper halo tiles still the sentinel; the state of the run is then
+!       restored (host array and device field)
 !   LBFAST_CUDA_CPP_HALO_POISON=before|after|both
-!       before: before every exchange the first halo layer (and, on the backend path, the receive
-!       buffer) is filled with a NaN pattern, which the exchange must overwrite completely (counted
+!       before: before every exchange the first halo layer (and the receive buffer) is filled with
+!       a NaN pattern, which the exchange must overwrite completely (counted
 !       after every exchange: completeness of the exchange);
 !       after: after every exchange the corner nodes of the first halo layer, the deeper halo tiles
-!       and, on the backend path, the two buffers are filled with another NaN pattern: regions that
+!       and the two buffers are filled with another NaN pattern: regions that
 !       nothing should read before they are written again (any read changes the results)
 !   LBFAST_CUDA_CPP_HALO_ORDER=serial         the periodic copies run after MPI_Waitall instead of
 !       between the posting of the requests and MPI_Waitall (control run of the overlap measure)
@@ -75,8 +76,7 @@ module backend_halo
     TILE_DIMx,TILE_DIMy,TILE_DIMz,step
    use mpi_template, only: nlinksmpi,exmpi,eympi,ezmpi,lsend_dir,lrecv_dir,lintpbc_dir, &
     intpbc_dir,b_send_extr,b_recv_extr,b_num_extr,b_nbuffmpi_send,b_nbuffmpi_recv,b_datampi, &
-    b_mpitag,send_dir,recv_dir,lbecomm,myrank,mydev,myoffset,doerror, &
-    exchange_hfields_sendrecv,exchange_hfields_intpbc,exchange_hfields_wait
+    b_mpitag,send_dir,recv_dir,lbecomm,myrank,mydev,myoffset,doerror
    use backend_interface
    use backend_fields, only: fields_ctx,fields_upload,fields_download
    use vars, only: hfields_flip,hfields_flop
@@ -168,7 +168,9 @@ contains
             call doerror(6,trim(msg))
          endif
       enddo
-      ipath=codes(1)
+      if(codes(1)==2)call doerror(6,'ERROR: LBFAST_CUDA_CPP_HALOS=openacc was retired in phase 3: the '// &
+       'moments are device fields of the backend context; the OpenACC exchange runs in the default build')
+      ipath=path_backend
       lprobe=(codes(2)==2)
       lpoison_before=(codes(3)==2 .or. codes(3)==4)
       lpoison_after=(codes(3)==3 .or. codes(3)==4)
@@ -299,11 +301,7 @@ contains
 
       if(.not. lsetup)call doerror(6,'ERROR: halo exchange of the moments used before halo_hfields_setup')
       if(lpoison_before)call poison_before(field)
-      if(ipath==path_openacc)then
-         call openacc_path(1,field)
-      else
-         call backend_sendrecv(field)
-      endif
+      call backend_sendrecv(field)
 
    end subroutine halo_hfields_sendrecv
 
@@ -314,7 +312,7 @@ contains
 
       if(.not. lsetup)call doerror(6,'ERROR: halo exchange of the moments used before halo_hfields_setup')
       if(lserial)return
-      call do_periodic(field,ipath)
+      call do_periodic(field)
 
    end subroutine halo_hfields_intpbc
 
@@ -324,49 +322,12 @@ contains
       integer(c_int), intent(in) :: field
 
       if(.not. lsetup)call doerror(6,'ERROR: halo exchange of the moments used before halo_hfields_setup')
-      if(ipath==path_openacc)then
-         call openacc_path(3,field)
-      else
-         call backend_wait(field)
-      endif
-      if(lserial)call do_periodic(field,ipath)
+      call backend_wait(field)
+      if(lserial)call do_periodic(field)
       if(lpoison_before)call check_poison_before(field)
       if(lpoison_after)call poison_after(field)
 
    end subroutine halo_hfields_wait
-
-   ! OpenACC path: the routines of mpi_module.f90 on the host array of field, which the transitional
-   ! mapping of backend_fields_module.f90 associates with the device allocation of the context.
-   ! op: 1 sendrecv, 2 intpbc, 3 wait
-   subroutine openacc_path(op,field)
-
-      integer, intent(in) :: op
-      integer(c_int), intent(in) :: field
-
-      select case(field)
-      case(lbfast_field_hfields_flip)
-         select case(op)
-         case(1)
-            call exchange_hfields_sendrecv(hfields_flip)
-         case(2)
-            call exchange_hfields_intpbc(hfields_flip)
-         case(3)
-            call exchange_hfields_wait(hfields_flip)
-         end select
-      case(lbfast_field_hfields_flop)
-         select case(op)
-         case(1)
-            call exchange_hfields_sendrecv(hfields_flop)
-         case(2)
-            call exchange_hfields_intpbc(hfields_flop)
-         case(3)
-            call exchange_hfields_wait(hfields_flop)
-         end select
-      case default
-         call doerror(6,'ERROR: halo exchange of a field that is not a buffer of the moments')
-      end select
-
-   end subroutine openacc_path
 
    ! Backend path, as exchange_hfields_sendrecv: pack every send direction, wait until the send
    ! buffer is complete, then post MPI_Isend and MPI_Irecv for l = 1..26 on the backend segments.
@@ -445,16 +406,13 @@ contains
 
    end subroutine backend_wait
 
-   ! Periodic copies of the directions whose partner is this rank, on path p
-   subroutine do_periodic(field,p)
+   ! Periodic copies of the directions whose partner is this rank
+   subroutine do_periodic(field)
 
       integer(c_int), intent(in) :: field
-      integer, intent(in) :: p
       integer(c_int) :: istat
 
-      if(p==path_openacc)then
-         call openacc_path(2,field)
-      elseif(nperiodic>0)then
+      if(nperiodic>0)then
          istat=lbfast_halo_periodic_field(hb,field)
          if(istat/=0)call fail_status('lbfast_halo_periodic_field',istat)
          istat=lbfast_halo_synchronize(hb)
@@ -473,7 +431,7 @@ contains
       integer(c_int) :: istat
 
       istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_layer,bits_before)
-      if(istat==0 .and. ipath==path_backend .and. nrecv>0) &
+      if(istat==0 .and. nrecv>0) &
        istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_recvbuf,bits_before)
       if(istat/=0)call fail_status('lbfast_halo_poison_field (before)',istat)
 
@@ -508,9 +466,9 @@ contains
 
       istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_corners,bits_after)
       if(istat==0)istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_deep,bits_after)
-      if(istat==0 .and. ipath==path_backend .and. nrecv>0) &
+      if(istat==0 .and. nrecv>0) &
        istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_recvbuf,bits_after)
-      if(istat==0 .and. ipath==path_backend .and. nsend>0) &
+      if(istat==0 .and. nsend>0) &
        istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_sendbuf,bits_after)
       if(istat/=0)call fail_status('lbfast_halo_poison_field (after)',istat)
       npoison_after=npoison_after+1
@@ -524,9 +482,9 @@ contains
 
       integer(c_int), intent(in) :: field
       character(len=*), intent(in) :: name
-      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hhost,hdev,hfirst,hw
-      integer(c_int64_t) :: nbad(3),ntot(3),nbad_dir(26),ndiff,nbadall,nbadsum
-      integer :: p,l,ierr
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hhost,hdev,hw
+      integer(c_int64_t) :: nbad(3),ntot(3),nbad_dir(26),nbadall,nbadsum
+      integer :: l,ierr
       character(len=400) :: msg
 
       if(.not. lprobe)return
@@ -534,50 +492,34 @@ contains
       call get_host(field,hhost)
       call fields_download(field,lbfast_transfer_diagnostic)
       call get_host(field,hdev)
-      nbadall=0
-      do p=1,2
-         hw=hhost
-         call probe_fill(hw)
-         call set_host(field,hw)
-         call fields_upload(field,lbfast_transfer_diagnostic)
-         if(p==path_backend)then
-            call backend_sendrecv(field)
-            call do_periodic(field,path_backend)
-            call backend_wait(field)
-         else
-            call openacc_path(1,field)
-            call openacc_path(2,field)
-            call openacc_path(3,field)
-         endif
-         call fields_download(field,lbfast_transfer_diagnostic)
-         call get_host(field,hw)
-         call probe_check(hw,nbad,ntot,nbad_dir)
-         if(p==1)then
-            hfirst=hw
-            ndiff=0
-         else
-            ndiff=count(hfirst/=hw)
-         endif
-         write(msg,'(a,i0,4a,3(a,i0,a,i0),a,i0,2a)')'halo probe rank ',myrank,' ',name,' path ', &
-          trim(path_name(p)),': interior ',nbad(1),' bad of ',ntot(1),', first halo layer ',nbad(2), &
-          ' bad of ',ntot(2),', deeper halo tiles ',nbad(3),' bad of ',ntot(3), &
-          ', differences with the backend path ',ndiff,': ',trim(merge('PASS','FAIL', &
-          sum(nbad)==0 .and. ndiff==0))
-         write(6,'(a)')trim(msg)
-         if(nbad(2)>0)then
-            do l=1,nlinksmpi
-               if(nbad_dir(l)>0)write(6,'(a,i0,a,i0,a,3i3,a,i0)')'halo probe rank ',myrank, &
-                ' direction ',l,' (',exmpi(l),eympi(l),ezmpi(l),'): bad components ',nbad_dir(l)
-            enddo
-         endif
-         nbadall=nbadall+sum(nbad)+ndiff
-      enddo
+      hw=hhost
+      call probe_fill(hw)
+      call set_host(field,hw)
+      call fields_upload(field,lbfast_transfer_diagnostic)
+      call backend_sendrecv(field)
+      call do_periodic(field)
+      call backend_wait(field)
+      call fields_download(field,lbfast_transfer_diagnostic)
+      call get_host(field,hw)
+      call probe_check(hw,nbad,ntot,nbad_dir)
+      write(msg,'(a,i0,3a,3(a,i0,a,i0),2a)')'halo probe rank ',myrank,' ',name,' path ', &
+       'backend: interior ',nbad(1),' bad of ',ntot(1),', first halo layer ',nbad(2), &
+       ' bad of ',ntot(2),', deeper halo tiles ',nbad(3),' bad of ',ntot(3),': ', &
+       trim(merge('PASS','FAIL',sum(nbad)==0))
+      write(6,'(a)')trim(msg)
+      if(nbad(2)>0)then
+         do l=1,nlinksmpi
+            if(nbad_dir(l)>0)write(6,'(a,i0,a,i0,a,3i3,a,i0)')'halo probe rank ',myrank, &
+             ' direction ',l,' (',exmpi(l),eympi(l),ezmpi(l),'): bad components ',nbad_dir(l)
+         enddo
+      endif
+      nbadall=sum(nbad)
       call flush(6)
       ! restore the state of the run: device copy, then host copy
       call set_host(field,hdev)
       call fields_upload(field,lbfast_transfer_diagnostic)
       call set_host(field,hhost)
-      deallocate(hhost,hdev,hfirst,hw)
+      deallocate(hhost,hdev,hw)
 #ifdef MPI
       call MPI_Allreduce(nbadall,nbadsum,1,MPI_INTEGER8,MPI_SUM,MPI_COMM_WORLD,ierr)
 #else

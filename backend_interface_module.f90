@@ -9,11 +9,10 @@
 ! Conventions of the interfaces:
 ! - every function returns 0 on success or a nonzero status of the GPU runtime, whose text
 !   lbfast_backend_status_text gives;
-! - arrays that live on the GPU are passed inside the OpenACC construct host_data use_device, so the
-!   C functions receive their device addresses; the dummies are assumed-type, type(*),
-!   dimension(*) (their element type is that of the C prototype): inside host_data the actual
-!   arguments of a CUDA Fortran source carry the device attribute, which a typed dummy without it
-!   would refuse (NVFORTRAN-S-0528);
+! - the dummies of arrays are assumed-type, type(*), dimension(*) (their element type is that of
+!   the C prototype): an actual argument inside the OpenACC construct host_data use_device of a
+!   CUDA Fortran source carries the device attribute, which a typed dummy without it would refuse
+!   (NVFORTRAN-S-0528); since phase 3 no field is passed that way;
 ! - scalars are passed by value, streams and handles as integer(c_intptr_t);
 ! - the functions of the context and the device fields take host arrays (type(*), dimension(*),
 !   outside host_data: their host addresses) and field identifiers (lbfast_field_*).
