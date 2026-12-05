@@ -33,7 +33,8 @@ program threadsafeLB
 #ifdef _OPENACC
    use openacc
 #endif
-#if defined(_OPENACC)            
+#ifdef LBFAST_CUDA_FORTRAN
+   ! tile checks, launch configuration and number of array blocks of the GPU build
    use lb_cuda_driver, only : setup_cuda
 #endif
    use prints, only : intstr,copystring,driver_read_isfluid_raw, &
@@ -318,7 +319,7 @@ program threadsafeLB
    ! blocks (nxblock, nyblock, nzblock, nblocks) needed by allocate_struct.
    call setup_mpi()
    
-#if defined(_OPENACC)
+#ifdef LBFAST_GPU
    call setup_cuda
 #endif
 
@@ -466,7 +467,7 @@ program threadsafeLB
    !*************************************check data ************************
    if(myrank==0)then
       call print_version_code
-#if defined(_OPENACC)
+#ifdef LBFAST_GPU
       write(6,'(a)') 'GPU VERSION COMPILED'
 #endif
       write(6,'(a)') '*******************LB type*****************'
@@ -596,7 +597,7 @@ program threadsafeLB
       do i=1,nplanes
         write(6,'(a,3i8)') '    nplanes : ',i,ndir(i),npoint(i)
       enddo
-#if defined(_OPENACC)
+#ifdef LBFAST_GPU
       write(6,'(a,i8)') 'TILE_DIMx',TILE_DIMx
       write(6,'(a,i8)') 'TILE_DIMy',TILE_DIMy
       write(6,'(a,i8)') 'TILE_DIMz',TILE_DIMz

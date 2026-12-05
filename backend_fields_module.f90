@@ -2,19 +2,20 @@
 !------------------------------------------------------------------------------------------------
 ! Device fields of the C++ backend (LBFAST_BACKEND=cuda_cpp, docs/CUDA_CPP_BACKEND.md, "Device
 ! fields"). Without LBFAST_CUDA_CPP (the default build, cuda_fortran) the module is empty and the
-! OpenACC data region of the integrator holds the fields.
+! OpenACC data region of the integrator holds the fields (LBFAST_OPENACC_FIELDS, defines.h); the C++
+! build has no OpenACC data region.
 !
 ! Ownership. A backend context (backends/lbfast_backend.h, "Context and device fields") is the only
 ! owner of the device allocations of the fields: the two buffers of the moments hfields_flip and
 ! hfields_flop, isfluid, forces and, with output, the output arrays rhoprint and velprint (computed
 ! on the GPU by fields_print, copy_print). Fortran keeps the host arrays (vars_module.f90), which are the
-! data of the initialization, of the input and output and of the restart; they leave the OpenACC
-! data region of the integrator. Data move only through whole-field transfers by field identifier
+! data of the initialization, of the input and output and of the restart. Data move only through
+! whole-field transfers by field identifier
 ! (lbfast_field_*, the same values in C and Fortran, compared at the setup), each counted by the
 ! context per field, direction and kind (productive or diagnostic).
 !
 ! Life cycle (integrator_module.f90):
-!   fields_setup      before the OpenACC data region, after the initial condition, the isfluid
+!   fields_setup      at the start of the integrator, after the initial condition, the isfluid
 !                     halo and the allocation of the output arrays: creates the context on the
 !                     rank's GPU with a non-blocking stream of its own, allocates the fields (forces zero-filled: FUSED_MOMENTS never
 !                     writes it; the output arrays zero), uploads hfields_flip, hfields_flop and
@@ -22,7 +23,7 @@
 !   fields_loop_mark  at the start and at the end of the time loop: the transfers between the two
 !                     marks are the transfers of the time steps (report below);
 !   fields_finalize   after halo_hfields_finalize (the halo exchange created from the context is
-!                     destroyed first) and before the end of the data region: waits for the GPU and
+!                     destroyed first), at the end of the integrator: waits for the GPU and
 !                     destroys the context, which frees every device allocation once. Nothing is
 !                     copied back to the host at the end of the run.
 !
@@ -403,7 +404,6 @@ contains
    subroutine fields_finalize()
       integer(c_int) :: istat
       if(.not. lsetup)return
-      !$acc wait
       istat=lbfast_ctx_synchronize(ctx,1_c_int)
       if(istat/=0)call fail_status('lbfast_ctx_synchronize',istat)
       if(lreport)call report_transfers()

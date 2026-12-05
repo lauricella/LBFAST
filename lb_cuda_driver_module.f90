@@ -1,6 +1,6 @@
 #include "defines.h"
-#if !defined(_OPENACC)  
-#error "To use this module the macros _OPENACC should be defined."
+#ifndef LBFAST_CUDA_FORTRAN
+#error "The lb_cuda_*.f90 modules are the CUDA Fortran part of the GPU build (LBFAST_CUDA_FORTRAN, defines.h): build them with nvfortran -cuda, with -acc for the default backend (make or CMake set the flags)."
 #endif
 #ifdef LBFAST_CUDA_CPP
 #include "backends/lbfast_backend_check.h"
@@ -33,6 +33,12 @@
 ! during the execution). The results are therefore complete before the host continues with
 ! OpenACC loops, MPI calls on device buffers or output, and an error is reported by the wrapper
 ! that launched the failing kernel.
+!
+! The wrappers that pass the OpenACC device copies of the arrays (host_data) need the OpenACC
+! runtime: those compiled in the configuration of the C++ backend (test_LB_cuda, moments_LB_cuda,
+! moments_LB_cuda_int, moments_LB_cuda_ext, LB_int_boundary_cuda) are compiled only with _OPENACC.
+! Without OpenACC (the C++ backend) the module keeps setup_cuda, fused_LB_cuda, which calls the
+! backend, and the interface probe.
 !------------------------------------------------------------------------------------------------
 module lb_cuda_driver
 
@@ -242,6 +248,7 @@ contains
    
    endsubroutine setup_cuda
    
+#ifdef _OPENACC
    ! Debug helper: launches one of the test kernels below, which print the indices of selected
    ! nodes to check the mapping between threads, nodes and tiles. It is not called during a run.
    subroutine test_LB_cuda
@@ -262,6 +269,7 @@ contains
    !$acc end host_data
    
    end subroutine test_LB_cuda
+#endif
    
     
    subroutine printDeviceProperties(prop,iu,num)
@@ -1057,6 +1065,7 @@ contains
       
    endsubroutine repulsive_flux_normal_cuda
  
+#ifdef _OPENACC
  ! Moment update before the collision (not used with FUSED_MOMENTS). moments_LB_kernel computes
  ! the force on every fluid node (body force and the model-dependent terms of TWOCOMPONENT
  ! and MULTIHIT), adds half the force per unit density to the velocity and
@@ -1139,7 +1148,9 @@ contains
       !$acc wait        
       
    endsubroutine moments_LB_cuda
+#endif
    
+#ifdef _OPENACC
    subroutine moments_LB_cuda_int(hfields_old,hfields_s &
 #ifdef TWOCOMPONENT    
   ,phifields_s &
@@ -1217,7 +1228,9 @@ contains
       !$acc wait        
       
    endsubroutine moments_LB_cuda_int
+#endif
    
+#ifdef _OPENACC
    subroutine moments_LB_cuda_ext(hfields_old,hfields_s &
 #ifdef TWOCOMPONENT    
   ,phifields_s &
@@ -1584,6 +1597,7 @@ contains
         
       
    endsubroutine moments_LB_cuda_ext
+#endif
 
    ! Fused collide-and-stream step (docs/FUSED_KERNELS.md): the kernel reads the moments of
    ! hfields_in on each tile and its one-node halo, and writes the post-streaming moments of the
@@ -1860,7 +1874,6 @@ contains
         posi(:,n)=(/nodes(1,n),nodes(2,n),nodes(3,n),1/)
         sisi(n)=int(10+n,kind=c_int8_t)
       enddo
-      !$acc wait
       ierr(16)=lbfast_ctx_synchronize(ctx,1_c_int)
       ! host copies of the moments and of forces from the GPU
       call fields_download(fa,lbfast_transfer_diagnostic)
@@ -2430,6 +2443,7 @@ contains
       
    endsubroutine update_phifields_ext
    
+#ifdef _OPENACC
    ! Boundary condition at internal obstacles, called by bcs_mesoscopic_hfields when BOUNCE_BACK is
    ! not defined: corrects the moments in hfields_out of the fluid nodes next to a solid node
    ! (isfluid = -1), using also the moments in hfields_in.
@@ -2496,6 +2510,7 @@ contains
 
       
    end subroutine LB_int_boundary_cuda
+#endif
    
    ! Phase-field boundary condition at internal obstacles (called by bcs_mesoscopic_phifields).
    subroutine PHI_int_boundary_cuda(hfields_s,phifields_s)

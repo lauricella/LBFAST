@@ -1,6 +1,6 @@
 #include "defines.h"
-#if !defined(_OPENACC)  
-#error "To use this module the macros _OPENACC should be defined."
+#ifndef LBFAST_CUDA_FORTRAN
+#error "The lb_cuda_*.f90 modules are the CUDA Fortran part of the GPU build (LBFAST_CUDA_FORTRAN, defines.h): build them with nvfortran -cuda, with -acc for the default backend (make or CMake set the flags)."
 #endif
 
 

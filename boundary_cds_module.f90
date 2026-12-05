@@ -21,8 +21,12 @@ module bcs3D
    use mpi_template , only: coords,pbc_x,pbc_y,pbc_z,myoffset,myrank, &
     sum_world_float,sum_world_int,doerror,sum_world_real64,minmax_world_real64, &
     exchange_phifields_sendrecv,exchange_phifields_intpbc,exchange_phifields_wait
+#ifdef _OPENACC
+   ! CUDA Fortran wrappers of the boundary kernels, which pass the OpenACC device copies of the
+   ! fields (host_data); called only in configurations of the default backend
    use lb_cuda_driver, only: PHI_int_boundary_cuda,LB_int_boundary_cuda, &
     apply_lagrangian_phi_cuda,face_wall_phi_ghost_cuda,face_wall_aux_ghost_cuda
+#endif
 !   !$if _OPENACC
 !   use openacc
 !   !$endif

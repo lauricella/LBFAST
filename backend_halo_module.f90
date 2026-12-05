@@ -133,8 +133,8 @@ module backend_halo
 contains
 
    ! Reads and checks the environment variables, creates the backend exchange from the tables of
-   ! setup_mpi and gets the addresses of its segments. Called by the integrator inside its OpenACC
-   ! data region, after setup_cuda (nxblock, nyblock, nzblock) and before the first exchange.
+   ! setup_mpi and gets the addresses of its segments. Called by the integrator after setup_cuda
+   ! (nxblock, nyblock, nzblock) and fields_setup, and before the first exchange.
    subroutine halo_hfields_setup()
 
       type(lbfast_halo_desc) :: desc
@@ -379,8 +379,7 @@ contains
    end subroutine backend_sendrecv
 
    ! Backend path, as exchange_hfields_wait: complete the requests, then unpack every receive
-   ! direction and wait for it. The OpenACC waits around MPI_Waitall are those of
-   ! exchange_hfields_wait (no asynchronous OpenACC work exists: they are kept, not needed).
+   ! direction and wait for it. No OpenACC wait: no OpenACC work exists in the C++ build.
    subroutine backend_wait(field)
 
       integer(c_int), intent(in) :: field
@@ -395,9 +394,7 @@ contains
       ! MPI_STATUSES_IGNORE corrupts memory of the run (the next launch of the fused kernel fails
       ! with invalid arguments), most likely because the trace wrapper writes the statuses into the
       ! sentinel
-      !$acc wait
       call mpi_waitall(nhreqs,hreqs,hstatus,ierr)
-      !$acc wait
       if(ierr/=MPI_SUCCESS)call doerror(6,'ERROR in the halo exchange of the moments (MPI_Waitall)')
       nhreqs=0
       lpending=.false.

@@ -56,7 +56,9 @@ module integrator_module
    use bcs3D, only : bcs_mesoscopic_hfields,bcs_mesoscopic_phifields,phase_mass_seed, &
     phase_mass_correction,face_wall_phi_ghost,face_wall_aux_ghost
    use initial_condts, only : fill_solid_phi
-#if defined(_OPENACC)        
+#if defined(LBFAST_CUDA_FORTRAN) && defined(_OPENACC)
+   ! the CUDA Fortran wrappers; those of the kernels of the default backend pass the OpenACC device
+   ! copies of the fields to the kernels (host_data), so they exist only with OpenACC
    use lb_cuda_driver, only : moments_LB_cuda,fused_lb_cuda,test_LB_cuda, &
     compute_norm_interface_cuda,thinfilm_scan_mark_cuda,repulsive_flux_normal_cuda, &
     compute_div_theta_n,update_phifields, &
@@ -69,9 +71,12 @@ module integrator_module
 #ifdef TWOCOMPONENT
    use lb_cuda_driver, only : phase_link_closure_cuda
 #endif
-#ifdef LBFAST_CUDA_CPP
-   use lb_cuda_driver, only : cuda_cpp_probe
+#elif defined(LBFAST_CUDA_FORTRAN)
+   ! without OpenACC (the C++ backend): the wrapper of the fused step, which calls the backend
+   use lb_cuda_driver, only : fused_lb_cuda
 #endif
+#if defined(LBFAST_CUDA_FORTRAN) && defined(LBFAST_CUDA_CPP)
+   use lb_cuda_driver, only : cuda_cpp_probe
 #endif
 #ifdef LBFAST_CUDA_CPP
    ! C++ backend: the halo exchange of the moments goes through backend_halo_module.f90, which runs
@@ -138,32 +143,26 @@ contains
       flip=mod(step,2)+1     
       flop = 3 - flip
  
+#ifdef LBFAST_CUDA_CPP
+      ! C++ backend: hfields_flip, hfields_flop, isfluid, forces and the output arrays rhoprint and
+      ! velprint are device fields of a context of the backend, created here
+      ! (backend_fields_module.f90), which owns their device memory. No OpenACC data region exists
+      ! in this build: none of its kernels reads the scalars and tables that the region of the
+      ! default backend copies, and the buffers it creates belong to the OpenACC exchanges of the
+      ! default backend.
+      call fields_setup()
+#endif
+#ifdef LBFAST_OPENACC_FIELDS
       ! OpenACC data region for the whole run: the arrays in copy() are copied to the GPU here and
       ! back to the host at the end of the region; the MPI buffers in create() are allocated on the
       ! GPU without a copy. Kernels and halo exchanges work on the device copies.
-#ifdef LBFAST_CUDA_CPP
-      ! C++ backend: hfields_flip, hfields_flop, isfluid, forces and the output arrays rhoprint and
-      ! velprint are not in the region; their device allocations belong to the backend context,
-      ! created here (backend_fields_module.f90). Nor are step, flip and flop: no device code reads
-      ! them and they are not updated on the device, so the copy back at the end of the region would
-      ! overwrite the host values with those of its start (step is read after the loop: steps
-      ! executed, GLUPS, compare_benchmark)
-      call fields_setup()
-      !$acc data copy(lx,ly,lz,nx,ny,nz,coords,myoffset,myrank, &
-      !$acc& radius,width,center,iprobe,jprobe,kprobe,wettab_r,wettab_b, &
-#else
       !$acc data copy(step,lx,ly,lz,nx,ny,nz,coords,myoffset,isfluid,myrank, &
       !$acc& rhoprint,velprint,radius,width,center,iprobe,jprobe,kprobe,wettab_r,wettab_b, &
-#endif
 	  !$acc& tau1,visc1,rho_r,rho_b,invrho_r,invrho_b,omega,arr_3d, &
       !$acc& intpbc_dir,num_links_pops,links_pops,f_datampi,uwall,udotc,uu, &
       !$acc& f_send_extr,f_recv_extr,openbc,openbc_type_x,openbc_type_y,openbc_type_z, &
       !$acc& ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces, &
-#ifdef LBFAST_CUDA_CPP
-      !$acc& auxfields,locauxfields, &
-#else
       !$acc& hfields_flip,hfields_flop,auxfields,locauxfields,forces, &
-#endif
       !$acc& nblocks,nxblock,nxyblock,openbc_press_x,openbc_press_y,openbc_press_z, &
       !$acc& openbc_u_x,openbc_u_y,openbc_u_z,openbc_v_x,openbc_v_y,openbc_v_z, &
       !$acc& openbc_w_x,openbc_w_y,openbc_w_z, &
@@ -180,11 +179,7 @@ contains
 	 !$acc& rep_mask,q_th,cosOppT,pwr,A_rep,win, &
 #endif
 #endif
-#ifdef LBFAST_CUDA_CPP
-      !$acc& stepskip,nxskip,nyskip,nzskip, &
-#else
       !$acc& flip,flop,stepskip,nxskip,nyskip,nzskip, &
-#endif
 #ifdef WRITEPRESS
       !$acc& pressprint, &
 #endif
@@ -200,11 +195,10 @@ contains
       !$acc& fvec_send_extr,fvec_recv_extr,fx,fy,fz) &
       !$acc& create(f_send_buffmpi, &
       !$acc& f_recv_buffmpi,fvec_send_buffmpi &
-#ifndef LBFAST_CUDA_CPP
       !$acc& ,b_send_buffmpi,b_recv_buffmpi &
-#endif
       !$acc& ,c_send_buffmpi,c_recv_buffmpi &
       !$acc& ,fvec_recv_buffmpi)
+#endif
       ! which buffers really have to be kept? All of them are needed!
       !$acc wait
       
@@ -1242,7 +1236,9 @@ contains
       call fields_finalize
 #endif
       !$wait
+#ifdef LBFAST_OPENACC_FIELDS
       !$acc end data
+#endif
 
 
    endsubroutine
