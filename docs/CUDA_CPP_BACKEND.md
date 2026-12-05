@@ -354,12 +354,13 @@ The halo exchange of the backend (step 2) does not change the restart file: it
 moves the same bits as the OpenACC exchange, so the format has no bit for it
 and files continue exactly across the two paths and across the builds before
 and after it. Checked with the same deck and split, on one rank, `1x1x2` and
-`2x2x1` (job 1371645, commit `e13c673`): split against uninterrupted runs with
-the backend path, a file of the backend path continued by the OpenACC path of
-the same build, a file of `0ad8a02` (`cuda_cpp`, before step 2) continued by
-this build and the reverse: all exact, restart file and `taylorgreen.dat`
-byte-identical to the uninterrupted runs; the switch between `cuda_fortran`
-and `cuda_cpp` is still refused in both directions (X4c).
+`2x2x1` (job 1371645 on commit `e13c673`, job 1371674 on `a7b176b`): split
+against uninterrupted runs with the backend path, a file of the backend path
+continued by the OpenACC path of the same build, a file of `0ad8a02`
+(`cuda_cpp`, before step 2) continued by this build and the reverse: all
+exact, restart file and `taylorgreen.dat` byte-identical to the
+uninterrupted runs; the switch between `cuda_fortran` and `cuda_cpp` is still
+refused in both directions (X4c).
 
 ## Performance
 
@@ -463,15 +464,33 @@ copies write halo nodes of disjoint boxes, so the work of different
 directions is independent; `copy_print`, between the exchange and the fused
 kernel every `stamp_term` steps, reads interior nodes only.
 
-**OpenACC and CUDA.** Every routine returns with its GPU work complete, as the
-synchronous OpenACC regions of the other path do (the code has no `async`
-clause). This matters: the backend works on the default stream of CUDA
-Fortran (`cudaforGetDefaultStream`, stream 0), on which the fused kernel is
-launched, while the synchronous OpenACC queue of NVHPC 24.3 uses another CUDA
-stream (stream 2, printed by the halo probe). No OpenACC construct and no
-backend kernel therefore run at the same time on the same array. The waits
-that are redundant today (the `!$acc wait` around `MPI_Waitall`, the
-synchronization at the entry of `fused_LB_cuda`) are kept.
+**OpenACC and CUDA.** The backend orders its work only within its own stream
+(the default stream of CUDA Fortran, `cudaforGetDefaultStream`, on which the
+fused kernel is launched); it does not wait for any other stream or OpenACC
+queue, and nothing else waits for it. The synchronous OpenACC queue of NVHPC
+24.3 uses another CUDA stream (stream 2, printed by the halo probe). The
+ordering between them therefore rests on host waits on both sides, as the
+contract of `backends/lbfast_backend.h` states:
+
+- **Before the backend reads or writes the moments**, the work that wrote them
+  is complete. They are written only by the fused kernel (`fused_LB_cuda`
+  waits for the device after the launch) and by synchronous OpenACC constructs
+  (the code has no `async` clause), so no work on them is pending when the
+  integrator calls the exchange.
+- **Before anything else reads the halo or the interior again, or MPI reads
+  the send buffer**, the backend work is complete: every routine of
+  `backend_halo_module.f90` returns only after `lbfast_halo_send_ready` or
+  `lbfast_halo_synchronize`, as the synchronous OpenACC regions of the other
+  path do.
+
+Correctness depends neither on the stream that the OpenACC queue uses nor on
+the implicit synchronization of the legacy default stream of CUDA: by
+construction a non-blocking stream given to the backend would work the same
+(not exercised). Running on the
+stream of the fused kernel only prepares the removal of some waits
+(optimization 2 below). The waits that are redundant today (the `!$acc wait`
+around `MPI_Waitall`, the synchronization at the entry of `fused_LB_cuda`) are
+kept.
 
 ### Buffers, pointers and MPI
 
@@ -484,8 +503,19 @@ synchronization at the entry of `fused_LB_cuda`) are kept.
   are device memory of the rank's GPU.
 - **Lifetime.** The exchange is created once, inside the data region, after
   `setup_cuda` and before the first exchange, and destroyed after the last
-  `MPI_Waitall`, before the end of the data region and before `MPI_Finalize`.
-  The buffers are never moved or resized.
+  `MPI_Waitall`, before the end of the data region and before `MPI_Finalize`
+  (a second `halo_hfields_setup` stops the run). The buffers are never moved
+  or resized. The handle (`calloc`) and the descriptor stay in host memory;
+  the two buffers and the counter of the diagnostics are device memory
+  (`cudaMalloc`).
+- **Allocation failures.** `lbfast_halo_create` either returns a complete
+  exchange or frees everything it allocated, the handle included, and
+  returns the status with its text (for instance `out of memory` and the
+  sizes of the buffers); it also clears the error of the failed call, so that
+  no later launch check reports it again. A failure of the Fortran checks
+  that follow the creation (buffer location, segment lengths) destroys the
+  exchange before the run stops. Every function but `lbfast_halo_destroy`
+  refuses a null handle; destroying a null handle does nothing.
 - **Addresses given to MPI.** `lbfast_halo_segment` gives the device address
   and length of the segment of each direction; they stay valid until the
   exchange is destroyed. Fortran turns each address into a contiguous pointer
@@ -496,7 +526,14 @@ synchronization at the entry of `fused_LB_cuda`) are kept.
 - **Completion before reuse.** A send segment is rewritten only after
   `MPI_Waitall` has completed its request, a receive segment only after the
   previous unpack has completed; no request is pending when the buffers are
-  freed (the destroy stops the run otherwise).
+  freed. The module checks it: an exchange is pending from the posting of its
+  requests to their `MPI_Waitall`, and a second start, a completion without a
+  start, or a release while an exchange is pending stops the run.
+- **Ranks without MPI messages.** On one rank, or along the axes of a
+  decomposition with one rank, the directions are periodic copies. A rank
+  with no MPI direction has no buffers (sizes 0, null segments), posts no
+  request and calls `MPI_Waitall` with a count of 0; the serial build (no
+  `MPI`) has only the periodic copies.
 - **Host-staged buffers.** The interface lets a backend declare that its
   buffers are host memory (`lbfast_halo_buffer_location` = 2), for a platform
   whose device memory has no address usable by MPI; the CUDA backend does not,
@@ -519,29 +556,37 @@ call.
 
 ### Verification
 
-Taylor-Green D3Q19 single precision, NVIDIA A30, NVHPC 24.3, commit `e13c673`
-of this branch against `0ad8a02` built with `LBFAST_BACKEND=cuda_cpp` (the
-baseline: same fused kernel, halos by OpenACC). The same tests on the previous
-commit `82140ec`, which passed `MPI_STATUSES_IGNORE` to `MPI_Waitall`, gave the
-same results (jobs 1371622-1371626, 1371631). Decompositions on one node:
-1 rank, `1x1x2`, `2x1x1`, `1x2x1`, `2x2x1`, `2x1x2`, `1x2x2`, `1x1x4`; on two
-nodes (8 ranks): `2x2x2`, `1x1x8`.
+Taylor-Green D3Q19 single precision, NVIDIA A30, NVHPC 24.3, against `0ad8a02`
+built with `LBFAST_BACKEND=cuda_cpp` (the baseline: same fused kernel, halos
+by OpenACC). The tests ran on `82140ec` (jobs 1371622-1371626, 1371631), on
+`e13c673`, which passes a status array to `MPI_Waitall` (jobs
+1371643-1371651), and on `a7b176b`, the hardening of the final review (jobs
+1371668-1371679), with the same results; the job column gives the jobs of the
+last two, in this order. Decompositions on one node: 1 rank, `1x1x2`,
+`2x1x1`, `1x2x1`, `2x2x1`, `2x1x2`, `1x2x2`, `1x1x4`; on two nodes: 8 ranks
+(`2x2x2`, `1x1x8`) and, at the final review, 4 ranks, two per node on free
+GPUs (`2x2x1`, `1x1x4`).
 
 | Test | Cases | Result | Job |
 |---|---|---|---|
-| Halo probe, both paths, both buffers | every decomposition above; subdomains `32x24x16`, `8x8x8` and the `128^3` grid (`64^3` per rank on two nodes) | every node of the first halo layer of the 26 directions equal to its periodic image, interior and deeper halo tiles unchanged, the two paths identical: PASS on every rank | 1371643, 1371651 |
-| Poisoning before the exchange, both paths | `128^3`, 10 steps, 1 rank, `1x1x2`, `2x2x1`, `1x2x2`, `2x2x2` | no node of the first halo layer left unwritten at any exchange; all moments of the last two steps and `taylorgreen.dat` identical to the baseline | 1371643, 1371651 |
-| Poisoning after the exchange (corners of the first layer, deeper halo tiles, buffers) | same | identical to the baseline: nothing reads these regions, and D3Q19 results do not depend on the corner nodes of the halo | 1371643, 1371651 |
-| Probes on against off | 1 rank, `1x1x2`, `2x2x1`, `1x2x2` | identical | 1371643 |
-| Periodic copies after `MPI_Waitall` | same | identical | 1371643 |
-| Moments against the baseline, backend path | every decomposition; after steps 1-2, 9-10 (with and without body force), 1999-2000, and the energy history; `256^3`, 2000 steps, at 1 rank and `1x1x2`; two nodes, 10 and 2000 steps | identical bit for bit in every comparison | 1371644, 1371651 |
-| Moments against the baseline, OpenACC path selected at run time | every decomposition, 10 steps; 2000 steps at 1, `1x1x2`, `2x2x1`, two nodes | identical | 1371644, 1371651 |
-| Each decomposition against one rank | 10 steps | identical | 1371644 |
-| Restart | see [Restart](#restart) | exact, byte-identical | 1371645 |
-| Different settings on the ranks, unknown value | `LBFAST_CUDA_CPP_HALOS` or `LBFAST_CUDA_CPP_HALO_POISON` set on one rank only; `LBFAST_CUDA_CPP_HALOS=cuda` | stopped at start-up with a message | 1371643 |
-| `compute-sanitizer --tool memcheck` | `64^3`, 2 steps, `1x1x2` and `2x2x1`, backend path, with and without the probe | no invalid access; 4 reports per rank, all `cuCtxGetDevice` returning an error inside `MPI_Init` (UCX), before the backend runs | 1371646 |
-| CMake build, with and without `-DLBFAST_NVTX=ON` | 10 steps, 1 rank and `1x1x2` | identical to the `make` build | 1371646 |
-| Default build (`cuda_fortran`) | preprocessed sources at `0ad8a02` and `e13c673`; runs at 1 rank, `1x1x2`, `2x2x1`, `1x1x4` | sources identical except the values of `__LINE__` in messages (lines moved by the new `#ifdef` blocks); two new empty modules; runs identical to `0ad8a02` | 1371646 |
+| Halo probe, both paths, both buffers | every decomposition above; subdomains `32x24x16`, `8x8x8` and the `128^3` grid (`64^3` per rank with 8 ranks on two nodes) | every node of the first halo layer of the 26 directions equal to its periodic image, interior and deeper halo tiles unchanged, the two paths identical: PASS on every rank | 1371643, 1371651; 1371672, 1371679 |
+| Poisoning before the exchange, both paths | `128^3`, 10 steps, 1 rank, `1x1x2`, `2x2x1`, `1x2x2`; two nodes `2x2x2` and `2x2x1` | no node of the first halo layer left unwritten at any exchange; all moments of the last two steps and `taylorgreen.dat` identical to the baseline | 1371643, 1371651; 1371672, 1371679 |
+| Poisoning after the exchange (corners of the first layer, deeper halo tiles, buffers) | same | identical to the baseline: nothing reads these regions, and D3Q19 results do not depend on the corner nodes of the halo | 1371643, 1371651; 1371672, 1371679 |
+| Probes on against off | 1 rank, `1x1x2`, `2x2x1`, `1x2x2` | identical | 1371643; 1371672 |
+| Periodic copies after `MPI_Waitall` | same | identical | 1371643; 1371672 |
+| Moments against the baseline, backend path | every decomposition; after steps 1-2, 9-10 (with and without body force), 1999-2000, and the energy history; `256^3`, 2000 steps, at 1 rank and `1x1x2`; two nodes, 10 and 2000 steps | identical bit for bit in every comparison | 1371644, 1371651; 1371673, 1371679 |
+| Moments against the baseline, OpenACC path selected at run time | every decomposition, 10 steps; 2000 steps at 1, `1x1x2`, `2x2x1`, two nodes | identical | 1371644, 1371651; 1371673, 1371679 |
+| Each decomposition against one rank | 10 steps | identical | 1371644; 1371673 |
+| Restart | see [Restart](#restart) | exact, byte-identical | 1371645; 1371674 |
+| Different settings on the ranks, unknown value | `LBFAST_CUDA_CPP_HALOS` or `LBFAST_CUDA_CPP_HALO_POISON` set on one rank only; `LBFAST_CUDA_CPP_HALOS=cuda` | stopped at start-up with a message | 1371643; 1371672 |
+| `compute-sanitizer --tool memcheck` | `64^3`, 2 steps, `1x1x2` and `2x2x1`, backend path, with and without the probe | no invalid access; 4 reports per rank, all `cuCtxGetDevice` returning an error inside `MPI_Init` (UCX), before the backend runs | 1371646; 1371675 |
+| CMake build, with and without `-DLBFAST_NVTX=ON` | 10 steps, 1 rank and `1x1x2` | identical to the `make` build | 1371646; 1371675 |
+| Default build (`cuda_fortran`) | preprocessed sources at `0ad8a02` and at the commit tested; runs at 1 rank, `1x1x2`, `2x2x1`, `1x1x4` | sources identical except the values of `__LINE__` in messages (lines moved by the new `#ifdef` blocks); two new empty modules; runs identical to `0ad8a02` | 1371646; 1371675 |
+| Life cycle of the exchange: a unit test of the C interface built with `backends/cuda/lbfast_halo_cuda.cu` (outside the repository) | creation and release with 26 and with 18 MPI directions; failure of the second allocation; a rank without MPI directions; null handles and descriptors; invalid descriptors; host memory and a third address as the field | 27 of 27: device memory back to its value after every release and after the failed creation, no handle and no pending CUDA error after it, every misuse refused with its message; under `compute-sanitizer --leak-check full` no leak (one memory comparison is shifted by the tool's own allocations at the first launch) | 1371668, 1371676 |
+| Serial build (`make nvfortran`, no MPI) | Taylor-Green `128^3`, 2000 steps | 26 periodic copies, no buffers; energy history byte-identical to the MPI build on one rank | 1371676 |
+| Full validation suite (`tests/run_full_validation.py`), default build | 1, 2 and 4 ranks | 5 of 5 at each rank count, every metric equal in all printed digits to the runs of the `v1.2.0` release | 1371671, 1371670, 1371677 |
+| Taylor-Green case of the full suite within the scope of `cuda_cpp` | `taylorgreen128.inp`, 2000 steps, in D3Q19 single precision (the suite builds D3Q27 high order in double precision, outside the scope; its four other cases are two-component flows or have walls), with the analysis and the tolerances of the suite; `cuda_cpp` serial at 1 rank, MPI at 1 rank, `1x1x2` and `1x1x4` (both paths at `1x1x4`); `cuda_fortran` in the same configuration | PASS in every case: viscosity error 1.666 %, fit RMS 4.83e-4 (limits 3 % and 2e-3); the fitted viscosities of the two backends differ in the ninth digit | 1371676 |
+| Defaults | `make -n` with and without `LBFAST_BACKEND`; `cuda_cpp` runs without `LBFAST_CUDA_CPP_HALOS` | without the option no CUDA C++ source is compiled and `LBFAST_CUDA_CPP` is not defined; the runs use the backend path | 1371676 |
 
 ### Performance
 
@@ -571,9 +616,16 @@ exchange); differences paired by round, with the 95 % interval of the mean
   the time step 3.4 to 15.7 % shorter. Per call, B -> C at `1x1x2`:
   `sendrecv` 0.245 -> 0.106 ms, `intpbc` 0.220 -> 0.166 ms, `wait` 0.382 ->
   0.271 ms.
+- The checks added at the final review (`a7b176b`) cost nothing measurable:
+  against `e13c673`, backend path, 5 paired rounds, the step changes by
+  +0.00 % [-0.91, +0.92] at one rank and -0.48 % [-1.51, +0.56] at `1x1x2`
+  (job 1371676).
 - On two nodes (8 ranks, `256^3` as `2x2x2`, 3 rounds, indicative; job
   1371651): steps of 2.790 (A), 2.779 (B) and 2.372 ms (C, -14.7 %); exchange
-  2.307 -> 1.901 ms.
+  2.307 -> 1.901 ms. Each rank had its own GPU, but GPUs 0 and 1 of the
+  second node also held 22.4 GB each of two idle processes of other users
+  (job 1371679 shows the placement); the benchmark was not repeated, since
+  these processes were still there at the final review (job 1371666).
 
 The traces show where the time goes (Nsight Systems, separate runs of 200
 steps, job 1371648; microseconds per step, mean over the ranks; the profiler
@@ -659,6 +711,32 @@ its waits.
    D3Q19 the 8 corners, whose values do not reach the results, as the
    poisoning after the exchange shows), after checking every reader of the
    halo, including the moment update of `FUSED_MOMENTS`.
+6. Asynchronous periodic copies: `exchange_hfields_intpbc` would only enqueue
+   the copies, so that the host enters `MPI_Waitall` while the GPU runs them,
+   and the wait for them would move after `MPI_Waitall`, with the one for the
+   unpacking. Since the transfers progress only inside `MPI_Waitall` (see
+   Overlap), this is the form in which the periodic copies (about 150 us per
+   step at `1x1x2` in the traces) could overlap the MPI copies.
+
+### Open observations
+
+Not explained by this step; none of them changes the results.
+
+- **Packing and unpacking kernels.** One backend kernel per direction takes
+  18 to 28 % more GPU time than the corresponding OpenACC region (`1x1x2` and
+  `2x2x1`); the step is shorter only because of the fewer waits.
+- **Timer `fused`.** It is 0.7 % (one rank) and 1.6 % (`256x256x512` on
+  `1x1x2`) longer with the backend path in 10 of 10 rounds, and not different
+  in the other cases; the GPU time of the fused kernel itself varies by about
+  1 % in single traced runs.
+- **No MPI progress before `MPI_Waitall`.** In every trace the copies of the
+  MPI library start only after `MPI_Waitall` has begun, on both paths; the
+  requests posted by `MPI_Isend` and `MPI_Irecv` do not progress while the
+  host enqueues and waits for the periodic copies.
+- **`MPI_STATUSES_IGNORE` under Nsight Systems.** The failure of the backend
+  path under `nsys -t mpi` disappeared with a status array (commit `e13c673`);
+  that the trace wrapper writes statuses into the sentinel is the likely
+  cause, not a proven one.
 
 ## Limitations
 
@@ -671,5 +749,9 @@ its waits.
   at run time, for verification; the other kernels, the OpenACC data region,
   the other halo exchanges and the synchronizations are unchanged.
 - The halo exchange has been tested on one node (up to four ranks) and on two
-  nodes (eight ranks, two A30 of the second node shared with other processes),
-  with NVHPC 24.3 and its HPC-X Open MPI, on A30 GPUs only.
+  nodes, with NVHPC 24.3 and its HPC-X Open MPI, on A30 GPUs only. On two
+  nodes the eight ranks ran on eight distinct GPUs, but two of them (GPUs 0
+  and 1 of the second node) also held 22.4 GB each of two idle processes of
+  other users; the runs with four ranks, two per node, used only free GPUs.
+  The two-node timings are therefore indicative, and the benchmark was not
+  repeated under clean conditions.
