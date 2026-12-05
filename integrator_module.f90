@@ -1,4 +1,14 @@
 #include "defines.h"
+! HF_FLIP and HF_FLOP name the two buffers of the moments in the calls of the halo exchange and of
+! the fused kernel: the arrays, or with the C++ backend their identifiers in the backend context
+! (backend_fields_module.f90), which owns their device memory
+#ifdef LBFAST_CUDA_CPP
+#define HF_FLIP lbfast_field_hfields_flip
+#define HF_FLOP lbfast_field_hfields_flop
+#else
+#define HF_FLIP hfields_flip
+#define HF_FLOP hfields_flop
+#endif
 module integrator_module
 !   use mpi_template
 #ifdef _OPENACC
@@ -70,6 +80,7 @@ module integrator_module
            halo_hfields_setup,halo_hfields_finalize,halo_hfields_probe
    ! the device fields belong to a context of the backend (backend_fields_module.f90)
    use backend_fields, only : fields_setup,fields_finalize,fields_loop_mark
+   use backend_interface, only : lbfast_field_hfields_flip,lbfast_field_hfields_flop
 #endif
    use profiling_m,   only : timer_init,itime_start, &
       startPreprocessingTime,print_timing_partial, &
@@ -343,13 +354,13 @@ contains
 #endif
 	  !***********************************pbcs boundary conditions ********************************!
       if(ldiagnostic)call start_timing2("LB","ex_hfields_sendrecv")
-	  call exchange_hfields_sendrecv(hfields_flip)
+	  call exchange_hfields_sendrecv(HF_FLIP)
 	  if(ldiagnostic)call end_timing2("LB","ex_hfields_sendrecv")
 	  if(ldiagnostic)call start_timing2("LB","ex_hfields_intpbc")
-	  call exchange_hfields_intpbc(hfields_flip)
+	  call exchange_hfields_intpbc(HF_FLIP)
 	  if(ldiagnostic)call end_timing2("LB","ex_hfields_intpbc")
 	  if(ldiagnostic)call start_timing2("LB","ex_hfields_wait")
-	  call exchange_hfields_wait(hfields_flip)
+	  call exchange_hfields_wait(HF_FLIP)
 	  if(ldiagnostic)call end_timing2("LB","ex_hfields_wait")	  
 
 #ifdef LBFAST_CUDA_CPP
@@ -357,8 +368,8 @@ contains
       ! is 1 (docs/CUDA_CPP_BACKEND.md); the state of the run is unchanged
       call cuda_cpp_probe(hfields_flip,hfields_flop)
       ! halo probe, only when LBFAST_CUDA_CPP_HALO_PROBE is 1; the state of the run is restored
-      call halo_hfields_probe(hfields_flip,'hfields_flip')
-      call halo_hfields_probe(hfields_flop,'hfields_flop')
+      call halo_hfields_probe(lbfast_field_hfields_flip,'hfields_flip')
+      call halo_hfields_probe(lbfast_field_hfields_flop,'hfields_flop')
 #endif
 
       ! start diagnostic if requested
@@ -575,7 +586,7 @@ contains
 #endif
          
          if(ldiagnostic)call start_timing2("LB","ex_hfields_sendrecv")
-		 call exchange_hfields_sendrecv(hfields_flip)
+		 call exchange_hfields_sendrecv(HF_FLIP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_sendrecv")
 #ifndef FUSED_MOMENTS
 		 if(ldiagnostic)call start_timing2("LB","ex_forces_sendrecv")
@@ -583,7 +594,7 @@ contains
 		 if(ldiagnostic)call end_timing2("LB","ex_forces_sendrecv")
 #endif
 		 if(ldiagnostic)call start_timing2("LB","ex_hfields_intpbc")
-		 call exchange_hfields_intpbc(hfields_flip)
+		 call exchange_hfields_intpbc(HF_FLIP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_intpbc")
 #ifndef FUSED_MOMENTS
 		 if(ldiagnostic)call start_timing2("LB","ex_forces_intpbc")
@@ -602,7 +613,7 @@ contains
 #endif
          
          if(ldiagnostic)call start_timing2("LB","ex_hfields_wait")
-		 call exchange_hfields_wait(hfields_flip)
+		 call exchange_hfields_wait(HF_FLIP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_wait")
 #ifndef FUSED_MOMENTS
 		 if(ldiagnostic)call start_timing2("LB","ex_forces_wait")
@@ -621,13 +632,13 @@ contains
 #endif
 		 !***********************************pbcs boundary conditions ********************************!
          if(ldiagnostic)call start_timing2("LB","ex_hfields_sendrecv")
-		 call exchange_hfields_sendrecv(hfields_flip)
+		 call exchange_hfields_sendrecv(HF_FLIP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_sendrecv")
 		 if(ldiagnostic)call start_timing2("LB","ex_hfields_intpbc")
-		 call exchange_hfields_intpbc(hfields_flip)
+		 call exchange_hfields_intpbc(HF_FLIP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_intpbc")
 		 if(ldiagnostic)call start_timing2("LB","ex_hfields_wait")
-		 call exchange_hfields_wait(hfields_flip)
+		 call exchange_hfields_wait(HF_FLIP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_wait")
 		 !***********************************force pbcs boundary conditions ********************************!
 #ifndef FUSED_MOMENTS
@@ -720,7 +731,7 @@ contains
          ! Step 5: reads hfields_flip (including its halo) and writes the new moments into hfields_flop.
 		 if(ldiagnostic)call start_timing2("LB","fused")
 		 !call probe_loc(hfields_flip,'hfields_flip',__FILE__,__LINE__)
-         call fused_LB_cuda(hfields_flip,hfields_flop &
+         call fused_LB_cuda(HF_FLIP,HF_FLOP &
 #ifdef TWOCOMPONENT	   
           ,phifields_flip &
 #endif
@@ -918,7 +929,7 @@ contains
 #endif
          
          if(ldiagnostic)call start_timing2("LB","ex_hfields_sendrecv")
-		 call exchange_hfields_sendrecv(hfields_flop)
+		 call exchange_hfields_sendrecv(HF_FLOP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_sendrecv")
 #ifndef FUSED_MOMENTS
 		 if(ldiagnostic)call start_timing2("LB","ex_forces_sendrecv")
@@ -926,7 +937,7 @@ contains
 		 if(ldiagnostic)call end_timing2("LB","ex_forces_sendrecv")
 #endif
 		 if(ldiagnostic)call start_timing2("LB","ex_hfields_intpbc")
-		 call exchange_hfields_intpbc(hfields_flop)
+		 call exchange_hfields_intpbc(HF_FLOP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_intpbc")
 #ifndef FUSED_MOMENTS
 		 if(ldiagnostic)call start_timing2("LB","ex_forces_intpbc")
@@ -945,7 +956,7 @@ contains
 #endif
          
          if(ldiagnostic)call start_timing2("LB","ex_hfields_wait")
-		 call exchange_hfields_wait(hfields_flop)
+		 call exchange_hfields_wait(HF_FLOP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_wait")
 #ifndef FUSED_MOMENTS
 		 if(ldiagnostic)call start_timing2("LB","ex_forces_wait")
@@ -965,13 +976,13 @@ contains
 #endif
 		 !***********************************pbcs boundary conditions ********************************!
          if(ldiagnostic)call start_timing2("LB","ex_hfields_sendrecv")
-		 call exchange_hfields_sendrecv(hfields_flop)
+		 call exchange_hfields_sendrecv(HF_FLOP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_sendrecv")
 		 if(ldiagnostic)call start_timing2("LB","ex_hfields_intpbc")
-		 call exchange_hfields_intpbc(hfields_flop)
+		 call exchange_hfields_intpbc(HF_FLOP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_intpbc")
 		 if(ldiagnostic)call start_timing2("LB","ex_hfields_wait")
-		 call exchange_hfields_wait(hfields_flop)
+		 call exchange_hfields_wait(HF_FLOP)
 		 if(ldiagnostic)call end_timing2("LB","ex_hfields_wait")
 		 !***********************************force pbcs boundary conditions ********************************!
 #ifndef FUSED_MOMENTS
@@ -1055,7 +1066,7 @@ contains
          
          !***********************************collision + no slip + forcing: fused implementation*********
 		 if(ldiagnostic)call start_timing2("LB","fused")  
-		 call fused_LB_cuda(hfields_flop,hfields_flip &
+		 call fused_LB_cuda(HF_FLOP,HF_FLIP &
 #ifdef TWOCOMPONENT	            
          ,phifields_flop &
 #endif

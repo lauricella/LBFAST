@@ -303,6 +303,27 @@ int lbfast_field_transfers(intptr_t ctx, int field, int kind, int64_t counts[4])
 /* Device address of a field: tests and the transitional mapping into OpenACC only. */
 int lbfast_field_device_address(intptr_t ctx, int field, void **address);
 
+/* One step of the fused kernel (lbfast_fused_lb_launch, unchanged) on the fields of the context:
+   reads field_in (LBFAST_FIELD_HFIELDS_FLIP or _FLOP, halo included), isfluid and, at the nodes
+   that are not fluid, forces; writes the interior of field_out, the other buffer; one block per
+   interior tile, on the stream of the context. Waits for the whole device before and after the
+   launch, as fused_LB_cuda does around the CUDA Fortran kernel, and returns the status of the
+   launch or of a synchronization. The shared-memory setup (lbfast_fused_lb_setup) comes first. */
+int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, float omega, float fx, float fy,
+                         float fz);
+
+/* A halo exchange of the moments created from a context: its stream and GPU are those of the
+   context, with which it registers (the context cannot be destroyed before it). The functions with
+   the suffix _field take the identifier of a buffer of the moments (LBFAST_FIELD_HFIELDS_FLIP or
+   _FLOP) instead of a device address; for the buffer regions (4, 5) of the test functions the
+   field is ignored. The other functions of the exchange are unchanged. */
+int lbfast_halo_create_in(intptr_t ctx, const lbfast_halo_desc *desc, intptr_t *handle);
+int lbfast_halo_pack_field(intptr_t handle, int field);
+int lbfast_halo_periodic_field(intptr_t handle, int field);
+int lbfast_halo_unpack_field(intptr_t handle, int field);
+int lbfast_halo_poison_field(intptr_t handle, int field, int region, int32_t bits);
+int lbfast_halo_count_field(intptr_t handle, int field, int region, int32_t bits, int64_t *count);
+
 /* Tests only. lbfast_field_fill sets every element of a field to the pattern bits;
    lbfast_field_count counts the elements that hold it. lbfast_field_check_codes recomputes on the
    GPU, from the Fortran indices of every element, the code that the layout probe of

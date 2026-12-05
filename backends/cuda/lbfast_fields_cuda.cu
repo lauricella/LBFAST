@@ -536,3 +536,34 @@ extern "C" int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismat
       },
       mismatches, "layout check", field);
 }
+
+extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, float omega, float fx, float fy,
+                                    float fz)
+{
+  Ctx *c = ctx_of(ctx);
+  int e = check_field(c, field_in, "lbfast_fused_lb_step (input)", true);
+  if (!e) e = check_field(c, field_out, "lbfast_fused_lb_step (output)", true);
+  if (!e) e = check_field(c, LBFAST_FIELD_ISFLUID, "lbfast_fused_lb_step", true);
+  if (!e) e = check_field(c, LBFAST_FIELD_FORCES, "lbfast_fused_lb_step", true);
+  if (e) return e;
+  const bool moments_in = field_in == LBFAST_FIELD_HFIELDS_FLIP || field_in == LBFAST_FIELD_HFIELDS_FLOP;
+  const bool moments_out = field_out == LBFAST_FIELD_HFIELDS_FLIP || field_out == LBFAST_FIELD_HFIELDS_FLOP;
+  if (!moments_in || !moments_out || field_in == field_out)
+    return fail(cudaErrorInvalidValue, "device fields: lbfast_fused_lb_step from field %d to field %d (the two "
+                "buffers of the moments, one each)", field_in, field_out);
+  const lbfast_ctx_desc &d = c->d;
+  /* the whole device first, as fused_LB_cuda before the launch of the CUDA Fortran kernel */
+  cudaError_t err = cudaDeviceSynchronize();
+  if (err != cudaSuccess) return fail_rt(err, "device fields: synchronization before the fused kernel");
+  const int nbytes = 10 * (TILE_DIMx + 2) * (TILE_DIMy + 2) * (TILE_DIMz + 2) * static_cast<int>(sizeof(store_t));
+  const int st = lbfast_fused_lb_launch(
+      static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), static_cast<const float *>(c->f[field_in].ptr),
+      static_cast<float *>(c->f[field_out].ptr), static_cast<const float *>(c->f[LBFAST_FIELD_FORCES].ptr), omega, fx,
+      fy, fz, d.nx, d.ny, d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, d.nx / TILE_DIMx, d.ny / TILE_DIMy,
+      d.nz / TILE_DIMz, TILE_DIMx, TILE_DIMy, TILE_DIMz, nbytes, reinterpret_cast<intptr_t>(c->stream));
+  if (st != 0)
+    return fail_rt(static_cast<cudaError_t>(st), "device fields: launch of the fused kernel from field %d to field %d",
+                   field_in, field_out);
+  err = cudaDeviceSynchronize();
+  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: synchronization after the fused kernel");
+}

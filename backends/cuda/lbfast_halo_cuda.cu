@@ -61,6 +61,7 @@ struct Halo {
   store_t *recv;
   unsigned long long *count; /* tests only */
   const void *seen[2];
+  intptr_t ctx; /* the context the exchange was created from (lbfast_halo_create_in), or 0 */
 };
 
 /* detail of the last failure, given by lbfast_backend_status_text */
@@ -322,7 +323,13 @@ extern "C" int lbfast_halo_destroy(intptr_t handle)
   cudaError_t err = cudaStreamSynchronize(h->stream);
   const cudaError_t e1 = cudaFree(h->send), e2 = cudaFree(h->recv), e3 = cudaFree(h->count);
   if (err == cudaSuccess) err = e1 != cudaSuccess ? e1 : (e2 != cudaSuccess ? e2 : e3);
+  const intptr_t ctx = h->ctx;
   free(h);
+  /* deregistered from its context only once its work is complete and its buffers are freed */
+  if (ctx != 0) {
+    const int e4 = lbfast_ctx_attach(ctx, -1);
+    if (err == cudaSuccess && e4 != 0) return e4;
+  }
   return err == cudaSuccess ? 0 : fail(err, "halo exchange: release of the buffers");
 }
 
@@ -370,4 +377,83 @@ extern "C" int lbfast_halo_count(intptr_t handle, const void *field, int region,
   if (err != cudaSuccess) return fail(err, "halo exchange: copy of the probe counter");
   *count = static_cast<int64_t>(c);
   return 0;
+}
+
+/* ---------------------------------------------------------------- exchanges created from a context */
+
+extern "C" int lbfast_halo_create_in(intptr_t ctx, const lbfast_halo_desc *desc, intptr_t *handle)
+{
+  if (handle != nullptr) *handle = 0;
+  if (ctx == 0) {
+    last_detail[0] = '\0';
+    return fail(cudaErrorInvalidResourceHandle, "halo exchange: lbfast_halo_create_in with a null context");
+  }
+  intptr_t stream = 0;
+  int e = lbfast_ctx_stream(ctx, &stream);
+  if (e) return e;
+  e = lbfast_halo_create(desc, stream, handle);
+  if (e) return e;
+  e = lbfast_ctx_attach(ctx, 1);
+  if (e) {
+    lbfast_halo_destroy(*handle);
+    *handle = 0;
+    return e;
+  }
+  reinterpret_cast<Halo *>(*handle)->ctx = ctx;
+  return 0;
+}
+
+/* device address of a buffer of the moments of the context of the exchange */
+static int moments_of(Halo *h, int field, void **p, const char *what)
+{
+  *p = nullptr;
+  if (h == nullptr) return null_handle(what);
+  if (h->ctx == 0)
+    return fail(cudaErrorInvalidValue, "halo exchange: %s on an exchange created without a context", what);
+  if (field != LBFAST_FIELD_HFIELDS_FLIP && field != LBFAST_FIELD_HFIELDS_FLOP)
+    return fail(cudaErrorInvalidValue, "halo exchange: %s of field %d, which is not a buffer of the moments", what,
+                field);
+  return lbfast_field_device_address(h->ctx, field, p);
+}
+
+extern "C" int lbfast_halo_pack_field(intptr_t handle, int field)
+{
+  void *p = nullptr;
+  const int e = moments_of(reinterpret_cast<Halo *>(handle), field, &p, "lbfast_halo_pack_field");
+  return e ? e : lbfast_halo_pack(handle, p);
+}
+
+extern "C" int lbfast_halo_periodic_field(intptr_t handle, int field)
+{
+  void *p = nullptr;
+  const int e = moments_of(reinterpret_cast<Halo *>(handle), field, &p, "lbfast_halo_periodic_field");
+  return e ? e : lbfast_halo_periodic(handle, p);
+}
+
+extern "C" int lbfast_halo_unpack_field(intptr_t handle, int field)
+{
+  void *p = nullptr;
+  const int e = moments_of(reinterpret_cast<Halo *>(handle), field, &p, "lbfast_halo_unpack_field");
+  return e ? e : lbfast_halo_unpack(handle, p);
+}
+
+extern "C" int lbfast_halo_poison_field(intptr_t handle, int field, int region, int32_t bits)
+{
+  void *p = nullptr;
+  if (region >= 1 && region <= 3) {
+    const int e = moments_of(reinterpret_cast<Halo *>(handle), field, &p, "lbfast_halo_poison_field");
+    if (e) return e;
+  }
+  return lbfast_halo_poison(handle, p, region, bits);
+}
+
+extern "C" int lbfast_halo_count_field(intptr_t handle, int field, int region, int32_t bits, int64_t *count)
+{
+  void *p = nullptr;
+  *count = 0;
+  if (region >= 1 && region <= 3) {
+    const int e = moments_of(reinterpret_cast<Halo *>(handle), field, &p, "lbfast_halo_count_field");
+    if (e) return e;
+  }
+  return lbfast_halo_count(handle, p, region, bits, count);
 }

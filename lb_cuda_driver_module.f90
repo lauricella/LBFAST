@@ -81,12 +81,13 @@ module lb_cuda_driver
    use mpi_template, only: pbc_x,pbc_y,pbc_z
    ! C++ CUDA backend (LBFAST_BACKEND=cuda_cpp, docs/CUDA_CPP_BACKEND.md): the fused kernel is the
    ! one of backends/cuda/lbfast_fused_cuda.cu, called through the bind(C) interfaces of
-   ! backend_interface_module.f90 (C prototypes in backends/lbfast_backend.h). Arrays are passed by
-   ! reference inside host_data use_device, so the C functions receive the device addresses of the
-   ! Fortran arrays; scalars are passed by value.
+   ! backend_interface_module.f90 (C prototypes in backends/lbfast_backend.h) on the device fields
+   ! of the backend context (backend_fields_module.f90), named by identifier; scalars are passed by
+   ! value. The interface probe still passes host arrays inside host_data use_device.
    use backend_interface, only: lbfast_backend_versions,lbfast_fused_lb_setup, &
     lbfast_fused_lb_launch,lbfast_fused_lb_last_pointers,lbfast_backend_pointer_info, &
-    lbfast_backend_probe_read,lbfast_backend_probe_write
+    lbfast_backend_probe_read,lbfast_backend_probe_write,lbfast_fused_lb_step,lbfast_backend_status_text
+   use backend_fields, only: fields_ctx
 #endif
 
    implicit none
@@ -1600,7 +1601,13 @@ contains
 
       implicit none
       
+#ifdef LBFAST_CUDA_CPP
+      ! C++ backend: identifiers of the input and output buffers of the moments in the backend
+      ! context (lbfast_field_hfields_flip, lbfast_field_hfields_flop)
+      integer(c_int), intent(in) :: hfields_in,hfields_out
+#else
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_in,hfields_out
+#endif
 #ifdef TWOCOMPONENT       
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: phifields_s
 #endif
@@ -1616,14 +1623,17 @@ contains
 #endif
       logical, save :: lfused_set=.false.
 #ifdef LBFAST_CUDA_CPP
-      integer(c_int) :: ierr_cpp,cver,rver
+      integer(c_int) :: ierr_cpp,cver,rver,ierr_text
       integer(c_intptr_t), save :: probe_addr(4)
       logical, save :: lfirst_launch=.true.
+      character(len=400) :: cpp_text
 #endif
       
 !      if(myrank==0)write(6,*)'step ',step, __LINE__ , __FILE__
       !$acc wait
+#ifndef LBFAST_CUDA_CPP
       istat = cudaDeviceSynchronize
+#endif
 #ifdef LBFAST_CUDA_CPP
       ! C++ backend: at the first call, the CUDA version of the backend against the runtime linked by
       ! nvfortran, the run-time scope (fully periodic domains only so far), then the same setup of
@@ -1672,15 +1682,13 @@ contains
 #endif
 
 #ifdef LBFAST_CUDA_CPP
-      ! C++ backend: the launcher receives the device addresses of the same arrays and the same launch
-      ! configuration, and launches on the default stream of CUDA Fortran; it returns the status of
-      ! cudaGetLastError after the launch
-      !$acc host_data use_device(isfluid,hfields_in,hfields_out,forces)
-      ierr_cpp = lbfast_fused_lb_launch(isfluid,hfields_in,hfields_out,forces,omega,fx,fy,fz, &
-       nx,ny,nz,nbuff,nxblock,nyblock,nzblock,dimGrid%x,dimGrid%y,dimGrid%z, &
-       dimBlock%x,dimBlock%y,dimBlock%z,int(nbytesf,c_int), &
-       int(cudaforGetDefaultStream(),kind=c_intptr_t))
-      !$acc end host_data
+      ! C++ backend: one step of the fused kernel on the fields of the backend context (moments in
+      ! and out by identifier, isfluid, forces), with the launch configuration of the CUDA Fortran
+      ! kernel, on the stream of the context; the step waits for the whole device before and after
+      ! the launch, as this routine does around the CUDA Fortran kernel, and returns the status of
+      ! the launch or of the synchronization
+      ierr_cpp = lbfast_fused_lb_step(fields_ctx(),hfields_in,hfields_out,real(omega,c_float), &
+       real(fx,c_float),real(fy,c_float),real(fz,c_float))
 #else
 !$acc host_data use_device(step,iprobe,jprobe,kprobe,flip,flop,nx,ny,nz,coords,isfluid & 
 #ifdef MULTIHIT
@@ -1738,10 +1746,12 @@ contains
 
       
 #ifdef LBFAST_CUDA_CPP
-      istat = ierr_cpp
+      if(ierr_cpp /= 0)then
+        ierr_text = lbfast_backend_status_text(ierr_cpp,cpp_text,int(len(cpp_text),c_int))
+        call doerror(6,'ERROR in fused_LB_cuda (C++ backend): '//trim(cpp_text))
+      endif
 #else
       istat = cudaGetLastError()         ! or cudaPeekAtLastError
-#endif
       if (istat /= cudaSuccess) then
         if(myrank==0) then
           write(6,*) 'launch error at ', __LINE__, ' file ', __FILE__
@@ -1758,6 +1768,7 @@ contains
        endif
        call doerror(6,'ERROR in fused_LB_cuda (sync)')
       endif
+#endif
       !$acc wait
       
 #ifdef LBFAST_CUDA_CPP

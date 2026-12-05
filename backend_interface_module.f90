@@ -351,6 +351,65 @@ module backend_interface
          integer(c_int) :: ierr
       end function lbfast_field_device_address
 
+      ! one step of the fused kernel on the fields of the context, by identifier
+      function lbfast_fused_lb_step(ctx,field_in,field_out,omega,fx,fy,fz) bind(C,name='lbfast_fused_lb_step') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_float
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field_in,field_out
+         real(c_float), value :: omega,fx,fy,fz
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_step
+
+      ! halo exchange of the moments created from a context; fields by identifier
+      function lbfast_halo_create_in(ctx,desc,handle) bind(C,name='lbfast_halo_create_in') result(ierr)
+         import :: lbfast_halo_desc,c_int,c_intptr_t
+         integer(c_intptr_t), value :: ctx
+         type(lbfast_halo_desc), intent(in) :: desc
+         integer(c_intptr_t) :: handle
+         integer(c_int) :: ierr
+      end function lbfast_halo_create_in
+
+      function lbfast_halo_pack_field(handle,field) bind(C,name='lbfast_halo_pack_field') result(ierr)
+         import :: c_int,c_intptr_t
+         integer(c_intptr_t), value :: handle
+         integer(c_int), value :: field
+         integer(c_int) :: ierr
+      end function lbfast_halo_pack_field
+
+      function lbfast_halo_periodic_field(handle,field) bind(C,name='lbfast_halo_periodic_field') result(ierr)
+         import :: c_int,c_intptr_t
+         integer(c_intptr_t), value :: handle
+         integer(c_int), value :: field
+         integer(c_int) :: ierr
+      end function lbfast_halo_periodic_field
+
+      function lbfast_halo_unpack_field(handle,field) bind(C,name='lbfast_halo_unpack_field') result(ierr)
+         import :: c_int,c_intptr_t
+         integer(c_intptr_t), value :: handle
+         integer(c_int), value :: field
+         integer(c_int) :: ierr
+      end function lbfast_halo_unpack_field
+
+      function lbfast_halo_poison_field(handle,field,region,bits) bind(C,name='lbfast_halo_poison_field') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_int32_t
+         integer(c_intptr_t), value :: handle
+         integer(c_int), value :: field,region
+         integer(c_int32_t), value :: bits
+         integer(c_int) :: ierr
+      end function lbfast_halo_poison_field
+
+      function lbfast_halo_count_field(handle,field,region,bits,count) bind(C,name='lbfast_halo_count_field') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_int32_t,c_int64_t
+         integer(c_intptr_t), value :: handle
+         integer(c_int), value :: field,region
+         integer(c_int32_t), value :: bits
+         integer(c_int64_t) :: count
+         integer(c_int) :: ierr
+      end function lbfast_halo_count_field
+
       ! tests only
       function lbfast_field_fill(ctx,field,bits) bind(C,name='lbfast_field_fill') result(ierr)
          import :: c_int,c_intptr_t,c_int32_t
