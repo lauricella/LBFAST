@@ -48,7 +48,12 @@ TARGETS = {
 DROP_WITH_ARGUMENT = {"-o", "-module", "-isystem", "-rpath", "-I", "-L"}
 DROP_PREFIXES = ("-I", "-L", "-l", "-Wl,")
 DROP_EXACT = {"-c", "-pthread"}
-DROP_SUFFIXES = (".o", ".f90", ".c", ".so", ".a", ".x")
+DROP_SUFFIXES = (".o", ".f90", ".c", ".cu", ".so", ".a", ".x")
+# nvcc options that CMake adds to name the language and to pass host options; the code generation
+# option of CMake, --generate-code=arch=compute_CC,code=[sm_CC], is written as make writes it,
+# -arch=compute_CC -code=sm_CC.
+NVCC_DROP_EXACT = {"-forward-unknown-to-host-compiler"}
+NVCC_DROP_PAIRS = {"-x"}
 
 
 def run(arguments, cwd, log=None):
@@ -88,10 +93,17 @@ def normalise(command, link=False):
         if skip:
             skip = False
             continue
-        if token in DROP_WITH_ARGUMENT:
+        if token in DROP_WITH_ARGUMENT or (compiler == "nvcc" and token in NVCC_DROP_PAIRS):
             skip = True
             continue
-        if token in DROP_EXACT or token.startswith(DROP_PREFIXES) \
+        if compiler == "nvcc":
+            if token in NVCC_DROP_EXACT:
+                continue
+            gen = re.match(r"--generate-code=arch=(compute_\w+),code=\[(\w+)\]$", token)
+            if gen:
+                flags += ["-arch=" + gen.group(1), "-code=" + gen.group(2)]
+                continue
+        if token in DROP_EXACT or (token.startswith(DROP_PREFIXES) and token != "-lineinfo") \
                 or token.endswith(DROP_SUFFIXES):
             continue
         if link and token.startswith("-D"):
@@ -102,7 +114,7 @@ def normalise(command, link=False):
 
 def source_of(command):
     for token in shlex.split(command):
-        if token.endswith((".f90", ".c")):
+        if token.endswith((".f90", ".c", ".cu")):
             return Path(token).name
     return None
 
@@ -208,7 +220,7 @@ def output_files(directory, skip):
                   if p.is_file() and p.name not in skip)
 
 
-def check(root, work, target, gpu_cc, input_file=None, jobs=8):
+def check(root, work, target, gpu_cc, input_file=None, jobs=8, backend="cuda_fortran"):
     """Run all checks; return a list of failure messages (empty: pass)."""
     if target not in TARGETS:
         return ["unsupported make target " + target]
@@ -221,12 +233,12 @@ def check(root, work, target, gpu_cc, input_file=None, jobs=8):
     work.mkdir(parents=True)
     cmake_dir = work / "cmake"
     options = ["-DGPUCC=" + gpu_cc, "-DLBFAST_MPI=" + mpi, "-DLBFAST_NVML=" + nvml,
-               "-DCMAKE_BUILD_TYPE=" + build_type]
+               "-DCMAKE_BUILD_TYPE=" + build_type, "-DLBFAST_BACKEND=" + backend]
 
     # 1-2: sources and flags
     if run(["cmake", "-S", root, "-B", cmake_dir] + options, root, work / "cmake_configure.log"):
         return ["cmake configuration failed; see {}".format(work / "cmake_configure.log")]
-    variables = make_variables(cmake_dir, gpu_cc)
+    variables = make_variables(cmake_dir, gpu_cc) + ["LBFAST_BACKEND=" + backend]
     if run(["make", "clean"], root, work / "make_clean.log"):
         return ["make clean failed"]
     make_compile, make_link = make_commands(root, target, variables)
@@ -323,9 +335,12 @@ def main():
                         help="input file run with both executables (compiled for defines.h)")
     parser.add_argument("--work", type=Path, default=root / "tests" / "results" / "build_systems")
     parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--backend", default="cuda_fortran", choices=["cuda_fortran", "cuda_cpp"],
+                        help="LBFAST_BACKEND of both builds (cuda_cpp needs a defines.h in its scope)")
     args = parser.parse_args()
     input_file = args.input.resolve() if args.input else None
-    failures = check(root, args.work.resolve(), args.make_target, args.gpu_cc, input_file, args.jobs)
+    failures = check(root, args.work.resolve(), args.make_target, args.gpu_cc, input_file, args.jobs,
+                     args.backend)
     for failure in failures:
         print("FAIL  " + failure)
     print("PASS  make and cmake agree" if not failures else

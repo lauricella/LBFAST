@@ -107,7 +107,8 @@ endfunction()
 
 lbfast_read_mk("${LBFAST_MK}")
 foreach(var IN ITEMS LBFAST_C_SOURCES LBFAST_NVML_C_SOURCES LBFAST_NVML_F_SOURCES
-    LBFAST_F_SOURCES LBFAST_HEADERS LBFAST_FFLAGS LBFAST_CUDAFLAGS LBFAST_INFO
+    LBFAST_F_SOURCES LBFAST_HEADERS LBFAST_FFLAGS LBFAST_ACCFLAGS LBFAST_CUDAFLAGS LBFAST_INFO
+    LBFAST_CUDA_CONST_SOURCES
     LBFAST_LDFLAGS LBFAST_LINK_GPU_OPTS LBFAST_RELEASE_OPT LBFAST_RELEASE_LINK_OPT
     LBFAST_RELEASE_GPU_OPTS LBFAST_DEBUG_OPT LBFAST_DEBUG_LINK_OPT
     LBFAST_DEBUG_GPU_OPTS LBFAST_DEBUG_CHECKS LBFAST_CUDA_CPP_SOURCES
@@ -260,8 +261,19 @@ if(LBFAST_NVML)
 endif()
 
 # Flags, as composed in the Makefile: every Fortran source gets the common
-# flags, lb_cuda_*.f90 add LBFAST_CUDAFLAGS, the others add -DMPI.
-set(fortran_flags ${opt} ${LBFAST_FFLAGS} "-gpu=cc${GPUCC},${gpu_opts}" ${LBFAST_INFO} ${checks})
+# flags, lb_cuda_*.f90 add LBFAST_CUDAFLAGS, the others add -DMPI. The default
+# backend compiles and links with OpenACC and gives every Fortran source the
+# GPU options; cuda_cpp builds without OpenACC, and only lb_cuda_*.f90 and the
+# link get the GPU options.
+if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+  set(acc_flags "")
+  set(fortran_flags ${opt} ${LBFAST_FFLAGS} ${checks})
+  set(cuda_fortran_flags ${opt} ${LBFAST_FFLAGS} "-gpu=cc${GPUCC},${gpu_opts}" ${LBFAST_INFO} ${checks})
+else()
+  set(acc_flags ${LBFAST_ACCFLAGS})
+  set(fortran_flags ${opt} ${LBFAST_FFLAGS} ${acc_flags} "-gpu=cc${GPUCC},${gpu_opts}" ${LBFAST_INFO} ${checks})
+  set(cuda_fortran_flags ${fortran_flags})
+endif()
 set(header_deps "")
 foreach(header IN LISTS LBFAST_HEADERS)
   list(APPEND header_deps "${CMAKE_CURRENT_SOURCE_DIR}/${header}")
@@ -329,9 +341,19 @@ foreach(tgt IN LISTS fortran_targets)
     Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules")
   target_include_directories(${tgt} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
-  target_compile_options(${tgt} PRIVATE ${fortran_flags})
+  # CUDA Fortran sources; with cuda_cpp also the sources whose constants their kernels read
+  # (LBFAST_CUDA_CONST_SOURCES), as the Makefile does
+  set(cuda_fortran_source FALSE)
+  if(src MATCHES "^lb_cuda_" OR (LBFAST_BACKEND STREQUAL "cuda_cpp" AND src IN_LIST LBFAST_CUDA_CONST_SOURCES))
+    set(cuda_fortran_source TRUE)
+  endif()
+  if(cuda_fortran_source)
+    target_compile_options(${tgt} PRIVATE ${cuda_fortran_flags})
+  else()
+    target_compile_options(${tgt} PRIVATE ${fortran_flags})
+  endif()
   target_compile_definitions(${tgt} PRIVATE ${config_definitions} ${LBFAST_EXTRA_DEFINES})
-  if(src MATCHES "^lb_cuda_")
+  if(cuda_fortran_source)
     target_compile_options(${tgt} PRIVATE ${LBFAST_CUDAFLAGS})
   elseif(LBFAST_MPI)
     target_compile_definitions(${tgt} PRIVATE MPI)
@@ -378,7 +400,7 @@ if(LBFAST_NVML)
   set_property(SOURCE ${LBFAST_NVML_C_SOURCES} APPEND PROPERTY OBJECT_DEPENDS ${header_deps})
 endif()
 target_link_options(lbfast PRIVATE
-  ${link_opt} ${LBFAST_LDFLAGS} "-gpu=cc${GPUCC},${LBFAST_LINK_GPU_OPTS}" ${LBFAST_INFO} ${checks})
+  ${link_opt} ${acc_flags} ${LBFAST_LDFLAGS} "-gpu=cc${GPUCC},${LBFAST_LINK_GPU_OPTS}" ${LBFAST_INFO} ${checks})
 if(LBFAST_MPI)
   target_link_libraries(lbfast PRIVATE MPI::MPI_Fortran)
 endif()

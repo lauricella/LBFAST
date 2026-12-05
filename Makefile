@@ -42,12 +42,21 @@ GPUCC ?= all
 LBFAST_BACKEND ?= cuda_fortran
 NVCC ?= nvcc
 NVCCFLAGS=undefined
+# The default backend compiles and links with OpenACC (BACKEND_ACC) and gives every Fortran source
+# the GPU options; cuda_cpp builds without OpenACC, and only the CUDA Fortran sources lb_cuda_*.f90
+# and the link get the GPU options (HOST_GREL and HOST_GDBG: the GPU options of the other sources).
 ifeq ($(LBFAST_BACKEND),cuda_cpp)
 BACKEND_DEFS = -DLBFAST_CUDA_CPP
 BACKEND_OBJS = $(LBFAST_CUDA_CPP_SOURCES:.cu=.o)
+BACKEND_ACC =
+HOST_GREL =
+HOST_GDBG = $(LBFAST_DEBUG_CHECKS)
 else ifeq ($(LBFAST_BACKEND),cuda_fortran)
 BACKEND_DEFS =
 BACKEND_OBJS =
+BACKEND_ACC = $(LBFAST_ACCFLAGS)
+HOST_GREL = $(GREL)
+HOST_GDBG = $(GDBG)
 else
 $(error LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '$(LBFAST_BACKEND)')
 endif
@@ -69,12 +78,12 @@ $(error LBFAST_NVTX must be 0 (the default) or 1, not '$(LBFAST_NVTX)')
 endif
 
 # Flag sets composed from lbfast_build.mk
-FREL  = $(LBFAST_RELEASE_OPT) $(LBFAST_FFLAGS) $(BACKEND_DEFS)
+FREL  = $(LBFAST_RELEASE_OPT) $(LBFAST_FFLAGS) $(BACKEND_ACC) $(BACKEND_DEFS)
 GREL  = -gpu=cc$(GPUCC),$(LBFAST_RELEASE_GPU_OPTS) $(LBFAST_INFO)
-LDREL = $(LBFAST_RELEASE_LINK_OPT) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO)
-FDBG  = $(LBFAST_DEBUG_OPT) $(LBFAST_FFLAGS) $(BACKEND_DEFS)
+LDREL = $(LBFAST_RELEASE_LINK_OPT) $(BACKEND_ACC) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO)
+FDBG  = $(LBFAST_DEBUG_OPT) $(LBFAST_FFLAGS) $(BACKEND_ACC) $(BACKEND_DEFS)
 GDBG  = -gpu=cc$(GPUCC),$(LBFAST_DEBUG_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
-LDDBG = $(LBFAST_DEBUG_LINK_OPT) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
+LDDBG = $(LBFAST_DEBUG_LINK_OPT) $(BACKEND_ACC) $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
 NVREL = $(LBFAST_RELEASE_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_RELEASE_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
 NVDBG = $(LBFAST_DEBUG_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_DEBUG_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
 
@@ -83,8 +92,13 @@ C_OBJS      = $(LBFAST_C_SOURCES:.c=.o)
 NVML_C_OBJS = $(LBFAST_NVML_C_SOURCES:.c=.o)
 NVML_F_OBJS = $(LBFAST_NVML_F_SOURCES:.f90=.o)
 F_OBJS      = $(LBFAST_F_SOURCES:.f90=.o)
+# (cuda_cpp: also the sources of LBFAST_CUDA_CONST_SOURCES, whose constants the kernels read)
+ifeq ($(LBFAST_BACKEND),cuda_cpp)
+CUDA_OBJS   = $(filter lb_cuda_%.o $(LBFAST_CUDA_CONST_SOURCES:.f90=.o),$(F_OBJS))
+else
 CUDA_OBJS   = $(filter lb_cuda_%.o,$(F_OBJS))
-HOST_OBJS   = $(filter-out lb_cuda_%.o,$(F_OBJS))
+endif
+HOST_OBJS   = $(filter-out $(CUDA_OBJS),$(F_OBJS))
 
 def:	all
 
@@ -117,7 +131,7 @@ nvfortran:
 	CFLAGS="$(LBFAST_RELEASE_OPT) -I$(CURDIR) " \
 	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
 	FCUDAFLAGS="$(FREL) $(LBFAST_CUDAFLAGS) $(GREL) -I$(CURDIR) " \
-	FFLAGS="$(FREL) $(GREL) -I$(CURDIR) " \
+	FFLAGS="$(FREL) $(HOST_GREL) -I$(CURDIR) " \
 	LDFLAGS="$(LDREL) -I$(CURDIR) -o" \
 	TYPE=seq \
 	EX=$(EXP) BINROOT=$(BINROOT) seq
@@ -128,7 +142,7 @@ nvfortran-debug:
 	CFLAGS="$(LBFAST_DEBUG_OPT) -I$(CURDIR) " \
 	NVCCFLAGS="$(NVDBG) -I$(CURDIR) " \
 	FCUDAFLAGS="$(FDBG) $(LBFAST_CUDAFLAGS) $(GDBG) -I$(CURDIR) " \
-	FFLAGS="$(FDBG) $(GDBG) -I$(CURDIR) " \
+	FFLAGS="$(FDBG) $(HOST_GDBG) -I$(CURDIR) " \
 	LDFLAGS="$(LDDBG) -I$(CURDIR) -o" \
 	TYPE=seq \
 	EX=$(EX) BINROOT=$(BINROOT) seq
@@ -139,7 +153,7 @@ nvfortran-mpi:
 	CFLAGS="$(LBFAST_RELEASE_OPT) -I$(CURDIR) " \
 	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
 	FCUDAFLAGS="$(FREL) $(LBFAST_CUDAFLAGS) $(GREL) -I$(CURDIR) " \
-	FFLAGS="$(FREL) $(GREL) -DMPI -I$(CURDIR) " \
+	FFLAGS="$(FREL) $(HOST_GREL) -DMPI -I$(CURDIR) " \
 	LDFLAGS="$(LDREL) -DMPI -I$(CURDIR) -o" \
 	TYPE=seq \
 	EX=$(EXP) BINROOT=$(BINROOT) seq
@@ -150,7 +164,7 @@ nvfortran-mpi-debug:
 	CFLAGS="$(LBFAST_DEBUG_OPT) -I$(CURDIR) " \
 	NVCCFLAGS="$(NVDBG) -I$(CURDIR) " \
 	FCUDAFLAGS="$(FDBG) $(LBFAST_CUDAFLAGS) $(GDBG) -I$(CURDIR) " \
-	FFLAGS="$(FDBG) $(GDBG) -DMPI -I$(CURDIR) " \
+	FFLAGS="$(FDBG) $(HOST_GDBG) -DMPI -I$(CURDIR) " \
 	LDFLAGS="$(LDDBG) -DMPI -I$(CURDIR) -o" \
 	TYPE=seq \
 	EX=$(EXP) BINROOT=$(BINROOT) seq
@@ -174,7 +188,7 @@ nvfortran-nvml: nvml-check
 	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
 	CFLAGSNVML="$(LBFAST_RELEASE_OPT) -I$(NVML_INC) -D_NVML -I$(CURDIR) " \
 	FCUDAFLAGS="$(FREL) $(LBFAST_CUDAFLAGS) $(GREL) -D_NVML -I$(CURDIR) " \
-	FFLAGS="$(FREL) $(GREL) -D_NVML -I$(CURDIR) " \
+	FFLAGS="$(FREL) $(HOST_GREL) -D_NVML -I$(CURDIR) " \
 	LDFLAGS="$(LDREL) -I$(CURDIR) -o" \
 	TYPE=seqnvml \
 	EX=$(EXP) BINROOT=$(BINROOT) seqnvml
@@ -186,7 +200,7 @@ nvfortran-nvml-mpi: nvml-check
 	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
 	CFLAGSNVML="$(LBFAST_RELEASE_OPT) -I$(NVML_INC) -D_NVML -I$(CURDIR) " \
 	FCUDAFLAGS="$(FREL) $(LBFAST_CUDAFLAGS) $(GREL) -D_NVML -I$(CURDIR) " \
-	FFLAGS="$(FREL) $(GREL) -D_NVML -DMPI -I$(CURDIR) " \
+	FFLAGS="$(FREL) $(HOST_GREL) -D_NVML -DMPI -I$(CURDIR) " \
 	LDFLAGS="$(LDREL) -DMPI -I$(CURDIR) -o" \
 	TYPE=seqnvml \
 	EX=$(EXP) BINROOT=$(BINROOT) seqnvml
