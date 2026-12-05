@@ -27,6 +27,9 @@ program threadsafeLB
 #ifdef SMAGORINSKI
    use mpi_template, only : doerror
 #endif
+#ifdef LBFAST_DEVICE_API
+   use mpi_template, only : ndev,mydev,device_report
+#endif
 #ifdef _OPENACC
    use openacc
 #endif
@@ -97,7 +100,13 @@ program threadsafeLB
    ! acc_set_device_num; only then is it safe to query the current device.
    call start_mpi
 
+#ifdef LBFAST_DEVICE_API
+   ! GPUs visible to the rank, counted by the backend in start_mpi
+   ngpus=ndev
 #ifdef _OPENACC
+   devNum=mydev
+#endif
+#elif defined(_OPENACC)
    devNum=acc_get_device_num(devType)
    ngpus=acc_get_num_devices(devType)
 #else
@@ -671,6 +680,10 @@ program threadsafeLB
    ! compare_benchmark compares the result of the selected benchmark (POISEUILLE, TAYLORGREEN, ...)
    ! with its theoretical solution.
    call compare_benchmark
+#ifdef LBFAST_DEVICE_API
+   ! the GPU binding at the end of the run (LBFAST_CUDA_CPP_DEVICE_REPORT=1)
+   call device_report('at the end of the run')
+#endif
    call dostop('program correctly closed')
 
 end program

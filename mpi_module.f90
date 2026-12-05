@@ -76,6 +76,13 @@ module mpi_template
 #ifdef MPI  
    use mpi
 #endif
+#ifdef LBFAST_DEVICE_API
+   ! GPU of the rank through the C interface of the backend (backends/lbfast_backend.h, "Devices")
+   use iso_c_binding, only: c_int,c_char,c_null_char,c_sizeof
+   use backend_interface, only: lbfast_device_count,lbfast_device_select,lbfast_device_current, &
+    lbfast_device_info,lbfast_device_query,lbfast_device_contexts,lbfast_device_driver_mapped, &
+    lbfast_backend_status_text
+#endif
    
    implicit none
 #ifdef MPI
@@ -89,6 +96,22 @@ module mpi_template
    integer, save :: nprocs,myrank,lbecomm
 
    integer :: mydev, ndev
+#ifdef LBFAST_DEVICE_API
+   ! Report of the GPU binding (LBFAST_CUDA_CPP_DEVICE_REPORT=1, device_report). start_mpi records
+   ! whether the GPU driver library is mapped at its start (before MPI_Init) and after MPI_Init,
+   ! before any call of LBFAST to the GPU runtime, and the GPUs with an active context after
+   ! MPI_Init and the count, before the selection: what MPI_Init did, apart from what LBFAST does.
+   integer, parameter :: mxdevrep=16
+   logical, save :: ldevice_report=.false.
+   integer(c_int), save :: dev_mapped_start=-1,dev_mapped_init=-1
+   integer(c_int), save :: dev_ctx_init(mxdevrep)=0
+   interface
+      function c_getpid() bind(C,name='getpid') result(pid)
+         import :: c_int
+         integer(c_int) :: pid
+      end function c_getpid
+   end interface
+#endif
    
    integer :: file_offset
    ! proc_x,proc_y,proc_z: number of ranks along x,y,z; pbc_x,pbc_y,pbc_z: 1 for a periodic axis
@@ -263,12 +286,25 @@ contains
 
    ! Initialise MPI, compute the node-local rank and bind the rank to GPU mod(node_rank,ndev).
    ! In a serial build set a single rank with a 1x1x1 decomposition.
+   ! With LBFAST_DEVICE_API the GPUs are counted and the GPU of the rank is selected through the
+   ! backend (backends/lbfast_backend.h, "Devices"); the policy, mod(node_rank,ndev), stays here.
+   ! The count is the first call of LBFAST to the GPU runtime and creates no GPU context; the
+   ! selection creates the context of the selected GPU only.
    subroutine start_mpi
 
       implicit none
 
       integer:: ierr
       character(len=128) :: gpu_msg
+#ifdef LBFAST_DEVICE_API
+      integer(c_int) :: ierr_c,nd
+      character(len=16) :: envval
+
+      envval=' '
+      call get_environment_variable('LBFAST_CUDA_CPP_DEVICE_REPORT',envval)
+      ldevice_report=(trim(envval)=='1')
+      if(ldevice_report)ierr_c=lbfast_device_driver_mapped(dev_mapped_start)
+#endif
 
 
 #ifdef MPI
@@ -297,10 +333,30 @@ contains
       proc_z=1
 #endif
 
+#ifdef LBFAST_DEVICE_API
+      if(ldevice_report)ierr_c=lbfast_device_driver_mapped(dev_mapped_init)
+      ierr_c=lbfast_device_count(nd)
+      if(ierr_c/=0)call device_fail('lbfast_device_count',ierr_c)
+      ndev=nd
+      if (ndev == 0) then
+         ! Node-local condition: doerror (MPI_Abort of every rank), not the collective dostop.
+         write(gpu_msg,'(a,i0,a)') 'ERROR: rank ',myrank,': no GPU visible to this rank'
+         call doerror(6,trim(gpu_msg))
+      endif
+      if(ldevice_report)then
+         ierr_c=lbfast_device_contexts(int(min(ndev,mxdevrep),c_int),dev_ctx_init)
+         if(ierr_c/=0)call device_fail('lbfast_device_contexts',ierr_c)
+      endif
+      mydev = mod(node_rank, ndev)
+      ierr_c=lbfast_device_select(int(mydev,c_int))
+      if(ierr_c/=0)call device_fail('lbfast_device_select',ierr_c)
+      mydev_c=int(mydev,kind=c_int)
+#endif
 #ifdef _OPENACC
       ! Select the GPU before any acc_get_device_num call or device allocation.
       ! Otherwise every MPI rank first creates a context on device zero and
       ! ranks 1..N subsequently create a second context on their assigned GPU.
+#ifndef LBFAST_DEVICE_API
       ndev = acc_get_num_devices(devType)
       if (ndev == 0) then
          ! Node-local condition (a rank can be placed on a node without visible GPUs): stop through
@@ -309,11 +365,124 @@ contains
          call doerror(6,trim(gpu_msg))
       endif
       mydev = mod(node_rank, ndev)
+#endif
+      ! with LBFAST_DEVICE_API (the C++ backend still built with OpenACC) the OpenACC runtime is
+      ! told the GPU selected by the backend, so that it cannot choose another one
       call acc_set_device_num(mydev, devType)
       mydev_c=int(mydev,kind=c_int)
 #endif
+#ifdef LBFAST_DEVICE_API
+      if(ldevice_report)call device_report('after the selection')
+#endif
 
    end subroutine start_mpi
+
+#ifdef LBFAST_DEVICE_API
+   ! A failed call of the device interface of the backend: stop every rank with its message (a
+   ! node-local condition, so doerror and not the collective dostop).
+   subroutine device_fail(what,status)
+
+      implicit none
+
+      character(len=*), intent(in) :: what
+      integer(c_int), intent(in) :: status
+      character(len=400) :: stext
+      character(len=600) :: msg
+      integer(c_int) :: ierr_c
+
+      ierr_c=lbfast_backend_status_text(status,stext,int(len(stext),c_int))
+      write(msg,'(a,i0,4a)')'ERROR: rank ',myrank,': ',what,' (GPU of the rank): ',trim(stext)
+      call doerror(6,trim(msg))
+
+   end subroutine device_fail
+
+   ! Report of the GPU binding, with LBFAST_CUDA_CPP_DEVICE_REPORT=1; collective in MPI builds. One
+   ! line per rank, in rank order, of key-value fields: global and node-local rank, process id, host,
+   ! CUDA_VISIBLE_DEVICES as the rank sees it, number of visible GPUs, the logical device of the
+   ! rank (the current one) with the UUID and PCI address of the physical GPU, the GPUs (by logical
+   ! index) with an active context after MPI_Init and the count (recorded in start_mpi) and now,
+   ! whether the GPU driver library was mapped at the start of start_mpi and after MPI_Init, and
+   ! the name of the GPU. tools of the work area compare it with nvidia-smi.
+   subroutine device_report(stage)
+
+      implicit none
+
+      character(len=*), intent(in) :: stage
+      type(lbfast_device_info) :: info
+      integer(c_int) :: ierr_c,cur,act(mxdevrep)
+      integer :: r,n,k,ln,st
+      integer :: ierr
+      character(len=256) :: cvd,host
+      character(len=64) :: uuid
+      character(len=256) :: dname
+      character(len=mxdevrep) :: sinit,snow
+      character(len=24) :: pci
+      character(len=1000) :: line
+
+      if(.not. ldevice_report)return
+      n=min(ndev,mxdevrep)
+      ierr_c=lbfast_device_current(cur)
+      if(ierr_c/=0)call device_fail('lbfast_device_current',ierr_c)
+      info%struct_bytes=int(c_sizeof(info),c_int)
+      ierr_c=lbfast_device_query(cur,info)
+      if(ierr_c/=0)call device_fail('lbfast_device_query',ierr_c)
+      act=0
+      ierr_c=lbfast_device_contexts(int(n,c_int),act)
+      if(ierr_c/=0)call device_fail('lbfast_device_contexts',ierr_c)
+      uuid=' '
+      do k=1,size(info%uuid)
+         if(info%uuid(k)==c_null_char)exit
+         uuid(k:k)=info%uuid(k)
+      enddo
+      dname=' '
+      do k=1,size(info%name)
+         if(info%name(k)==c_null_char)exit
+         dname(k:k)=info%name(k)
+      enddo
+      sinit=' '
+      snow=' '
+      do k=1,n
+         write(sinit(k:k),'(i1)')dev_ctx_init(k)
+         write(snow(k:k),'(i1)')act(k)
+      enddo
+      write(pci,'(z4.4,a,z2.2,a,z2.2,a)')info%pci_domain,':',info%pci_bus,':',info%pci_device,'.0'
+      cvd=' '
+      call get_environment_variable('CUDA_VISIBLE_DEVICES',cvd,ln,st)
+      if(st==1)cvd='unset'
+      if(st==0 .and. ln==0)cvd='empty'
+      host='serial'
+#ifdef MPI
+      host=' '
+      call MPI_Get_processor_name(host,ln,ierr)
+#endif
+      line='device report '//trim(stage)//': rank '//i2s(myrank)//' node_rank '//i2s(node_rank)// &
+       ' pid '//i2s(int(c_getpid()))//' host '//trim(host)//' CUDA_VISIBLE_DEVICES='//trim(cvd)// &
+       ' ndev '//i2s(ndev)//' device '//i2s(int(cur))//' uuid '//trim(uuid)//' pci '//trim(pci)// &
+       ' contexts_after_MPI_Init '//trim(sinit)//' contexts_now '//trim(snow)// &
+       ' driver_mapped_at_start '//i2s(int(dev_mapped_start))//' driver_mapped_after_MPI_Init '// &
+       i2s(int(dev_mapped_init))//' name '//trim(dname)
+      do r=0,nprocs-1
+         if(r==myrank)then
+            write(6,'(a)')trim(line)
+            call flush(6)
+         endif
+#ifdef MPI
+         call MPI_Barrier(MPI_COMM_WORLD,ierr)
+#endif
+      enddo
+
+   contains
+
+      function i2s(k) result(s)
+         integer, intent(in) :: k
+         character(len=:), allocatable :: s
+         character(len=16) :: b
+         write(b,'(i0)')k
+         s=trim(b)
+      end function i2s
+
+   end subroutine device_report
+#endif
 !
    ! Build the decomposition and the halo-exchange tables (called once at start-up):
    !  - local sizes nx,ny,nz and the subsampled output sizes (stepskip);
@@ -334,6 +503,9 @@ contains
       real(db):: knorm
       character(len=256) :: gpu_env
       integer :: env_length,actual_dev 
+#ifdef LBFAST_DEVICE_API
+      integer(c_int) :: ierr_c,dsel_c
+#endif
       integer :: name_len,myierr
 #ifdef MPI      
       character(len=MPI_MAX_PROCESSOR_NAME) :: hname
@@ -499,7 +671,18 @@ contains
       endif
 
     ! Same GPU selection as in start_mpi (device mod(node_rank,ndev))
+#ifdef LBFAST_DEVICE_API
+    ! selected again through the backend (the same GPU; a different one would be refused), which
+    ! must be the current GPU
+    ierr_c=lbfast_device_select(int(mydev,c_int))
+    if(ierr_c/=0)call device_fail('lbfast_device_select',ierr_c)
+    ierr_c=lbfast_device_current(dsel_c)
+    if(ierr_c/=0)call device_fail('lbfast_device_current',ierr_c)
+    actual_dev=dsel_c
+    call get_environment_variable("CUDA_VISIBLE_DEVICES", gpu_env, env_length)
+#endif
 #ifdef _OPENACC
+#ifndef LBFAST_DEVICE_API
     ndev = acc_get_num_devices(devType)
     !if(node_rank==0)write(6,'(a,2i8)') "number of device on each node: ", ndev, myrank
     if (ndev == 0) then
@@ -521,6 +704,7 @@ contains
     !if(node_rank==0)write(6,'(a,i0,2a)') "Rank ", myrank, " sees CUDA_VISIBLE_DEVICES=", trim(gpu_env)
 #endif
     mydev = mod(node_rank, ndev)
+#endif
     call acc_set_device_num(mydev, devType)
     actual_dev = acc_get_device_num(devType)
     mydev_c=int(mydev,kind=c_int)

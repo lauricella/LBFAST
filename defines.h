@@ -92,3 +92,31 @@
 #if !defined(TWOCOMPONENT) && !defined(INTERNAL_OBSTACLES) && !defined(MULTIHIT)
 #define FUSED_MOMENTS
 #endif
+
+/* Build features. A condition of the sources names the feature it needs, not the compiler flag or
+   the backend that provides it (docs/CUDA_CPP_BACKEND.md, "Build features"). They are derived here
+   from the GPU backend (LBFAST_CUDA_CPP, defined by make and CMake with LBFAST_BACKEND=cuda_cpp)
+   and from the compiler (_OPENACC, defined by nvfortran -acc):
+     LBFAST_GPU             the build runs on a GPU: the default backend (OpenACC and CUDA
+                            Fortran) or the C++ backend;
+     LBFAST_CUDA_FORTRAN    the CUDA Fortran modules lb_cuda_*.f90 are part of the build
+                            (lb_cuda_driver: launch configuration, wrappers, interface probe);
+     LBFAST_DEVICE_API      the GPU of each rank is counted, selected and described through the C
+                            interface of the backend (backends/lbfast_backend.h, "Devices"), not
+                            through the OpenACC runtime;
+     LBFAST_OPENACC_FIELDS  the fields and tables of the time loop have device copies in the
+                            OpenACC data region of the integrator (the default backend; the C++
+                            backend owns the device memory of its fields).
+   _OPENACC itself marks the OpenACC runtime and its API: acc_* calls, directives, host_data. */
+#if defined(_OPENACC) || defined(LBFAST_CUDA_CPP)
+#define LBFAST_GPU
+#endif
+#ifdef LBFAST_GPU
+#define LBFAST_CUDA_FORTRAN
+#endif
+#ifdef LBFAST_CUDA_CPP
+#define LBFAST_DEVICE_API
+#endif
+#if defined(_OPENACC) && !defined(LBFAST_CUDA_CPP)
+#define LBFAST_OPENACC_FIELDS
+#endif
