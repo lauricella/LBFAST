@@ -1,4 +1,4 @@
-# C++ CUDA backend: fused kernel, halo exchange and device fields
+# C++ CUDA backend: fused kernel, halo exchange, device fields, build without OpenACC
 
 ## Purpose
 
@@ -8,7 +8,7 @@ the Fortran code as the host, which runs the time loop, the MPI exchanges and
 the output, and to move the GPU kernels into C++ backends behind a common C
 interface, as OpenMM does with its CUDA, HIP and OpenCL platforms.
 
-This document describes the first three steps, for one configuration, D3Q19 in
+This document describes the first steps, for one configuration, D3Q19 in
 single precision, selected with a build option:
 
 1. the second-order fused collide-and-stream kernel `fused_LB_kernel` of
@@ -21,7 +21,11 @@ single precision, selected with a build option:
    moments, of `isfluid`, `forces` and of the output arrays, and computes the
    output arrays; Fortran keeps the host arrays and moves data only through
    whole-field transfers by identifier, and no OpenACC construct names a field
-   any more ([Device fields](#device-fields)).
+   any more ([Device fields](#device-fields));
+4. the build without OpenACC: the GPU of each rank is counted, selected and
+   described through a device interface of the backend, and the `cuda_cpp`
+   build compiles and links without `-acc`
+   ([Build without OpenACC](#build-without-openacc)).
 
 The default build still uses CUDA Fortran and is unchanged.
 
@@ -81,8 +85,12 @@ builds ([Verification builds](#verification-builds)).
 | `-gpu=maxregcount:64` | `-maxrregcount=64` |
 | fused multiply-add on (default at `-O3`), no flush to zero, no fast math | `--fmad=true`, `--ftz=false`, `--prec-div=true`, `--prec-sqrt=true` (the defaults) |
 
-It also defines `LBFAST_CUDA_CPP` for every Fortran and CUDA source. The
-executable is linked by `nvfortran -cuda`, which provides the CUDA runtime,
+It also defines `LBFAST_CUDA_CPP` for every Fortran and CUDA source. Since
+step 4 `cuda_cpp` compiles and links without OpenACC (`-acc` only belongs to
+the default backend, `LBFAST_ACCFLAGS` of `lbfast_build.mk`): the CUDA Fortran
+sources `lb_cuda_*.f90` keep `-cuda` and the GPU options, the other Fortran
+sources get no GPU option ([Build without OpenACC](#build-without-openacc)).
+The executable is linked by `nvfortran -cuda`, which provides the CUDA runtime,
 and CMake is told not to add a second copy (`CMAKE_CUDA_RUNTIME_LIBRARY
 None`). `nvcc` must be at least as old as the CUDA runtime that `nvfortran`
 links: with NVHPC 24.3 both are CUDA 12.3 on the A30 nodes. At start-up rank 0
@@ -1036,9 +1044,10 @@ Each is a separate problem, present before step 3, recorded and not changed:
   `.vti` files are 8 times too large and the run stops in `MPI_Type_free`,
   with both backends; one rank and the raw writers are not affected.
 
-### Residual dependencies of the `cuda_cpp` build
+### Residual dependencies of the `cuda_cpp` build after step 3
 
-After step 3 no OpenACC construct and no CUDA Fortran kernel acts on a field
+This is the inventory made at the end of step 3; step 4 removed the OpenACC
+items ([Build without OpenACC](#build-without-openacc)). After step 3 no OpenACC construct and no CUDA Fortran kernel acts on a field
 at run time, but the `cuda_cpp` build still needs `nvfortran -acc -cuda`. The
 list below comes from the sources preprocessed with the flags of
 `make nvfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp` and the Taylor-Green
@@ -1078,16 +1087,140 @@ part of `lb_cuda_driver_module.f90` (tile geometry, the wrapper of the fused
 step, the probe) in a module without `cudafor`, the `lb_cuda_*` modules left
 out of the build, and a link without `nvfortran -cuda`.
 
+## Build without OpenACC
+
+Since step 4 the `cuda_cpp` build compiles and links without OpenACC (`-acc`).
+The CUDA Fortran modules `lb_cuda_*.f90` are still compiled (with `-cuda`) and
+linked, and `setup_cuda`, `fused_LB_cuda` and the interface probe still live in
+`lb_cuda_driver_module.f90`; removing CUDA Fortran is the next step. The
+default backend is unchanged: its sources preprocess to the same code and its
+`make` command lines are the same.
+
+### Build features
+
+Before step 4 the macro `_OPENACC`, which `nvfortran -acc` defines, also meant
+"this build runs on a GPU": without `-acc` the preprocessor would have removed
+the call of `setup_cuda`, the selection of the GPU of each rank and the import of
+`fused_LB_cuda`. `defines.h` now derives build features, and every condition of
+the sources names the feature it needs:
+
+| Feature | Defined when | Meaning | Used by |
+|---|---|---|---|
+| `LBFAST_GPU` | `_OPENACC` or `LBFAST_CUDA_CPP` | the build runs on a GPU (every supported build) | the call of `setup_cuda`, the printouts `GPU VERSION COMPILED` and `TILE_DIM*` (`LBFAST.f90`) |
+| `LBFAST_CUDA_FORTRAN` | `LBFAST_GPU` | the CUDA Fortran modules `lb_cuda_*.f90` are part of the build | the import of `setup_cuda` and of `fused_LB_cuda`; the guard at the top of each `lb_cuda_*.f90` |
+| `LBFAST_DEVICE_API` | `LBFAST_CUDA_CPP` | the GPUs are counted, selected and described through the [device interface](#devices) of the backend, not through OpenACC | `start_mpi`, `setup_mpi`, the device printout and the memory lines |
+| `LBFAST_OPENACC_FIELDS` | `_OPENACC` and not `LBFAST_CUDA_CPP` | the fields and tables of the time loop have device copies in the OpenACC data region of the integrator | the data region (default backend only) |
+| `_OPENACC` (compiler) | `-acc` | the OpenACC runtime and its API: `acc_*` calls, directives, `host_data` | the OpenACC calls; the CUDA Fortran wrappers that pass OpenACC device copies to their kernels |
+
+Without OpenACC, the wrappers of `lb_cuda_driver_module.f90` that pass the
+OpenACC device copies of the arrays to CUDA Fortran kernels (`host_data`)
+cannot be compiled. The five that the configuration of the C++ backend would
+compile (`test_LB_cuda`, `moments_LB_cuda`, `moments_LB_cuda_int`,
+`moments_LB_cuda_ext`, `LB_int_boundary_cuda`) exist only with `_OPENACC`, and
+the integrator and `boundary_cds_module.f90` import them only then. None of
+them is called by the C++ backend.
+
+### Devices
+
+`backends/lbfast_backend.h`, section "Devices", is a C interface independent of
+any context; `backends/cuda/lbfast_device_cuda.cu` implements it for CUDA.
+
+| Function | Does | GPU context |
+|---|---|---|
+| `lbfast_device_count` | number of visible GPUs (none: 0, a success) | none created |
+| `lbfast_device_select` | makes a GPU current and records it; refuses a GPU out of range, and another GPU once one is selected | creates the context of that GPU only (`cudaSetDevice`, which initializes the primary context since CUDA 12.0) |
+| `lbfast_device_current` | the current GPU, which must be the selected one | refused before a selection |
+| `lbfast_device_query` | a `lbfast_device_info` structure: name, UUID, PCI address, memory, compute capability, attributes, driver and runtime versions | none created |
+| `lbfast_device_memory` | free and total memory of the selected GPU | refused before a selection |
+| `lbfast_device_contexts` | diagnostic: the GPUs with an active primary context in the process (`cuDevicePrimaryCtxGetState`, obtained through `cudaGetDriverEntryPoint`: no link to `libcuda`) | none created |
+| `lbfast_device_driver_mapped` | diagnostic: whether `libcuda` is mapped in the process (`/proc/self/maps`, no call of the GPU runtime) | none |
+
+Once a GPU is selected, `lbfast_ctx_create` refuses a context on another GPU.
+The Fortran interfaces and the interoperable `lbfast_device_info` type are in
+`backend_interface_module.f90`; `tests/backend/test_device_api.cu` is the unit
+test.
+
+### Selection of the GPU of each rank
+
+The policy stays in Fortran and is unchanged: the rank uses the GPU
+`mod(node_rank, ndev)` among those it sees, `node_rank` being its rank in the
+communicator of the ranks of its node (`MPI_Comm_split_type`). With
+`LBFAST_DEVICE_API`, `start_mpi` does:
+
+1. `MPI_Init` and `node_rank`, as before;
+2. `lbfast_device_count`: the first call of LBFAST to the GPU runtime, which
+   creates no context; no visible GPU stops every rank with
+   `ERROR: rank R: no GPU visible to this rank`;
+3. `mydev = mod(node_rank, ndev)`;
+4. `lbfast_device_select(mydev)`: the context of that GPU, and of no other.
+
+`setup_mpi` selects the same GPU again and checks that it is current, as the
+default build does with OpenACC; `fields_setup` creates the context of the
+fields on it. During the transition, while the C++ backend was still built
+with OpenACC, the OpenACC runtime was also told the selected GPU
+(`acc_set_device_num`); without `-acc` that call does not exist.
+
+### Device report
+
+With `LBFAST_CUDA_CPP_DEVICE_REPORT=1` every rank prints, after the selection
+and at the end of the run, in rank order, one line of key-value fields:
+
+```text
+device report after the selection: rank 1 node_rank 1 pid 3347432 host gnode01 CUDA_VISIBLE_DEVICES=3,2,1,0
+ ndev 4 device 1 uuid GPU-fea8534f-... pci 0000:CA:00.0 contexts_after_MPI_Init 0000 contexts_now 0100
+ driver_mapped_at_start 1 driver_mapped_after_MPI_Init 1 name NVIDIA A30
+```
+
+(one line in the output). `device` is the logical index among the visible
+GPUs (after `CUDA_VISIBLE_DEVICES`), `uuid` and `pci` identify the physical
+GPU. `contexts_after_MPI_Init` is the state recorded after `MPI_Init` and the
+count, before the selection: a GPU context created by the MPI library during
+`MPI_Init` would appear there, apart from the one LBFAST creates;
+`contexts_now` must show the selected GPU only. `driver_mapped_*` tell whether
+`libcuda` was mapped before and after `MPI_Init`; with `nvfortran -cuda` it is
+mapped at start-up (a dependency of the executable), so the context fields are
+the evidence. The work area of step 4 compares the report with the launcher
+(rank, node-local rank, process id, `CUDA_VISIBLE_DEVICES`, through a wrapper)
+and with `nvidia-smi --query-compute-apps`, also with `CUDA_VISIBLE_DEVICES`
+reversed and given as UUIDs.
+
+### Make and CMake
+
+`lbfast_build.mk` separates the OpenACC flag (`LBFAST_ACCFLAGS = -acc`) from
+the common Fortran flags (`LBFAST_FFLAGS = -cpp`) and from the link flags
+(`LBFAST_LDFLAGS = -cuda`). The default backend puts it back where it was, at
+compile and link time; `cuda_cpp` builds without it, and only the CUDA Fortran
+sources and the link get the GPU options:
+
+```text
+mpif90 -O3 -cpp -DLBFAST_CUDA_CPP -DMPI -c integrator_module.f90
+mpif90 -O3 -cpp -DLBFAST_CUDA_CPP -cuda -gpu=cc80,lineinfo,ptxinfo,maxregcount:64 -Minfo=accel -c vars_module.f90
+mpif90 -O3 -cpp -DLBFAST_CUDA_CPP -cuda -gpu=cc80,lineinfo,ptxinfo,maxregcount:64 -Minfo=accel -c lb_cuda_fused_module.f90
+mpif90 -O3 -cuda -gpu=cc80,lineinfo -Minfo=accel -DMPI -o main.x ...
+```
+
+One host source keeps the flags of the CUDA Fortran sources in the `cuda_cpp`
+build: `vars_module.f90` (`LBFAST_CUDA_CONST_SOURCES`), whose named constants
+(the parameter arrays of the lattice: `p`, `ex`, `dex`, `opp`, ...) the CUDA
+Fortran kernels read on the GPU. nvfortran gives module constants a device image
+only in a module compiled with `-acc` or `-cuda`: with `vars_module.f90`
+compiled for the host only, nvfortran 24.3 stops with a segmentation fault in
+`fort2` on `lb_cuda_boundary_module.f90`, whose kernel indexes them. The
+exception ends with the CUDA Fortran sources.
+
+`tests/check_build_systems.py --backend cuda_cpp` compares the make and CMake
+builds of `cuda_cpp`, CUDA sources included.
+
 ## Limitations
 
 - Only the configuration of the [Scope](#scope) is supported. Double
   precision needs 80 KB of shared memory per block with the same tiling,
   more than the 64 KB of an AMD MI250X compute unit.
-- The CUDA Fortran kernels stay compiled in the `cuda_cpp` build, and the
-  build still needs OpenACC and CUDA Fortran (`nvfortran -acc -cuda`): the
-  data region of the other arrays, `setup_cuda`, the device selection and the
-  memory reports remain; [Device fields](#device-fields) lists every residual
-  dependency, the starting point of a build without OpenACC.
+- The CUDA Fortran modules stay compiled and linked in the `cuda_cpp` build,
+  which still needs `nvfortran -cuda` (it provides the CUDA runtime) and
+  `setup_cuda`, `fused_LB_cuda` and the interface probe of
+  `lb_cuda_driver_module.f90`; OpenACC is no longer needed
+  ([Build without OpenACC](#build-without-openacc)).
 - The OpenACC exchange of the moments was retired from the `cuda_cpp` build in
   step 3; it stays in the default build. The other halo exchanges and the
   synchronizations around the fused kernel and `MPI_Waitall` are unchanged.
