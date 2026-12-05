@@ -70,6 +70,26 @@ module backend_interface
       integer(c_intptr_t) :: stream
    end type lbfast_ctx_desc
 
+   ! Description of a device (C: lbfast_device_info, backends/lbfast_backend.h "Devices"); the
+   ! caller sets struct_bytes = c_sizeof(info), which the backend compares with its structure. The
+   ! texts are zero-terminated (strip them with the first c_null_char).
+   integer, parameter :: lbfast_device_name_len=256
+   integer, parameter :: lbfast_device_uuid_len=48
+   integer, parameter :: lbfast_device_vendor_len=32
+   type, bind(C) :: lbfast_device_info
+      integer(c_int) :: struct_bytes,device,pci_domain,pci_bus,pci_device,cc_major,cc_minor
+      integer(c_int) :: multiprocessors,warp_size,max_threads_per_block,regs_per_block
+      integer(c_int) :: max_threads_dim(3),max_grid_size(3)
+      integer(c_int) :: clock_khz,l2_cache_bytes,max_threads_per_multiprocessor
+      integer(c_int) :: ecc,unified_addressing,integrated,can_map_host,concurrent_copy
+      integer(c_int) :: driver_version,runtime_version,reserved
+      integer(c_int64_t) :: total_memory,shared_per_block,shared_per_block_optin,const_memory, &
+       texture_alignment
+      character(kind=c_char) :: name(lbfast_device_name_len)
+      character(kind=c_char) :: uuid(lbfast_device_uuid_len)
+      character(kind=c_char) :: vendor(lbfast_device_vendor_len)
+   end type lbfast_device_info
+
    interface
 
       ! ------------------------------------------------------------- common and fused kernel
@@ -88,6 +108,55 @@ module backend_interface
          character(kind=c_char), dimension(*) :: text
          integer(c_int) :: ierr
       end function lbfast_backend_status_text
+
+      ! ------------------------------------------------------------- devices (no context needed
+      ! by count, info, contexts and driver_mapped; current and memory refused before select)
+
+      function lbfast_device_count(count) bind(C,name='lbfast_device_count') result(ierr)
+         import :: c_int
+         integer(c_int) :: count
+         integer(c_int) :: ierr
+      end function lbfast_device_count
+
+      function lbfast_device_select(device) bind(C,name='lbfast_device_select') result(ierr)
+         import :: c_int
+         integer(c_int), value :: device
+         integer(c_int) :: ierr
+      end function lbfast_device_select
+
+      function lbfast_device_current(device) bind(C,name='lbfast_device_current') result(ierr)
+         import :: c_int
+         integer(c_int) :: device
+         integer(c_int) :: ierr
+      end function lbfast_device_current
+
+      function lbfast_device_query(device,info) bind(C,name='lbfast_device_query') result(ierr)
+         import :: c_int,lbfast_device_info
+         integer(c_int), value :: device
+         type(lbfast_device_info) :: info
+         integer(c_int) :: ierr
+      end function lbfast_device_query
+
+      function lbfast_device_memory(free_bytes,total_bytes) bind(C,name='lbfast_device_memory') result(ierr)
+         import :: c_int,c_int64_t
+         integer(c_int64_t) :: free_bytes,total_bytes
+         integer(c_int) :: ierr
+      end function lbfast_device_memory
+
+      function lbfast_device_contexts(n,active) bind(C,name='lbfast_device_contexts') result(ierr)
+         import :: c_int
+         integer(c_int), value :: n
+         integer(c_int), dimension(*) :: active
+         integer(c_int) :: ierr
+      end function lbfast_device_contexts
+
+      function lbfast_device_driver_mapped(mapped) bind(C,name='lbfast_device_driver_mapped') result(ierr)
+         import :: c_int
+         integer(c_int) :: mapped
+         integer(c_int) :: ierr
+      end function lbfast_device_driver_mapped
+
+      ! ------------------------------------------------------------- fused kernel
 
       function lbfast_fused_lb_setup(nbytes_shared) bind(C,name='lbfast_fused_lb_setup') result(ierr)
          import :: c_int

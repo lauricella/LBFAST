@@ -5,7 +5,9 @@
      lbfast_backend_status_text appends to the text of a status (lbfast_halo_cuda.cu holds it).
    - lbfast_ctx_attach: a halo exchange created from a context registers itself (delta +1) and
      deregisters at its destruction (-1); lbfast_ctx_destroy refuses while any is registered, so
-     the context always outlives the exchanges that use its stream and fields. */
+     the context always outlives the exchanges that use its stream and fields.
+   - lbfast_device_selected: the device selected through lbfast_device_select, or -1 before any
+     selection (lbfast_device_cuda.cu holds it); lbfast_ctx_create refuses another device. */
 #ifndef LBFAST_CTX_CUDA_H
 #define LBFAST_CTX_CUDA_H
 
@@ -17,6 +19,7 @@ extern "C" {
 
 void lbfast_backend_set_detail(const char *text);
 int lbfast_ctx_attach(intptr_t ctx, int delta);
+int lbfast_device_selected(void);
 
 #ifdef __cplusplus
 }

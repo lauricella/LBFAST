@@ -207,6 +207,10 @@ extern "C" int lbfast_ctx_create(const lbfast_ctx_desc *desc, intptr_t *ctx)
     return fail(cudaErrorInvalidValue, "device fields: lbfast_ctx_create needs a descriptor and a handle");
   char msg[400];
   if (!check_desc(desc, msg, sizeof(msg))) return fail(cudaErrorInvalidValue, "context descriptor: %s", msg);
+  const int sel = lbfast_device_selected();
+  if (sel >= 0 && desc->device != sel)
+    return fail(cudaErrorInvalidDevice, "device fields: a context on GPU %d, but GPU %d is the one selected for "
+                "this process (lbfast_device_select)", desc->device, sel);
   cudaError_t err = cudaSetDevice(desc->device);
   if (err != cudaSuccess) return fail_rt(err, "device fields: cudaSetDevice(%d)", desc->device);
   int dev = -1;

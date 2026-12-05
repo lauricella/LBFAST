@@ -49,6 +49,70 @@ int lbfast_backend_versions(int *compiled_version, int *runtime_version);
    a terminating zero (a Fortran character variable). */
 int lbfast_backend_status_text(int status, char *text, int length);
 
+/* ------------------------------------------------------------------------------------------------
+   Devices (docs/CUDA_CPP_BACKEND.md, "Devices"), independent of any context.
+
+   The Fortran code keeps the policy that assigns a GPU to each MPI rank (mpi_module.f90,
+   start_mpi: device mod(node_rank, ndev)) and asks the backend to count, select and describe the
+   devices. Devices are numbered 0..count-1 among those visible to the process (for CUDA after
+   CUDA_VISIBLE_DEVICES); uuid and the PCI address identify the physical GPU.
+
+   GPU contexts. lbfast_device_count, lbfast_device_query and lbfast_device_driver_mapped create no
+   GPU context; lbfast_device_select makes a device current and creates its context (for CUDA the
+   primary context: cudaSetDevice initializes it since CUDA 12.0). lbfast_device_current and
+   lbfast_device_memory need that selection and refuse before it, so that no query can create a
+   context on another device (the current device of a runtime is 0 until a device is selected).
+   Once a device is selected, lbfast_ctx_create refuses any other device. lbfast_device_contexts
+   reports which devices have an active context in the process, without creating one.
+
+   Errors: as the other functions; a device outside 0..count-1, a null pointer or a structure of
+   another size are refused with a message, and no pending error of the GPU runtime is left. */
+
+#define LBFAST_DEVICE_NAME_LEN 256
+#define LBFAST_DEVICE_UUID_LEN 48
+#define LBFAST_DEVICE_VENDOR_LEN 32
+
+typedef struct {
+  int struct_bytes;                   /* sizeof(lbfast_device_info) as the caller sees it */
+  int device;                         /* ordinal among the visible devices */
+  int pci_domain, pci_bus, pci_device;
+  int cc_major, cc_minor;             /* compute capability */
+  int multiprocessors, warp_size, max_threads_per_block, regs_per_block;
+  int max_threads_dim[3], max_grid_size[3];
+  int clock_khz, l2_cache_bytes, max_threads_per_multiprocessor;
+  int ecc, unified_addressing, integrated, can_map_host, concurrent_copy; /* 0 or 1 */
+  int driver_version, runtime_version; /* for CUDA: cudaDriverGetVersion, cudaRuntimeGetVersion */
+  int reserved;                       /* 0; keeps the 64-bit members aligned */
+  int64_t total_memory, shared_per_block, shared_per_block_optin, const_memory, texture_alignment;
+  char name[LBFAST_DEVICE_NAME_LEN];     /* zero-terminated */
+  char uuid[LBFAST_DEVICE_UUID_LEN];     /* zero-terminated, the text form of nvidia-smi: GPU-xxxxxxxx-... */
+  char vendor[LBFAST_DEVICE_VENDOR_LEN]; /* zero-terminated */
+} lbfast_device_info;
+
+/* Number of visible devices; no device is a success with *count = 0. Creates no context. */
+int lbfast_device_count(int *count);
+
+/* Makes device current (and creates its context) and records it as the selected device. */
+int lbfast_device_select(int device);
+
+/* The current device, which must be the selected one; refused before lbfast_device_select. */
+int lbfast_device_current(int *device);
+
+/* Description of a device (info->struct_bytes set by the caller). Creates no context. */
+int lbfast_device_query(int device, lbfast_device_info *info);
+
+/* Free and total memory of the selected device; refused before lbfast_device_select. */
+int lbfast_device_memory(int64_t *free_bytes, int64_t *total_bytes);
+
+/* Diagnostics of the binding. active[d] = 1 if device d (d < n) has an active context in the process
+   (for CUDA its primary context), 0 otherwise; creates no context. */
+int lbfast_device_contexts(int n, int *active);
+
+/* *mapped = 1 if the GPU driver library (for CUDA libcuda.so) is already mapped in the process, 0
+   otherwise; calls nothing of the GPU runtime, so it can tell whether another library (MPI) loaded
+   the driver before the backend did. */
+int lbfast_device_driver_mapped(int *mapped);
+
 /* Once, before the first launch: allows nbytes_shared bytes of dynamic shared memory per block for
    the fused kernel and prefers the largest shared-memory carveout (as fused_LB_cuda does for the
    CUDA Fortran kernel). Fails when the GPU cannot provide the memory. */
@@ -261,7 +325,7 @@ typedef struct {
 } lbfast_ctx_desc;
 
 /* Creates a context (desc checked against the build and against itself, the GPU desc->device made
-   current); *ctx is 0 on failure. */
+   current; refused if lbfast_device_select selected another GPU); *ctx is 0 on failure. */
 int lbfast_ctx_create(const lbfast_ctx_desc *desc, intptr_t *ctx);
 
 /* Waits for the work of the context and frees every field, the context and its own stream;
