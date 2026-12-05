@@ -71,12 +71,11 @@ module integrator_module
 #ifdef TWOCOMPONENT
    use lb_cuda_driver, only : phase_link_closure_cuda
 #endif
-#elif defined(LBFAST_CUDA_FORTRAN)
-   ! without OpenACC (the C++ backend): the wrapper of the fused step, which calls the backend
-   use lb_cuda_driver, only : fused_lb_cuda
 #endif
-#if defined(LBFAST_CUDA_FORTRAN) && defined(LBFAST_CUDA_CPP)
-   use lb_cuda_driver, only : cuda_cpp_probe
+#ifdef LBFAST_CUDA_CPP
+   ! the step of the fused kernel and the interface probe of the C++ backend, in standard Fortran
+   ! (backend_driver_module.f90), under the names the calls use
+   use backend_driver, only : fused_lb_cuda=>fused_LB_backend,cuda_cpp_probe
 #endif
 #ifdef LBFAST_CUDA_CPP
    ! C++ backend: the halo exchange of the moments goes through backend_halo_module.f90, which runs

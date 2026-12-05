@@ -33,7 +33,10 @@ program threadsafeLB
 #ifdef _OPENACC
    use openacc
 #endif
-#ifdef LBFAST_CUDA_FORTRAN
+#if defined(LBFAST_CUDA_CPP)
+   ! tile checks and number of array blocks of the C++ backend, in standard Fortran
+   use backend_driver, only : setup_cuda=>setup_tiles
+#elif defined(LBFAST_CUDA_FORTRAN)
    ! tile checks, launch configuration and number of array blocks of the GPU build
    use lb_cuda_driver, only : setup_cuda
 #endif

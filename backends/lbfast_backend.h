@@ -133,6 +133,10 @@ int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfields_in, float
    hfields_out, forces (0 before the first launch). */
 int lbfast_fused_lb_last_pointers(intptr_t addresses[4]);
 
+/* omega, fx, fy, fz received by the last lbfast_fused_lb_launch, as the kernel received them (0
+   before the first launch): the interface probe prints their bits. */
+int lbfast_fused_lb_last_scalars(float scalars[4]);
+
 /* Interoperability checks (the probe of lb_cuda_driver_module.f90). */
 
 /* Address value, memory type (CUDA: cudaMemoryType, 2 = device) and device ordinal of a pointer

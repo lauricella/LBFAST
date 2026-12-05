@@ -184,6 +184,13 @@ module backend_interface
          integer(c_int) :: ierr
       end function lbfast_fused_lb_last_pointers
 
+      function lbfast_fused_lb_last_scalars(scalars) bind(C,name='lbfast_fused_lb_last_scalars') &
+       result(ierr)
+         import :: c_int,c_float
+         real(c_float), dimension(4) :: scalars
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_last_scalars
+
       function lbfast_backend_pointer_info(pointer,address,memory_type,device) &
        bind(C,name='lbfast_backend_pointer_info') result(ierr)
          import :: c_int,c_intptr_t

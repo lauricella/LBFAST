@@ -310,6 +310,8 @@ __global__ void probe_write_kernel(store_t *field, int nfields, int8_t *isfluid,
 
 /* addresses received by the last launch: isfluid, hfields_in, hfields_out, forces */
 static intptr_t last_pointers[4] = {0, 0, 0, 0};
+/* omega, fx, fy, fz received by the last launch (lbfast_fused_lb_last_scalars) */
+static float last_scalars[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 /* the pointers of the first launch are checked to be device memory of the current device */
 static bool pointers_checked = false;
 
@@ -357,6 +359,10 @@ extern "C" int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfield
   last_pointers[1] = reinterpret_cast<intptr_t>(hfields_in);
   last_pointers[2] = reinterpret_cast<intptr_t>(hfields_out);
   last_pointers[3] = reinterpret_cast<intptr_t>(forces);
+  last_scalars[0] = omega;
+  last_scalars[1] = fx;
+  last_scalars[2] = fy;
+  last_scalars[3] = fz;
   /* the launch configuration must be the one the kernel is written for: one block per interior
      tile, one thread per node of the tile */
   if (blockx != TILE_DIMx || blocky != TILE_DIMy || blockz != TILE_DIMz ||
@@ -381,6 +387,12 @@ extern "C" int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfield
 extern "C" int lbfast_fused_lb_last_pointers(intptr_t addresses[4])
 {
   for (int n = 0; n < 4; ++n) addresses[n] = last_pointers[n];
+  return 0;
+}
+
+extern "C" int lbfast_fused_lb_last_scalars(float scalars[4])
+{
+  for (int n = 0; n < 4; ++n) scalars[n] = last_scalars[n];
   return 0;
 }
 
