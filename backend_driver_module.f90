@@ -180,12 +180,15 @@ contains
       write (iu,902) "Total Const Memory: " ,info%const_memory," bytes"
       write (iu,905) "Compute Capability Revision: ",info%cc_major,info%cc_minor
       write (iu,902) "TextureAlignment: "   ,info%texture_alignment," bytes"
-      write (iu,906) "deviceOverlap: "      ,info%concurrent_copy/=0
+      ! the five properties below are 0 or 1; printDeviceProperties of the default build writes the
+      ! integers of cudaDeviceProp with an L edit descriptor, which nvfortran prints as the integer:
+      ! i0 gives the same text with every compiler
+      write (iu,900) "deviceOverlap: "      ,info%concurrent_copy
       write (iu,900) "multiProcessorCount: ",info%multiprocessors
-      write (iu,906) "integrated: "         ,info%integrated/=0
-      write (iu,906) "canMapHostMemory: "   ,info%can_map_host/=0
-      write (iu,906) "ECCEnabled: "         ,info%ecc/=0
-      write (iu,906) "UnifiedAddressing: "  ,info%unified_addressing/=0
+      write (iu,900) "integrated: "         ,info%integrated
+      write (iu,900) "canMapHostMemory: "   ,info%can_map_host
+      write (iu,900) "ECCEnabled: "         ,info%ecc
+      write (iu,900) "UnifiedAddressing: "  ,info%unified_addressing
       write (iu,900) "L2 Cache Size: "      ,info%l2_cache_bytes
       write (iu,900) "maxThreadsPerSMP: "   ,info%max_threads_per_multiprocessor
 
@@ -199,7 +202,6 @@ contains
       903 format (a,f16.8,a)
       904 format (a,2(i0,1x,'x',1x),i0)
       905 format (a,i0,'.',i0)
-      906 format (a,l1)
       907 format (a)
 
    end subroutine print_device_properties
