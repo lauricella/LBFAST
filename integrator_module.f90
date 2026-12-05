@@ -58,7 +58,7 @@ module integrator_module
    use lb_cuda_driver, only : phase_link_closure_cuda
 #endif
 #ifdef LBFAST_CUDA_CPP
-   use lb_cuda_driver, only : cuda_cpp_probe
+   use lb_cuda_driver, only : cuda_cpp_probe,cuda_cpp_default_stream
 #endif
 #endif
 #ifdef LBFAST_CUDA_CPP
@@ -68,6 +68,8 @@ module integrator_module
    use backend_halo, only : exchange_hfields_sendrecv=>halo_hfields_sendrecv, &
            exchange_hfields_intpbc=>halo_hfields_intpbc,exchange_hfields_wait=>halo_hfields_wait, &
            halo_hfields_setup,halo_hfields_finalize,halo_hfields_probe
+   ! the device fields belong to a context of the backend (backend_fields_module.f90)
+   use backend_fields, only : fields_setup,fields_finalize,fields_loop_mark
 #endif
    use profiling_m,   only : timer_init,itime_start, &
       startPreprocessingTime,print_timing_partial, &
@@ -125,13 +127,24 @@ contains
       ! OpenACC data region for the whole run: the arrays in copy() are copied to the GPU here and
       ! back to the host at the end of the region; the MPI buffers in create() are allocated on the
       ! GPU without a copy. Kernels and halo exchanges work on the device copies.
+#ifdef LBFAST_CUDA_CPP
+      ! C++ backend: hfields_flip, hfields_flop, isfluid and forces are not in the region; their
+      ! device allocations belong to the backend context, created here (backend_fields_module.f90)
+      call fields_setup(cuda_cpp_default_stream())
+      !$acc data copy(step,lx,ly,lz,nx,ny,nz,coords,myoffset,myrank, &
+#else
       !$acc data copy(step,lx,ly,lz,nx,ny,nz,coords,myoffset,isfluid,myrank, &
+#endif
       !$acc& rhoprint,velprint,radius,width,center,iprobe,jprobe,kprobe,wettab_r,wettab_b, &
 	  !$acc& tau1,visc1,rho_r,rho_b,invrho_r,invrho_b,omega,arr_3d, &
       !$acc& intpbc_dir,num_links_pops,links_pops,f_datampi,uwall,udotc,uu, &
       !$acc& f_send_extr,f_recv_extr,openbc,openbc_type_x,openbc_type_y,openbc_type_z, &
       !$acc& ntothfields,ntotphifields,ntotauxfields,ntotlocauxfields,ntotforces, &
+#ifdef LBFAST_CUDA_CPP
+      !$acc& auxfields,locauxfields, &
+#else
       !$acc& hfields_flip,hfields_flop,auxfields,locauxfields,forces, &
+#endif
       !$acc& nblocks,nxblock,nxyblock,openbc_press_x,openbc_press_y,openbc_press_z, &
       !$acc& openbc_u_x,openbc_u_y,openbc_u_z,openbc_v_x,openbc_v_y,openbc_v_z, &
       !$acc& openbc_w_x,openbc_w_y,openbc_w_z, &
@@ -387,6 +400,10 @@ contains
       ! global step of the state in the flip buffers (0, or the step of the restart file)
       step=step0
       !$acc update device(step)
+#ifdef LBFAST_CUDA_CPP
+      ! transfers of the device fields from here to the end of the loop: those of the time steps
+      call fields_loop_mark(1)
+#endif
       !--------------------------------------------------------------------------------------------
       ! Time loop. Each iteration performs two time steps with double buffering:
       !  - FLIP half (odd step): the kernels read hfields_flip and phifields_flip, and the new
@@ -1122,6 +1139,9 @@ contains
 	 
       enddo
 110   continue      
+#ifdef LBFAST_CUDA_CPP
+      call fields_loop_mark(2)
+#endif
       ts2=current_time()
 #if defined(_NVML) && !defined(GETPOWER)      
       ierrc=get_gpu_energy_mJ_u64(mydev_c,energy_2)
@@ -1167,8 +1187,10 @@ contains
       call close_benchmark(142) 
 #endif
 #ifdef LBFAST_CUDA_CPP
-      ! release of the halo exchange of the backend: every MPI request has been completed
+      ! release of the halo exchange of the backend: every MPI request has been completed; then
+      ! of the context of the device fields, which the exchange uses
       call halo_hfields_finalize
+      call fields_finalize
 #endif
       !$wait
       !$acc end data

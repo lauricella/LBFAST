@@ -18,15 +18,16 @@ LBFAST_NVML_F_SOURCES = nvml_interface_module.f90
 # inter-module dependencies and compiles them in this order. Files named
 # lb_cuda_*.f90 are CUDA Fortran and get LBFAST_CUDAFLAGS on top of the
 # common flags; the others get -DMPI in MPI builds. backend_interface_module.f90
-# (bind(C) interfaces of the C++ backend) and backend_halo_module.f90 (halo
-# exchange of the moments through it) are empty modules unless
-# LBFAST_BACKEND=cuda_cpp.
+# (bind(C) interfaces of the C++ backend), backend_fields_module.f90 (device
+# fields owned by its context) and backend_halo_module.f90 (halo exchange of
+# the moments through it) are empty modules unless LBFAST_BACKEND=cuda_cpp.
 LBFAST_F_SOURCES = vars_module.f90 backend_interface_module.f90 \
 	mpi_module.f90 profiling_m.f90 \
 	lb_cuda_vars_module.f90 lb_cuda_auxfields_module.f90 \
 	lb_cuda_repulsive_module.f90 lb_cuda_moments_module.f90 \
 	lb_cuda_fused_module.f90 lb_cuda_update_phi_module.f90 \
-	lb_cuda_boundary_module.f90 lb_cuda_driver_module.f90 \
+	lb_cuda_boundary_module.f90 backend_fields_module.f90 \
+	lb_cuda_driver_module.f90 \
 	backend_halo_module.f90 \
 	boundary_cds_module.f90 statistics.f90 init_conditions_module.f90 \
 	print_module.f90 allocate_module.f90 integrator_module.f90 LBFAST.f90
