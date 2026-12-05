@@ -1775,8 +1775,8 @@ contains
 
 #ifdef LBFAST_CUDA_CPP
    ! Stream of the C++ backend: the default stream of CUDA Fortran, on which fused_LB_cuda launches
-   ! the fused kernel; the halo exchange of the backend (backend_halo_module.f90) works on the same
-   ! stream, so that its kernels and the fused kernel are ordered within it.
+   ! the fused kernel; the halo exchange of the backend (backend_halo_module.f90) uses it too. No
+   ! ordering within the stream is relied upon: every caller waits for the device or the stream.
    function cuda_cpp_default_stream() result(stream)
       integer(c_intptr_t) :: stream
       stream=int(cudaforGetDefaultStream(),kind=c_intptr_t)

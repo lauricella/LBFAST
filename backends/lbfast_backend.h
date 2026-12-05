@@ -110,18 +110,28 @@ int lbfast_backend_probe_write(int what, float *field, int nfields, int8_t *isfl
 
    Lifetime and validity. lbfast_halo_create allocates the buffers once; they are never moved or
    resized, so the addresses given by lbfast_halo_segment stay valid until lbfast_halo_destroy,
-   which may be called only when no MPI request on them is pending. A buffer of location 1 is
-   device memory of the GPU desc->device and needs a GPU-aware MPI library; location 2 would be
-   host memory staged by the backend (not used by the CUDA backend).
+   which may be called only when no MPI request on them is pending. A failed lbfast_halo_create
+   leaves no allocation behind (the handle stays 0); every other function refuses a null handle,
+   and lbfast_halo_destroy of a null handle does nothing. A buffer of location 1 is device memory
+   of the GPU desc->device and needs a GPU-aware MPI library; location 2 would be host memory
+   staged by the backend (not used by the CUDA backend).
 
    Stream and completion. All the GPU work of a handle runs on the stream given at creation, in
    the order of the calls. lbfast_halo_pack, lbfast_halo_periodic and lbfast_halo_unpack enqueue
    work and return; lbfast_halo_send_ready and lbfast_halo_synchronize block the caller until it is
-   complete. MPI does not see streams: the send buffer may be passed to MPI_Isend only after
+   complete. The backend orders its work only within that stream: it does not wait for any other
+   stream or OpenACC queue, nothing else waits for it, and nothing relies on the implicit
+   synchronization of a legacy default stream (a non-blocking stream works the same). The caller
+   therefore guarantees, by waiting on the host:
+   - before lbfast_halo_pack, lbfast_halo_periodic or lbfast_halo_unpack, that all the work that
+     writes the field (any CUDA stream, OpenACC queue or other runtime) is complete;
+   - from such a call until lbfast_halo_synchronize (lbfast_halo_send_ready after a packing) has
+     returned, that no other work reads or writes the field or the buffers: the halo written by
+     the periodic copies and by the unpacking is read only after lbfast_halo_synchronize.
+   MPI does not see streams: the send buffer may be passed to MPI_Isend only after
    lbfast_halo_send_ready; the receive buffer may be unpacked only after MPI_Waitall has completed
    its requests; it may be posted again to MPI_Irecv, and the send buffer packed again, only after
-   the previous unpack (respectively MPI_Waitall on the sends) has completed. The field passed to
-   these functions must not be written by other work (OpenACC or CUDA) while they run on it.
+   the previous unpack (respectively MPI_Waitall on the sends) has completed.
 
    Checks. lbfast_halo_create refuses a descriptor whose size differs from this structure, whose
    boxes are not the interior layer (send) and the first halo layer (receive, periodic copy) of
@@ -153,7 +163,7 @@ typedef struct {
 
 /* Creates the exchange of desc (checked, see above) and allocates its buffers, zeroed; the
    descriptor is copied, so the caller may discard it. stream: as for the launch functions.
-   *handle identifies the exchange. */
+   *handle identifies the exchange; on failure it is 0 and nothing stays allocated. */
 int lbfast_halo_create(const lbfast_halo_desc *desc, intptr_t stream, intptr_t *handle);
 
 /* Memory MPI reads and writes: 1 = device memory, 2 = host memory staged by the backend. */
@@ -179,7 +189,8 @@ int lbfast_halo_unpack(intptr_t handle, void *field);
 /* Returns when all the work enqueued on the handle is complete. */
 int lbfast_halo_synchronize(intptr_t handle);
 
-/* Waits for the work of the handle and frees it; no MPI request may be pending on its buffers. */
+/* Waits for the work of the handle and frees it; no MPI request may be pending on its buffers.
+   A null handle does nothing. */
 int lbfast_halo_destroy(intptr_t handle);
 
 /* Tests only (the halo probe and the poisoning of backend_halo_module.f90). Regions: 1 the first

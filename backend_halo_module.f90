@@ -27,14 +27,22 @@
 !             MPI_Isend/MPI_Irecv for l = 1..26;
 !   intpbc    the periodic copies are enqueued and waited for;
 !   wait      MPI_Waitall on all the requests, then the unpacks are enqueued and waited for.
-!   Every routine returns with its GPU work complete, as the synchronous OpenACC regions of the
-!   other path do, so the OpenACC constructs and CUDA Fortran launches that follow never run at the
-!   same time as backend work on the same array, whatever CUDA stream the OpenACC queue uses. The
-!   receive buffer is posted again only after the unpack of the previous exchange has completed
-!   and the send buffer packed again only after MPI_Waitall; halo_hfields_finalize frees the
-!   buffers after the last MPI_Waitall and before MPI_Finalize. The moments stay in the OpenACC
-!   data region of the integrator: their device addresses reach the backend through host_data
-!   use_device at every call, nothing is copied through the host.
+!   The backend does not wait for other streams, so the ordering with OpenACC and CUDA Fortran
+!   rests on host waits on both sides, never on the stream the OpenACC queue uses or on the
+!   implicit synchronization of the default CUDA stream:
+!   - before the backend reads or writes the moments, the work that wrote them is complete: they
+!     are written only by the fused kernel (fused_LB_cuda waits for the device after the launch)
+!     and by synchronous OpenACC constructs (the code has no async clause);
+!   - before anything else reads the halo or the interior again, the backend work is complete:
+!     every routine of this module returns only after lbfast_halo_send_ready or
+!     lbfast_halo_synchronize.
+!   A backend exchange is pending from the end of backend_sendrecv to the MPI_Waitall of
+!   backend_wait (lpending): a second start, a completion without a start or a release while it
+!   is pending stops the run, so the receive buffer is posted again only after the unpack of the
+!   previous exchange has completed and the send buffer packed again only after MPI_Waitall;
+!   halo_hfields_finalize frees the buffers after the last MPI_Waitall and before MPI_Finalize.
+!   The moments stay in the OpenACC data region of the integrator: their device addresses reach
+!   the backend through host_data use_device at every call, nothing is copied through the host.
 !
 ! Environment variables, read once by halo_hfields_setup on every rank; every rank must set the
 ! same values (checked with MPI_Allreduce, a difference stops the run). Without the diagnostic
@@ -89,8 +97,10 @@ module backend_halo
    integer(c_intptr_t), save :: hb=0
    type(c_ptr), save :: send_seg(26),recv_seg(26)
    integer, save :: nsend=0,nrecv=0,nperiodic=0
-   ! requests of the exchange in progress (backend path) and their statuses
+   ! requests of the exchange in progress (backend path) and their statuses; lpending: an exchange
+   ! started by backend_sendrecv whose requests MPI_Waitall has not completed yet
    integer, save :: hreqs(2*26),nhreqs=0
+   logical, save :: lpending=.false.
 #ifdef MPI
    integer, save :: hstatus(MPI_STATUS_SIZE,2*26)
 #endif
@@ -128,6 +138,7 @@ contains
        'LBFAST_CUDA_CPP_HALO_PROBE','LBFAST_CUDA_CPP_HALO_POISON','LBFAST_CUDA_CPP_HALO_ORDER']
       character(len=300) :: msg
 
+      if(lsetup)call doerror(6,'ERROR: halo_hfields_setup called twice')
       ! the same settings on every rank: the paths and hooks contain collective operations
       codes(1)=env_choice(names(1),[character(len=8) :: 'backend','openacc'])
       codes(2)=env_choice(names(2),[character(len=8) :: '0','1'])
@@ -195,29 +206,41 @@ contains
       nrecv=count(lrecv_dir(1:nlinksmpi))
       nperiodic=count(lintpbc_dir(1:nlinksmpi))
 
+      ! a failed lbfast_halo_create leaves nothing allocated; a failure after it releases the
+      ! exchange before the run stops (setup_release; no MPI request exists yet)
       istat=lbfast_halo_create(desc,cuda_cpp_default_stream(),hb)
       if(istat/=0)call fail_status('lbfast_halo_create',istat)
       istat=lbfast_halo_buffer_location(hb,location)
-      if(istat/=0)call fail_status('lbfast_halo_buffer_location',istat)
-      if(location/=1)call doerror(6,'ERROR: the halo exchange of the backend needs buffers in '// &
-       'device memory (GPU-aware MPI); host-staged buffers are not supported yet')
+      if(istat/=0)call fail_status('lbfast_halo_buffer_location',istat,release=.true.)
+      if(location/=1)then
+         call setup_release()
+         call doerror(6,'ERROR: the halo exchange of the backend needs buffers in '// &
+          'device memory (GPU-aware MPI); host-staged buffers are not supported yet')
+      endif
       do l=1,nlinksmpi
          send_seg(l)=c_null_ptr
          recv_seg(l)=c_null_ptr
          if(lsend_dir(l))then
             istat=lbfast_halo_segment(hb,0_c_int,int(l,c_int),send_seg(l),cnt)
-            if(istat/=0)call fail_status('lbfast_halo_segment',istat)
-            if(cnt/=b_num_extr(l))call doerror(6,'ERROR: send segment of the halo exchange '// &
-             'with a size different from b_num_extr')
+            if(istat/=0)call fail_status('lbfast_halo_segment',istat,release=.true.)
+            if(cnt/=b_num_extr(l))then
+               call setup_release()
+               call doerror(6,'ERROR: send segment of the halo exchange with a size '// &
+                'different from b_num_extr')
+            endif
          endif
          if(lrecv_dir(l))then
             istat=lbfast_halo_segment(hb,1_c_int,int(l,c_int),recv_seg(l),cnt)
-            if(istat/=0)call fail_status('lbfast_halo_segment',istat)
-            if(cnt/=b_num_extr(l))call doerror(6,'ERROR: receive segment of the halo exchange '// &
-             'with a size different from b_num_extr')
+            if(istat/=0)call fail_status('lbfast_halo_segment',istat,release=.true.)
+            if(cnt/=b_num_extr(l))then
+               call setup_release()
+               call doerror(6,'ERROR: receive segment of the halo exchange with a size '// &
+                'different from b_num_extr')
+            endif
          endif
       enddo
       nhreqs=0
+      lpending=.false.
       lsetup=.true.
 
       if(myrank==0)then
@@ -246,8 +269,8 @@ contains
       integer(c_int) :: istat
 
       if(.not. lsetup)return
-      if(nhreqs/=0)call doerror(6,'ERROR: halo exchange of the moments finalized with MPI '// &
-       'requests pending')
+      if(lpending .or. nhreqs/=0)call doerror(6,'ERROR: halo exchange of the moments finalized '// &
+       'with MPI requests pending')
       if(myrank==0 .and. lpoison_before)then
          write(6,'(a,i0,a)')'C++ CUDA backend: halo poisoning before the exchange: ',npoison_before, &
           ' exchanges, every node of the first halo layer written by each (rank 0)'
@@ -283,6 +306,7 @@ contains
 
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
 
+      if(.not. lsetup)call doerror(6,'ERROR: halo exchange of the moments used before halo_hfields_setup')
       if(lserial)return
       call do_periodic(hfields_s,ipath)
 
@@ -293,6 +317,7 @@ contains
 
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
 
+      if(.not. lsetup)call doerror(6,'ERROR: halo exchange of the moments used before halo_hfields_setup')
       if(ipath==path_openacc)then
          call exchange_hfields_wait(hfields_s)
       else
@@ -316,6 +341,9 @@ contains
       integer :: l,ll,mm,ierr
       integer(c_int) :: istat
 
+      ! the buffers of the previous exchange are reused only after its MPI_Waitall
+      if(lpending)call doerror(6,'ERROR: halo exchange of the moments started again before '// &
+       'MPI_Waitall completed the previous one')
 #ifdef MPI
       if(nsend>0)then
          !$acc host_data use_device(hfields_s)
@@ -341,6 +369,7 @@ contains
       enddo
       nhreqs=mm
 #endif
+      lpending=.true.
 
    end subroutine backend_sendrecv
 
@@ -353,6 +382,8 @@ contains
       integer :: ierr
       integer(c_int) :: istat
 
+      if(.not. lpending)call doerror(6,'ERROR: completion of a halo exchange of the moments '// &
+       'that was not started')
 #ifdef MPI
       ! a status array, as exchange_hfields_wait passes, rather than MPI_STATUSES_IGNORE: under the
       ! MPI trace of Nsight Systems 2024.1 (nsys -t mpi) a Fortran MPI_Waitall with
@@ -364,6 +395,7 @@ contains
       !$acc wait
       if(ierr/=MPI_SUCCESS)call doerror(6,'ERROR in the halo exchange of the moments (MPI_Waitall)')
       nhreqs=0
+      lpending=.false.
       if(nrecv>0)then
          !$acc host_data use_device(hfields_s)
          istat=lbfast_halo_unpack(hb,hfields_s)
@@ -372,6 +404,8 @@ contains
          istat=lbfast_halo_synchronize(hb)
          if(istat/=0)call fail_status('lbfast_halo_synchronize (unpack)',istat)
       endif
+#else
+      lpending=.false.
 #endif
 
    end subroutine backend_wait
@@ -663,17 +697,29 @@ contains
       enddo
    end function env_choice
 
-   ! Stops the run with the text of a backend status
-   subroutine fail_status(what,status)
+   ! Stops the run with the text of a backend status; release: a failure of halo_hfields_setup
+   ! after lbfast_halo_create, the exchange is released first (its text is taken before)
+   subroutine fail_status(what,status,release)
       character(len=*), intent(in) :: what
       integer(c_int), intent(in) :: status
+      logical, intent(in), optional :: release
       character(len=400) :: text
       character(len=600) :: msg
       integer(c_int) :: ierr
       ierr=lbfast_backend_status_text(status,text,int(len(text),c_int))
       write(msg,'(a,i0,4a)')'ERROR: rank ',myrank,': ',what,' failed: ',trim(text)
+      if(present(release))then
+         if(release)call setup_release()
+      endif
       call doerror(6,trim(msg))
    end subroutine fail_status
+
+   ! Releases the exchange during a failed halo_hfields_setup (no MPI request has been posted)
+   subroutine setup_release()
+      integer(c_int) :: istat
+      if(hb/=0)istat=lbfast_halo_destroy(hb)
+      hb=0
+   end subroutine setup_release
 #endif
 
 end module backend_halo
