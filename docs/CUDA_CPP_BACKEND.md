@@ -389,7 +389,9 @@ the even step 200 and to the odd step 199 (time-limit exits), within the new
 build, from files of `61fbe19` (`cuda_cpp`) and the reverse: all exact,
 restart file and `taylorgreen.dat` byte-identical to the uninterrupted runs of
 both builds and to the same procedure on `61fbe19`; the switch between the
-backends is refused (X4c) with the run directory unchanged.
+backends is refused (X4c) with the run directory unchanged. Time-limit exits
+after an even number of steps (in the FLOP half), also from the odd checkpoint
+105, are covered by job 1371734: 516 comparisons, all byte-identical.
 
 ## Performance
 
@@ -781,6 +783,10 @@ Not explained by this step; none of them changes the results.
   path under `nsys -t mpi` disappeared with a status array (commit `e13c673`);
   that the trace wrapper writes statuses into the sentinel is the likely
   cause, not a proven one.
+- **Halo exchange at one rank since step 3.** The 26 periodic copies take 5
+  to 7 us more per call (+1.2 to +1.7 %, every round of two jobs): about two
+  thirds appear with the device fields of the context, the rest with its
+  stream (performance of the [Device fields](#device-fields)). Not optimized.
 
 ## Device fields
 
@@ -917,15 +923,19 @@ configured as for a `cuda_cpp` build (the tests include it).
 
 Taylor-Green D3Q19 single precision, NVIDIA A30, NVHPC 24.3, against `61fbe19`
 built with `LBFAST_BACKEND=cuda_cpp` (the baseline: the same kernels and halo
-exchange, device fields of OpenACC). Final commit `e48c887`; the jobs of the
-default build ran on `6385250`, whose default build has the same code (its
-preprocessed sources differ only in two `__LINE__` values inside comments).
+exchange, device fields of OpenACC). Final code commit `e48c887`; the jobs of
+the final review ran on `908d330`, which adds documentation and comments only;
+the jobs of the default build ran on `6385250`, whose default build has the
+same code (its preprocessed sources differ only in two `__LINE__` values inside
+comments).
 
 | Test | Cases | Result | Job |
 |---|---|---|---|
 | Moments against the baseline | the eight decompositions of one node (1, `1x1x2`, `2x1x1`, `1x2x1`, `2x2x1`, `2x1x2`, `1x2x2`, `1x1x4`); after steps 1-2, 9-10 (with and without body force) and 1999-2000, and the energy history; `256^3`, 2000 steps, at 1 rank and `1x1x2`; the serial build; every decomposition against one rank | identical bit for bit, 54 comparisons | 1371722 |
 | Two nodes | 8 ranks (`2x2x2`, `1x1x8`), and 4 ranks two per node on free GPUs (`2x2x1`, `1x1x4`); 10 and 2000 steps; halo and fields probes; poisoning | identical; probes PASS | 1371730 |
 | Restart | see [Restart](#restart) | exact, byte-identical, 468 comparisons | 1371723 |
+| Restart with time-limit exits after an even and an odd number of steps | first legs stopped by the time limit at step 104 (FLOP half) and 105 (FLIP half), and at 104 by `nsteps`; second legs stopped by the time limit after 96 and 95 steps from 104, after 95 and 94 steps from 105; `lrestart_full` on and off; 1 rank, `1x1x2`, `2x2x1`; within each build and crossed with the baseline | exact, byte-identical to the uninterrupted runs of both builds and to the same procedure on the baseline, 516 comparisons; the time-limit exit at 104 writes the file of the normal end at 104 | 1371734 |
+| `lreadinit` | `rho.raw` (p*), `u.raw`, `v.raw`, `w.raw` of a perturbed Taylor-Green field, 20 steps with body force; 1 rank, `1x1x2`, `2x2x1` | moments, `taylorgreen.dat` and frame 0 identical to the baseline (and the default build to its baseline); frame 0 equal to the input files; the run differs from the one without `lreadinit` | 1371735 |
 | Output, byte for byte against the baseline | 3D frames (`.raw` with `.xdmf`; `.vti` at one rank only: on two ranks the parallel VTK writer stops in `MPI_Type_free` with both backends, already at `61fbe19`), 2D planes along x, y, z, the `isfluid` frame, `taylorgreen.dat`, `taylorgreen_theory.dat`, the probe lines; frames at odd and even steps; `stepskip` 1 and 2; with and without body force; `lprint` off; continued runs from even and odd checkpoints (frame numbers continue, files identical to the uninterrupted run); 1 rank, `1x1x2`, `2x2x1`; the same for the default build against `61fbe19` | every file identical, 48 comparisons; the line of the steps executed identical | 1371731 |
 | Body force | `64^3`, force (1.0e-5, -0.7e-5, 0.4e-5), mean velocity of the 3D frames of steps 3 to 18 (the frame of step 0 precedes the first moment update); zero force | slope of the mean velocity over the force 0.99997, 1.00000, 1.00000 (x, y, z), mean velocity at step 18 equal to 17.5 times the force; below 1e-12 without force; the baseline and the CUDA Fortran build give the same means | 1371733 |
 | `lprint` off | `64^3`, 20 steps, 1 rank and `1x1x2` | moment arrays of the last two steps and mask identical to the run with output (the restart file differs only in its frame counters), and to the baseline; no frame written | 1371733 |
@@ -934,6 +944,8 @@ preprocessed sources differ only in two `__LINE__` values inside comments).
 | Selection and scope | `LBFAST_CUDA_CPP_HALOS=openacc`, invalid values, different settings on the ranks; `isfluid.raw` with one solid node (a build without `DOBENCHMARK`), 1 rank and `1x1x2` | stopped at start-up with a message; the same build runs with an all-fluid `isfluid.raw` | 1371721 |
 | Commits C1 to C9 | each one built in both backends, 10 steps at 1 rank and `1x1x2` | identical to the baseline of its backend | 1371724 |
 | `compute-sanitizer` | `memcheck` at `1x1x2` and `2x2x1`, with and without the probes; `initcheck` at 1 rank and `1x1x2`, this branch and the baseline | `memcheck`: only the 4 reports per rank of `cuCtxGetDevice` inside `MPI_Init` (UCX), as in step 2; `initcheck`: 0 errors | 1371724 |
+| `memcheck --leak-check full`, every report classified by its backtrace, no suppression (`memcheck_classify.py` of the work area) | 10 steps with output and restart; 1 rank, `1x1x2`, `2x2x1`; this branch and the baseline | the same API-error reports in both builds (4 per rank, `cuCtxGetDevice` in UCX during `MPI_Init`); no invalid device access; no report from the backend; leaks only of the OpenACC runtime (the pool of the data region, not returned at exit: 3.1 MB at one rank against 54.7 MB for the baseline, whose fields were in it) and of UCX (CUDA IPC mappings of the MPI transfers, the same in both) | 1371735 |
+| State after the time loop (quick check, kept permanently) | steps executed, GLUPS, `taylorgreen_theory.dat` against the baseline, 13 pairs (runs, serial build, default build, restart legs) | 13 of 13 pass; on `6385250`, the commit with the regression fixed by `e48c887`, 11 fail | 1371736, 1371737 |
 | Unit tests (`tests/backend`) | life cycle of the context and fields (21 checks) and of the halo exchange (27), under `compute-sanitizer --leak-check full` | all pass; no leak; under the sanitizer the device-memory comparisons are shifted by its own allocations and its 2 errors are the failed allocations the tests provoke | 1371725 |
 | Taylor-Green case of the full suite in D3Q19 FP32 | `cuda_cpp` serial, 1 rank, `1x1x2`, `1x1x4`; the baseline at `1x1x4`; `cuda_fortran` serial, `1x1x2`, `1x1x4` | PASS: viscosity error 1.666 %, fit RMS 4.83e-4; `taylorgreen.dat` of this branch and of the baseline byte-identical | 1371725 |
 | Default build | preprocessed sources against `61fbe19`; runs at 1, `1x1x2`, `2x2x1`, `1x1x4`; 14 negative builds; CMake against make | code identical (comments and `__LINE__` only), one new empty module; runs identical; refusals as before | 1371724 |
@@ -1001,6 +1013,28 @@ from the end of the loop to the end of the run (restart write, release),
   the stream of the context (N - M +0.53 %). The cause is not identified; the
   host work per call grew (the identifier is resolved and checked by the
   context at each call).
+
+### Known problems found during step 3, outside its changes
+
+Each is a separate problem, present before step 3, recorded and not changed:
+
+- **`forces` uninitialized in the default backend.** It is allocated without
+  initialization and, with `FUSED_MOMENTS`, never written; the CUDA Fortran
+  fused kernel reads it at the nodes that are not fluid. A default build
+  without `DOBENCHMARK` that reads solid nodes from `isfluid.raw` therefore
+  reads uninitialized memory. The `cuda_cpp` build zero-fills it and refuses
+  solid nodes.
+- **A build without `DOBENCHMARK` does not compile.** `LBFAST.f90` uses
+  `MYSIDE` in its weak-scaling block but defines it only under
+  `DOBENCHMARK`. It has to be solved before a backend is qualified for runs
+  outside the benchmark configurations (for instance a HIP backend).
+- **Intermittent compiler crash on gnode02.** Under the four parallel builds
+  of `compile_cmake.sh`, `nvfortran` sometimes stops with a segmentation fault
+  on a file the change does not touch; the preset builds alone, and the whole
+  matrix builds on gnode01.
+- **Parallel VTK writer.** With `lvtk = .true.` on two or more ranks the
+  `.vti` files are 8 times too large and the run stops in `MPI_Type_free`,
+  with both backends; one rank and the raw writers are not affected.
 
 ### Residual dependencies of the `cuda_cpp` build
 
