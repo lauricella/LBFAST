@@ -148,9 +148,10 @@ extern "C" int lbfast_backend_status_text(int status, char *text, int length)
 extern "C" int lbfast_halo_create(const lbfast_halo_desc *desc, intptr_t stream, intptr_t *handle)
 {
   last_detail[0] = '\0';
+  /* the handle is 0 after every failure, a refusal of the arguments included */
+  if (handle != nullptr) *handle = 0;
   if (desc == nullptr || handle == nullptr)
     return fail(cudaErrorInvalidValue, "halo exchange: lbfast_halo_create needs a descriptor and a handle");
-  *handle = 0;
   char msg[400];
   const int tile[3] = {TILE_DIMx, TILE_DIMy, TILE_DIMz};
   if (!lbfast_halo_check_desc(desc, tile, static_cast<int>(sizeof(store_t)), msg, sizeof(msg)))
