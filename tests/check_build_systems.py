@@ -63,8 +63,9 @@ DROP_SUFFIXES = (".o", ".f90", ".c", ".cu", ".so", ".a", ".x")
 NVCC_DROP_EXACT = {"-forward-unknown-to-host-compiler"}
 NVCC_DROP_PAIRS = {"-x", "--options-file"}
 # nvcc options that name its host compiler, with the compiler as the next token or after "=";
-# compared as one flag "-ccbin=<resolved path>". The nvcc binary itself is compared by its resolved
-# path ("nvcc=<path>"): two toolkits of the same release give the same name.
+# compared, for the CUDA sources, as one flag "-ccbin=<resolved path>". The nvcc binary of a CUDA
+# source is compared by its resolved path ("nvcc=<path>"): two toolkits of the same release give
+# the same name.
 NVCC_CCBIN = ("-ccbin", "--compiler-bindir")
 
 
@@ -110,7 +111,10 @@ def normalise(command, link=False):
     flags = []
     skip = False
     ccbin = False
-    if compiler == "nvcc":
+    # the nvcc binary and its host compiler matter for the CUDA sources; serial make builds also
+    # compile the C helpers with nvcc where CMake uses nvc (compared as the same compiler by check)
+    cuda = compiler == "nvcc" and any(t.endswith(".cu") for t in tokens)
+    if cuda:
         flags.append("nvcc=" + resolved(tokens[0]))
     for token in tokens[1:]:
         if skip:
@@ -118,13 +122,15 @@ def normalise(command, link=False):
             continue
         if ccbin:
             ccbin = False
-            flags.append("-ccbin=" + resolved(token))
+            if cuda:
+                flags.append("-ccbin=" + resolved(token))
             continue
         if compiler == "nvcc" and token in NVCC_CCBIN:
             ccbin = True
             continue
         if compiler == "nvcc" and token.startswith(tuple(c + "=" for c in NVCC_CCBIN)):
-            flags.append("-ccbin=" + resolved(token.split("=", 1)[1]))
+            if cuda:
+                flags.append("-ccbin=" + resolved(token.split("=", 1)[1]))
             continue
         if token in DROP_WITH_ARGUMENT or (compiler == "nvcc" and token in NVCC_DROP_PAIRS):
             skip = True
