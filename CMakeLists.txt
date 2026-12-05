@@ -35,9 +35,10 @@ endif()
 
 project(LBFAST VERSION 1.1.0 LANGUAGES C Fortran)
 
-if(NOT CMAKE_Fortran_COMPILER_ID STREQUAL "NVHPC")
-  message(FATAL_ERROR "LBFAST needs nvfortran from the NVIDIA HPC SDK; "
-    "CMake found ${CMAKE_Fortran_COMPILER_ID} (${CMAKE_Fortran_COMPILER}). "
+# nvfortran builds every backend; gfortran (GNU) only LBFAST_BACKEND=cuda_cpp (checked below)
+if(NOT CMAKE_Fortran_COMPILER_ID MATCHES "^(NVHPC|GNU)$")
+  message(FATAL_ERROR "LBFAST needs nvfortran from the NVIDIA HPC SDK (or gfortran for "
+    "LBFAST_BACKEND=cuda_cpp); CMake found ${CMAKE_Fortran_COMPILER_ID} (${CMAKE_Fortran_COMPILER}). "
     "Select it with -DCMAKE_Fortran_COMPILER=nvfortran in a new build directory.")
 endif()
 
@@ -67,6 +68,11 @@ set(LBFAST_BACKEND "cuda_fortran" CACHE STRING
 set_property(CACHE LBFAST_BACKEND PROPERTY STRINGS cuda_fortran cuda_cpp)
 if(NOT LBFAST_BACKEND MATCHES "^(cuda_fortran|cuda_cpp)$")
   message(FATAL_ERROR "LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '${LBFAST_BACKEND}'.")
+endif()
+if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU" AND NOT LBFAST_BACKEND STREQUAL "cuda_cpp")
+  message(FATAL_ERROR "gfortran builds only LBFAST_BACKEND=cuda_cpp; the default backend needs "
+    "nvfortran (OpenACC and CUDA Fortran). Add -DLBFAST_BACKEND=cuda_cpp, or select nvfortran in a "
+    "new build directory.")
 endif()
 option(LBFAST_NVTX
   "NVTX ranges in the host functions of the C++ backend (LBFAST_BACKEND=cuda_cpp), for Nsight Systems, as make LBFAST_NVTX=1" OFF)
@@ -112,7 +118,8 @@ foreach(var IN ITEMS LBFAST_C_SOURCES LBFAST_NVML_C_SOURCES LBFAST_NVML_F_SOURCE
     LBFAST_RELEASE_GPU_OPTS LBFAST_DEBUG_OPT LBFAST_DEBUG_LINK_OPT
     LBFAST_DEBUG_GPU_OPTS LBFAST_DEBUG_CHECKS LBFAST_CUDA_CPP_SOURCES
     LBFAST_CUDA_CPP_HEADERS LBFAST_NVCC_FLAGS LBFAST_NVCC_RELEASE_GPU_OPTS
-    LBFAST_NVCC_DEBUG_GPU_OPTS)
+    LBFAST_NVCC_DEBUG_GPU_OPTS LBFAST_GNU_FFLAGS LBFAST_GNU_RELEASE_OPT LBFAST_GNU_DEBUG_OPT
+    LBFAST_GNU_DEBUG_CHECKS)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "${var} is missing from lbfast_build.mk")
   endif()
@@ -130,6 +137,23 @@ else()
   set(gpu_opts ${LBFAST_RELEASE_GPU_OPTS})
   set(checks "")
   set(nvcc_gpu_opts ${LBFAST_NVCC_RELEASE_GPU_OPTS})
+endif()
+# gfortran: its own flags (lbfast_build.mk, LBFAST_GNU_*) for the Fortran sources and the link
+if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+  set(fortran_common ${LBFAST_GNU_FFLAGS})
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(fortran_opt ${LBFAST_GNU_DEBUG_OPT})
+    set(fortran_checks ${LBFAST_GNU_DEBUG_CHECKS})
+  else()
+    set(fortran_opt ${LBFAST_GNU_RELEASE_OPT})
+    set(fortran_checks "")
+  endif()
+  set(fortran_link_opt ${fortran_opt})
+else()
+  set(fortran_common ${LBFAST_FFLAGS})
+  set(fortran_opt ${opt})
+  set(fortran_checks ${checks})
+  set(fortran_link_opt ${link_opt})
 endif()
 
 # C++ CUDA backend (LBFAST_BACKEND=cuda_cpp): its sources are compiled with
@@ -274,7 +298,7 @@ endif()
 # sources no GPU option.
 if(LBFAST_BACKEND STREQUAL "cuda_cpp")
   set(acc_flags "")
-  set(fortran_flags ${opt} ${LBFAST_FFLAGS} ${checks})
+  set(fortran_flags ${fortran_opt} ${fortran_common} ${fortran_checks})
   set(cuda_fortran_flags ${opt} ${LBFAST_FFLAGS} "-gpu=cc${GPUCC},${gpu_opts}" ${LBFAST_INFO} ${checks})
 else()
   set(acc_flags ${LBFAST_ACCFLAGS})
@@ -290,6 +314,12 @@ if(NOT LBFAST_USE_DEFINES_H)
 endif()
 if(LBFAST_MPI)
   find_package(MPI REQUIRED COMPONENTS Fortran)
+  # the module mpi must come from an MPI library built with this Fortran compiler (its test
+  # compilation of "use mpi" fails with the module of another compiler)
+  if(NOT MPI_Fortran_HAVE_F90_MODULE)
+    message(FATAL_ERROR "The MPI library found (${MPI_Fortran_COMPILER}) has no Fortran module mpi "
+      "usable by ${CMAKE_Fortran_COMPILER}: use an MPI library built with this compiler.")
+  endif()
 endif()
 
 # Module dependencies. The CMake dependency scanner of the Makefile
@@ -405,7 +435,7 @@ if(LBFAST_BACKEND STREQUAL "cuda_cpp")
   # linked by the Fortran compiler without -cuda, with the static CUDA runtime of the toolkit of
   # the CUDA compiler (CMAKE_CUDA_RUNTIME_LIBRARY is None, so this is the only copy)
   find_package(CUDAToolkit REQUIRED)
-  target_link_options(lbfast PRIVATE ${link_opt} ${checks})
+  target_link_options(lbfast PRIVATE ${fortran_link_opt} ${fortran_checks})
   target_link_libraries(lbfast PRIVATE CUDA::cudart_static)
 else()
   target_link_options(lbfast PRIVATE

@@ -41,6 +41,12 @@ TARGETS = {
     "nvfortran-nvml-mpi": ("ON", "ON", "Release"),
     "nvfortran-debug": ("OFF", "OFF", "Debug"),
     "nvfortran-mpi-debug": ("ON", "OFF", "Debug"),
+    # gfortran (LBFAST_BACKEND=cuda_cpp only); run with FC=gfortran CC=gcc in the environment, so
+    # that CMake configures the same compilers
+    "gfortran": ("OFF", "OFF", "Release"),
+    "gfortran-mpi": ("ON", "OFF", "Release"),
+    "gfortran-debug": ("OFF", "OFF", "Debug"),
+    "gfortran-mpi-debug": ("ON", "OFF", "Debug"),
 }
 
 # Options that only locate files: they differ between the two systems by
@@ -150,7 +156,7 @@ def make_commands(root, target, variables):
     compile_commands, link = {}, None
     for line in text.splitlines():
         words = line.split()
-        if not words or real_compiler(words[0]) not in ("nvfortran", "nvc", "nvcc"):
+        if not words or real_compiler(words[0]) not in ("nvfortran", "nvc", "nvcc", "gfortran", "gcc"):
             continue
         if " -c " in line:
             compile_commands[source_of(line)] = line

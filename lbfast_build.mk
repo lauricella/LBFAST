@@ -84,6 +84,17 @@ LBFAST_RELEASE_OPT = -O3
 LBFAST_RELEASE_LINK_OPT = -O3
 LBFAST_RELEASE_GPU_OPTS = lineinfo,ptxinfo,maxregcount:64
 
+# gfortran as the host compiler, for LBFAST_BACKEND=cuda_cpp only (make gfortran, gfortran-mpi,
+# gfortran-debug, gfortran-mpi-debug; cmake with a GNU Fortran compiler): the flags of every Fortran
+# source, the release and debug options (compile and link) and the checks of the debug builds. No
+# -march and no fast-math option: the host arithmetic is that of the IEEE operations in the
+# source order; the free-form line length is the standard one (132).
+LBFAST_GNU_FFLAGS = -cpp
+LBFAST_GNU_RELEASE_OPT = -O3
+LBFAST_GNU_DEBUG_OPT = -O0 -g
+LBFAST_GNU_DEBUG_CHECKS = -fcheck=all -fbacktrace -finit-real=snan -finit-integer=-99999999 \
+	-ffpe-trap=invalid,zero,overflow
+
 # Debug builds (make nvfortran-debug, nvfortran-mpi-debug;
 # cmake -DCMAKE_BUILD_TYPE=Debug).
 LBFAST_DEBUG_OPT = -O0 -g

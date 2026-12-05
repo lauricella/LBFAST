@@ -119,6 +119,8 @@ all:
 	@echo "nvfortran-mpi-debug                "
 	@echo "nvfortran-nvml                     "
 	@echo "nvfortran-nvml-mpi                 "
+	@echo "gfortran, gfortran-mpi, gfortran-debug, gfortran-mpi-debug"
+	@echo "                  (LBFAST_BACKEND=cuda_cpp only)"
 	@echo "                                   "
 	@echo "Possible choices for debugging are:"
 	@echo "                                   "
@@ -199,6 +201,67 @@ nvfortran-nvml: nvml-check
 	LDFLAGS="$(LDREL) -I$(CURDIR) -o" \
 	TYPE=seqnvml \
 	EX=$(EXP) BINROOT=$(BINROOT) seqnvml
+
+# gfortran as the host compiler (LBFAST_BACKEND=cuda_cpp only; the default backend needs nvfortran
+# for OpenACC and CUDA Fortran), with the GNU flags of lbfast_build.mk. The MPI targets use the
+# mpif90 and mpicc wrappers in the PATH, which must belong to an MPI library built with gfortran
+# (its Fortran module mpi): gnu-check stops otherwise. The C helpers are compiled with gcc (mpicc),
+# the backend with NVCC as for nvfortran (NVCC may carry -ccbin to choose its host compiler).
+GNU_FREL  = $(LBFAST_GNU_RELEASE_OPT) $(LBFAST_GNU_FFLAGS) $(BACKEND_DEFS)
+GNU_FDBG  = $(LBFAST_GNU_DEBUG_OPT) $(LBFAST_GNU_FFLAGS) $(BACKEND_DEFS) $(LBFAST_GNU_DEBUG_CHECKS)
+GNU_LDREL = $(LBFAST_GNU_RELEASE_OPT)
+GNU_LDDBG = $(LBFAST_GNU_DEBUG_OPT) $(LBFAST_GNU_DEBUG_CHECKS)
+
+.PHONY: gnu-check
+gfortran gfortran-debug: GNUFC=gfortran
+gfortran-mpi gfortran-mpi-debug: GNUFC=mpif90
+gnu-check:
+	@test "$(LBFAST_BACKEND)" = cuda_cpp || { \
+	  echo "Error: the gfortran targets build only LBFAST_BACKEND=cuda_cpp; the default backend"; \
+	  echo "needs nvfortran (OpenACC and CUDA Fortran)."; exit 1; }
+	@$(GNUFC) --version 2>/dev/null | head -1 | grep -q 'GNU Fortran' || { \
+	  echo "Error: $(GNUFC) does not call gfortran: load a gfortran and, for the MPI targets, an MPI"; \
+	  echo "library built with it (its mpif90 wrapper and Fortran module mpi)."; exit 1; }
+
+gfortran: gnu-check
+	$(MAKE) CC=gcc \
+	FC=gfortran \
+	CFLAGS="$(LBFAST_GNU_RELEASE_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
+	FFLAGS="$(GNU_FREL) -I$(CURDIR) " \
+	LDFLAGS="$(GNU_LDREL) -I$(CURDIR) -o" \
+	TYPE=seq \
+	EX=$(EXP) BINROOT=$(BINROOT) seq
+
+gfortran-debug: gnu-check
+	$(MAKE) CC=gcc \
+	FC=gfortran \
+	CFLAGS="$(LBFAST_GNU_DEBUG_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVDBG) -I$(CURDIR) " \
+	FFLAGS="$(GNU_FDBG) -I$(CURDIR) " \
+	LDFLAGS="$(GNU_LDDBG) -I$(CURDIR) -o" \
+	TYPE=seq \
+	EX=$(EX) BINROOT=$(BINROOT) seq
+
+gfortran-mpi: gnu-check
+	$(MAKE) CC=mpicc \
+	FC=mpif90 \
+	CFLAGS="$(LBFAST_GNU_RELEASE_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
+	FFLAGS="$(GNU_FREL) -DMPI -I$(CURDIR) " \
+	LDFLAGS="$(GNU_LDREL) -DMPI -I$(CURDIR) -o" \
+	TYPE=seq \
+	EX=$(EXP) BINROOT=$(BINROOT) seq
+
+gfortran-mpi-debug: gnu-check
+	$(MAKE) CC=mpicc \
+	FC=mpif90 \
+	CFLAGS="$(LBFAST_GNU_DEBUG_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVDBG) -I$(CURDIR) " \
+	FFLAGS="$(GNU_FDBG) -DMPI -I$(CURDIR) " \
+	LDFLAGS="$(GNU_LDDBG) -DMPI -I$(CURDIR) -o" \
+	TYPE=seq \
+	EX=$(EXP) BINROOT=$(BINROOT) seq
 
 nvfortran-nvml-mpi: nvml-check
 	$(MAKE) CC=mpicc \
