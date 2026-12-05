@@ -14,7 +14,9 @@
 !   dimension(*) (their element type is that of the C prototype): inside host_data the actual
 !   arguments of a CUDA Fortran source carry the device attribute, which a typed dummy without it
 !   would refuse (NVFORTRAN-S-0528);
-! - scalars are passed by value, streams and handles as integer(c_intptr_t).
+! - scalars are passed by value, streams and handles as integer(c_intptr_t);
+! - the functions of the context and the device fields take host arrays (type(*), dimension(*),
+!   outside host_data: their host addresses) and field identifiers (lbfast_field_*).
 !------------------------------------------------------------------------------------------------
 module backend_interface
 
@@ -47,6 +49,27 @@ module backend_interface
    integer(c_int), parameter :: lbfast_halo_region_deep=3     ! halo-tile nodes beyond that layer
    integer(c_int), parameter :: lbfast_halo_region_recvbuf=4  ! receive buffer
    integer(c_int), parameter :: lbfast_halo_region_sendbuf=5  ! send buffer
+
+   ! Identifiers of the device fields of a backend context (C: LBFAST_FIELD_*; the same values,
+   ! compared at the creation of the context through lbfast_field_id_table)
+   integer(c_int), parameter :: lbfast_field_hfields_flip=1
+   integer(c_int), parameter :: lbfast_field_hfields_flop=2
+   integer(c_int), parameter :: lbfast_field_isfluid=3
+   integer(c_int), parameter :: lbfast_field_forces=4
+   integer(c_int), parameter :: lbfast_field_rhoprint=5
+   integer(c_int), parameter :: lbfast_field_velprint=6
+   integer(c_int), parameter :: lbfast_nfields=6
+   ! Kinds of transfer: productive (setup, restart, output) and diagnostic (probes, tests)
+   integer(c_int), parameter :: lbfast_transfer_productive=0
+   integer(c_int), parameter :: lbfast_transfer_diagnostic=1
+
+   ! Descriptor of a backend context (C: lbfast_ctx_desc); struct_bytes = c_sizeof(desc)
+   type, bind(C) :: lbfast_ctx_desc
+      integer(c_int) :: struct_bytes,device,nx,ny,nz,nbuff,nxblock,nyblock,nzblock
+      integer(c_int) :: nhfields,nforces,elem_bytes,isf_bytes,print_bytes
+      integer(c_int) :: nxskip,nyskip,nzskip,stepskip,stream_mode
+      integer(c_intptr_t) :: stream
+   end type lbfast_ctx_desc
 
    interface
 
@@ -216,6 +239,144 @@ module backend_interface
          integer(c_int64_t) :: count
          integer(c_int) :: ierr
       end function lbfast_halo_count
+
+      ! ------------------------------------------------------------- context and device fields
+
+      function lbfast_ctx_create(desc,ctx) bind(C,name='lbfast_ctx_create') result(ierr)
+         import :: lbfast_ctx_desc,c_int,c_intptr_t
+         type(lbfast_ctx_desc), intent(in) :: desc
+         integer(c_intptr_t) :: ctx
+         integer(c_int) :: ierr
+      end function lbfast_ctx_create
+
+      function lbfast_ctx_destroy(ctx) bind(C,name='lbfast_ctx_destroy') result(ierr)
+         import :: c_int,c_intptr_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int) :: ierr
+      end function lbfast_ctx_destroy
+
+      function lbfast_ctx_synchronize(ctx,device_wide) bind(C,name='lbfast_ctx_synchronize') result(ierr)
+         import :: c_int,c_intptr_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: device_wide
+         integer(c_int) :: ierr
+      end function lbfast_ctx_synchronize
+
+      function lbfast_ctx_stream(ctx,stream) bind(C,name='lbfast_ctx_stream') result(ierr)
+         import :: c_int,c_intptr_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_intptr_t) :: stream
+         integer(c_int) :: ierr
+      end function lbfast_ctx_stream
+
+      function lbfast_ctx_memory(ctx,field_bytes,free_bytes,total_bytes) bind(C,name='lbfast_ctx_memory') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_int64_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int64_t) :: field_bytes,free_bytes,total_bytes
+         integer(c_int) :: ierr
+      end function lbfast_ctx_memory
+
+      function lbfast_field_id_table(n,ids) bind(C,name='lbfast_field_id_table') result(ierr)
+         import :: c_int
+         integer(c_int), value :: n
+         integer(c_int), dimension(*) :: ids
+         integer(c_int) :: ierr
+      end function lbfast_field_id_table
+
+      function lbfast_field_alloc(ctx,field,fill,bits) bind(C,name='lbfast_field_alloc') result(ierr)
+         import :: c_int,c_intptr_t,c_int32_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field,fill
+         integer(c_int32_t), value :: bits
+         integer(c_int) :: ierr
+      end function lbfast_field_alloc
+
+      function lbfast_field_free(ctx,field) bind(C,name='lbfast_field_free') result(ierr)
+         import :: c_int,c_intptr_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field
+         integer(c_int) :: ierr
+      end function lbfast_field_free
+
+      function lbfast_field_info(ctx,field,bytes,elem_bytes,memory_type,device) &
+       bind(C,name='lbfast_field_info') result(ierr)
+         import :: c_int,c_intptr_t,c_int64_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field
+         integer(c_int64_t) :: bytes
+         integer(c_int) :: elem_bytes,memory_type,device
+         integer(c_int) :: ierr
+      end function lbfast_field_info
+
+      ! host: the whole host array (its address; no copy is made of a contiguous array)
+      function lbfast_field_upload(ctx,field,host,bytes,elem_bytes,kind) bind(C,name='lbfast_field_upload') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_int64_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field
+         type(*), dimension(*), intent(in) :: host
+         integer(c_int64_t), value :: bytes
+         integer(c_int), value :: elem_bytes,kind
+         integer(c_int) :: ierr
+      end function lbfast_field_upload
+
+      function lbfast_field_download(ctx,field,host,bytes,elem_bytes,kind) &
+       bind(C,name='lbfast_field_download') result(ierr)
+         import :: c_int,c_intptr_t,c_int64_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field
+         type(*), dimension(*) :: host
+         integer(c_int64_t), value :: bytes
+         integer(c_int), value :: elem_bytes,kind
+         integer(c_int) :: ierr
+      end function lbfast_field_download
+
+      function lbfast_field_transfers(ctx,field,kind,counts) bind(C,name='lbfast_field_transfers') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_int64_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field,kind
+         integer(c_int64_t), dimension(4) :: counts
+         integer(c_int) :: ierr
+      end function lbfast_field_transfers
+
+      ! tests and the transitional mapping into OpenACC only
+      function lbfast_field_device_address(ctx,field,address) bind(C,name='lbfast_field_device_address') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_ptr
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field
+         type(c_ptr) :: address
+         integer(c_int) :: ierr
+      end function lbfast_field_device_address
+
+      ! tests only
+      function lbfast_field_fill(ctx,field,bits) bind(C,name='lbfast_field_fill') result(ierr)
+         import :: c_int,c_intptr_t,c_int32_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field
+         integer(c_int32_t), value :: bits
+         integer(c_int) :: ierr
+      end function lbfast_field_fill
+
+      function lbfast_field_count(ctx,field,bits,count) bind(C,name='lbfast_field_count') result(ierr)
+         import :: c_int,c_intptr_t,c_int32_t,c_int64_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field
+         integer(c_int32_t), value :: bits
+         integer(c_int64_t) :: count
+         integer(c_int) :: ierr
+      end function lbfast_field_count
+
+      function lbfast_field_check_codes(ctx,field,mismatches) bind(C,name='lbfast_field_check_codes') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_int64_t
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field
+         integer(c_int64_t) :: mismatches
+         integer(c_int) :: ierr
+      end function lbfast_field_check_codes
 
    end interface
 #endif

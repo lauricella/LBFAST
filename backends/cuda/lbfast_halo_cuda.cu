@@ -15,6 +15,7 @@
 #include "defines.h"
 #include "backends/lbfast_backend_check.h"
 #include "backends/lbfast_backend.h"
+#include "backends/cuda/lbfast_ctx_cuda.h"
 
 #include <cuda_runtime.h>
 #include <stddef.h>
@@ -133,6 +134,11 @@ static int launch_error(const char *what, int l)
 } /* namespace lbfast_cuda_halo */
 
 using namespace lbfast_cuda_halo;
+
+extern "C" void lbfast_backend_set_detail(const char *text)
+{
+  snprintf(last_detail, sizeof(last_detail), "%s", text ? text : "");
+}
 
 extern "C" int lbfast_backend_status_text(int status, char *text, int length)
 {

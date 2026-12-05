@@ -1,0 +1,538 @@
+/* backends/cuda/lbfast_fields_cuda.cu: CUDA implementation of the context and of the device fields
+   of the C interface (backends/lbfast_backend.h, "Context and device fields";
+   docs/CUDA_CPP_BACKEND.md, "Device fields").
+
+   The context is the only owner of the device allocations of the fields (cudaMalloc on the GPU of
+   the rank) and of its stream when it creates one. Transfers are whole-field cudaMemcpyAsync on the
+   stream of the context followed by a wait for that stream; the host arrays are the Fortran
+   allocatables (pageable memory). Every function returns when its work is complete. The context
+   structure is allocated with calloc (no C++ runtime library is linked: the executable is linked
+   by nvfortran). */
+#include "defines.h"
+#include "backends/lbfast_backend_check.h"
+#include "backends/lbfast_backend.h"
+#include "backends/cuda/lbfast_ctx_cuda.h"
+
+#include <cuda_runtime.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef LBFAST_CUDA_CPP
+#error "backends/cuda/lbfast_fields_cuda.cu is built only with LBFAST_BACKEND=cuda_cpp (macro LBFAST_CUDA_CPP)."
+#endif
+
+namespace lbfast_cuda_fields {
+
+typedef float store_t;
+constexpr int TILE_DIMx = GPUTILEX;
+constexpr int TILE_DIMy = GPUTILEY;
+constexpr int TILE_DIMz = GPUTILEZ;
+constexpr int TILEVOL = TILE_DIMx * TILE_DIMy * TILE_DIMz;
+
+#include "backends/common/lbfast_fields_kernels.h"
+
+constexpr int kThreads = 256;
+
+/* one field: device allocation, bytes, bytes per element, transfer counters
+   n[kind][direction 0 up, 1 down][0 count, 1 bytes] */
+struct Field {
+  void *ptr;
+  int64_t bytes;
+  int elem_bytes;
+  int64_t n[2][2][2];
+};
+
+/* the context; calloc'ed, so every member starts at zero */
+struct Ctx {
+  lbfast_ctx_desc d;
+  cudaStream_t stream;
+  int own_stream;
+  int attached;
+  Field f[LBFAST_NFIELDS + 1];
+  unsigned long long *count; /* device counter of the test kernels */
+};
+
+static const char *field_name[LBFAST_NFIELDS + 1] = {"", "hfields_flip", "hfields_flop", "isfluid",
+                                                        "forces", "rhoprint", "velprint"};
+
+static int fail(cudaError_t err, const char *fmt, ...)
+{
+  char text[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(text, sizeof(text), fmt, ap);
+  va_end(ap);
+  lbfast_backend_set_detail(text);
+  return static_cast<int>(err);
+}
+
+/* a failure of a call of the CUDA runtime: its status is reported, its pending error cleared so
+   that a later cudaGetLastError (the launch checks) does not report it again */
+static int fail_rt(cudaError_t err, const char *fmt, ...)
+{
+  (void)cudaGetLastError();
+  char text[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(text, sizeof(text), fmt, ap);
+  va_end(ap);
+  lbfast_backend_set_detail(text);
+  return static_cast<int>(err);
+}
+
+static unsigned int blocks_for(int64_t n)
+{
+  int64_t g = (n + kThreads - 1) / kThreads;
+  if (g < 1) g = 1;
+  if (g > 65535) g = 65535;
+  return static_cast<unsigned int>(g);
+}
+
+/* bytes and element size of a field for the geometry of desc; 0 bytes for an output field without
+   an output grid */
+static void field_size(const lbfast_ctx_desc *d, int field, int64_t *bytes, int *elem)
+{
+  const int64_t nblocks = static_cast<int64_t>(d->nxblock) * d->nyblock * d->nzblock;
+  const int64_t nprint = static_cast<int64_t>(d->nxskip) * d->nyskip * d->nzskip;
+  switch (field) {
+  case LBFAST_FIELD_HFIELDS_FLIP:
+  case LBFAST_FIELD_HFIELDS_FLOP:
+    *elem = d->elem_bytes;
+    *bytes = TILEVOL * static_cast<int64_t>(d->nhfields) * nblocks * d->elem_bytes;
+    break;
+  case LBFAST_FIELD_ISFLUID:
+    *elem = d->isf_bytes;
+    *bytes = static_cast<int64_t>(d->nx + 2 * d->nbuff) * (d->ny + 2 * d->nbuff) * (d->nz + 2 * d->nbuff) *
+             d->isf_bytes;
+    break;
+  case LBFAST_FIELD_FORCES:
+    *elem = d->elem_bytes;
+    *bytes = TILEVOL * static_cast<int64_t>(d->nforces) * nblocks * d->elem_bytes;
+    break;
+  case LBFAST_FIELD_RHOPRINT:
+    *elem = d->print_bytes;
+    *bytes = nprint * d->print_bytes;
+    break;
+  case LBFAST_FIELD_VELPRINT:
+    *elem = d->print_bytes;
+    *bytes = 3 * nprint * d->print_bytes;
+    break;
+  default:
+    *elem = 0;
+    *bytes = 0;
+  }
+}
+
+static int null_ctx(const char *what)
+{
+  return fail(cudaErrorInvalidResourceHandle, "device fields: %s with a null context (no successful "
+              "lbfast_ctx_create, or after lbfast_ctx_destroy)", what);
+}
+
+/* checks the context and the field id; with need_alloc, also that the field is allocated */
+static int check_field(Ctx *c, int field, const char *what, bool need_alloc)
+{
+  if (c == nullptr) return null_ctx(what);
+  if (field < 1 || field > LBFAST_NFIELDS)
+    return fail(cudaErrorInvalidValue, "device fields: %s of an unknown field %d (1 to %d)", what, field,
+                LBFAST_NFIELDS);
+  if (need_alloc && c->f[field].ptr == nullptr)
+    return fail(cudaErrorInvalidValue, "device fields: %s of field %d (%s), which is not allocated", what, field,
+                field_name[field]);
+  return 0;
+}
+
+/* checks of the descriptor; returns false with the reason in msg */
+static bool check_desc(const lbfast_ctx_desc *d, char *msg, size_t len)
+{
+  if (d->struct_bytes != static_cast<int>(sizeof(lbfast_ctx_desc))) {
+    snprintf(msg, len, "the caller's descriptor has %d bytes, the backend's %d", d->struct_bytes,
+             static_cast<int>(sizeof(lbfast_ctx_desc)));
+    return false;
+  }
+  const int tile[3] = {TILE_DIMx, TILE_DIMy, TILE_DIMz};
+  const int n[3] = {d->nx, d->ny, d->nz};
+  const int nb[3] = {d->nxblock, d->nyblock, d->nzblock};
+  for (int a = 0; a < 3; ++a) {
+    if (n[a] < tile[a] || n[a] % tile[a] != 0 || nb[a] != n[a] / tile[a] + 2) {
+      snprintf(msg, len, "axis %d: %d nodes and %d tiles do not match tiles of %d nodes plus two halo tiles",
+               a + 1, n[a], nb[a], tile[a]);
+      return false;
+    }
+  }
+  if (d->nbuff < 1) {
+    snprintf(msg, len, "isfluid needs at least one halo layer, nbuff = %d", d->nbuff);
+    return false;
+  }
+  if (d->nhfields != 10 || d->nforces != 3) {
+    snprintf(msg, len, "%d moments and %d force components; the backend is built for 10 and 3", d->nhfields,
+             d->nforces);
+    return false;
+  }
+  if (d->elem_bytes != static_cast<int>(sizeof(store_t)) || d->isf_bytes != 1 || d->print_bytes != 4) {
+    snprintf(msg, len, "element sizes %d (storage), %d (isfluid), %d (output); the backend is built for %d, 1, 4",
+             d->elem_bytes, d->isf_bytes, d->print_bytes, static_cast<int>(sizeof(store_t)));
+    return false;
+  }
+  const bool noprint = d->nxskip == 0 && d->nyskip == 0 && d->nzskip == 0;
+  if (!noprint && (d->nxskip < 1 || d->nyskip < 1 || d->nzskip < 1 || d->stepskip < 1 ||
+                   d->nxskip * d->stepskip > d->nx || d->nyskip * d->stepskip > d->ny ||
+                   d->nzskip * d->stepskip > d->nz)) {
+    snprintf(msg, len, "output grid %d x %d x %d with step %d does not fit the %d x %d x %d subdomain", d->nxskip,
+             d->nyskip, d->nzskip, d->stepskip, d->nx, d->ny, d->nz);
+    return false;
+  }
+  if (d->stream_mode != 0 && d->stream_mode != 1) {
+    snprintf(msg, len, "stream mode %d (0 the caller's stream, 1 a stream of the context)", d->stream_mode);
+    return false;
+  }
+  return true;
+}
+
+} /* namespace lbfast_cuda_fields */
+
+using namespace lbfast_cuda_fields;
+
+static Ctx *ctx_of(intptr_t ctx) { return reinterpret_cast<Ctx *>(ctx); }
+
+extern "C" int lbfast_ctx_create(const lbfast_ctx_desc *desc, intptr_t *ctx)
+{
+  lbfast_backend_set_detail("");
+  if (ctx != nullptr) *ctx = 0;
+  if (desc == nullptr || ctx == nullptr)
+    return fail(cudaErrorInvalidValue, "device fields: lbfast_ctx_create needs a descriptor and a handle");
+  char msg[400];
+  if (!check_desc(desc, msg, sizeof(msg))) return fail(cudaErrorInvalidValue, "context descriptor: %s", msg);
+  cudaError_t err = cudaSetDevice(desc->device);
+  if (err != cudaSuccess) return fail_rt(err, "device fields: cudaSetDevice(%d)", desc->device);
+  int dev = -1;
+  err = cudaGetDevice(&dev);
+  if (err != cudaSuccess) return fail_rt(err, "device fields: cudaGetDevice");
+  if (dev != desc->device)
+    return fail(cudaErrorInvalidDevice, "device fields: the current GPU is %d, the rank uses GPU %d", dev,
+                desc->device);
+  Ctx *c = static_cast<Ctx *>(calloc(1, sizeof(Ctx)));
+  if (c == nullptr) return fail(cudaErrorMemoryAllocation, "device fields: host allocation of the context");
+  c->d = *desc;
+  if (desc->stream_mode == 1) {
+    err = cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking);
+    if (err == cudaSuccess) c->own_stream = 1;
+  } else {
+    c->stream = reinterpret_cast<cudaStream_t>(desc->stream);
+  }
+  void *p = nullptr;
+  if (err == cudaSuccess) {
+    err = cudaMalloc(&p, sizeof(unsigned long long));
+    if (err == cudaSuccess) c->count = static_cast<unsigned long long *>(p);
+  }
+  if (err != cudaSuccess) {
+    (void)cudaGetLastError();
+    if (c->own_stream) cudaStreamDestroy(c->stream);
+    free(c);
+    return fail(err, "device fields: creation of the context (stream mode %d)", desc->stream_mode);
+  }
+  *ctx = reinterpret_cast<intptr_t>(c);
+  return 0;
+}
+
+extern "C" int lbfast_ctx_destroy(intptr_t ctx)
+{
+  Ctx *c = ctx_of(ctx);
+  if (c == nullptr) return 0;
+  if (c->attached > 0)
+    return fail(cudaErrorNotPermitted, "device fields: lbfast_ctx_destroy with %d halo exchange(s) still "
+                "created from the context (destroy them first)", c->attached);
+  cudaError_t err = cudaStreamSynchronize(c->stream);
+  for (int f = 1; f <= LBFAST_NFIELDS; ++f) {
+    const cudaError_t e = cudaFree(c->f[f].ptr);
+    if (err == cudaSuccess) err = e;
+  }
+  const cudaError_t e1 = cudaFree(c->count);
+  if (err == cudaSuccess) err = e1;
+  if (c->own_stream) {
+    const cudaError_t e2 = cudaStreamDestroy(c->stream);
+    if (err == cudaSuccess) err = e2;
+  }
+  free(c);
+  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: release of the context");
+}
+
+extern "C" int lbfast_ctx_attach(intptr_t ctx, int delta)
+{
+  Ctx *c = ctx_of(ctx);
+  if (c == nullptr) return null_ctx("lbfast_ctx_attach");
+  if (c->attached + delta < 0) return fail(cudaErrorInvalidValue, "device fields: detach without attach");
+  c->attached += delta;
+  return 0;
+}
+
+extern "C" int lbfast_ctx_synchronize(intptr_t ctx, int device_wide)
+{
+  Ctx *c = ctx_of(ctx);
+  if (c == nullptr) return null_ctx("lbfast_ctx_synchronize");
+  const cudaError_t err = device_wide ? cudaDeviceSynchronize() : cudaStreamSynchronize(c->stream);
+  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: synchronization (%s)", device_wide ? "device" : "stream");
+}
+
+extern "C" int lbfast_ctx_stream(intptr_t ctx, intptr_t *stream)
+{
+  *stream = 0;
+  Ctx *c = ctx_of(ctx);
+  if (c == nullptr) return null_ctx("lbfast_ctx_stream");
+  *stream = reinterpret_cast<intptr_t>(c->stream);
+  return 0;
+}
+
+extern "C" int lbfast_ctx_memory(intptr_t ctx, int64_t *field_bytes, int64_t *free_bytes, int64_t *total_bytes)
+{
+  *field_bytes = *free_bytes = *total_bytes = 0;
+  Ctx *c = ctx_of(ctx);
+  if (c == nullptr) return null_ctx("lbfast_ctx_memory");
+  for (int f = 1; f <= LBFAST_NFIELDS; ++f)
+    if (c->f[f].ptr) *field_bytes += c->f[f].bytes;
+  size_t fr = 0, to = 0;
+  const cudaError_t err = cudaMemGetInfo(&fr, &to);
+  if (err != cudaSuccess) return fail_rt(err, "device fields: cudaMemGetInfo");
+  *free_bytes = static_cast<int64_t>(fr);
+  *total_bytes = static_cast<int64_t>(to);
+  return 0;
+}
+
+extern "C" int lbfast_field_id_table(int n, int *ids)
+{
+  if (n < 0 || n > LBFAST_NFIELDS)
+    return fail(cudaErrorInvalidValue, "device fields: %d identifiers asked, %d exist", n, LBFAST_NFIELDS);
+  const int table[LBFAST_NFIELDS] = {LBFAST_FIELD_HFIELDS_FLIP, LBFAST_FIELD_HFIELDS_FLOP,
+                                         LBFAST_FIELD_ISFLUID,      LBFAST_FIELD_FORCES,
+                                         LBFAST_FIELD_RHOPRINT,     LBFAST_FIELD_VELPRINT};
+  for (int q = 0; q < n; ++q) ids[q] = table[q];
+  return 0;
+}
+
+extern "C" int lbfast_field_alloc(intptr_t ctx, int field, int fill, int32_t bits)
+{
+  Ctx *c = ctx_of(ctx);
+  int e = check_field(c, field, "lbfast_field_alloc", false);
+  if (e) return e;
+  if (c->f[field].ptr != nullptr)
+    return fail(cudaErrorInvalidValue, "device fields: field %d (%s) is already allocated", field, field_name[field]);
+  if (fill < 0 || fill > 2) return fail(cudaErrorInvalidValue, "device fields: fill mode %d (0, 1 or 2)", fill);
+  int64_t bytes = 0;
+  int elem = 0;
+  field_size(&c->d, field, &bytes, &elem);
+  if (bytes <= 0)
+    return fail(cudaErrorInvalidValue, "device fields: field %d (%s) has no element (no output grid)", field,
+                field_name[field]);
+  /* the allocation goes through a local pointer and is stored only when everything succeeded */
+  void *p = nullptr;
+  cudaError_t err = cudaMalloc(&p, static_cast<size_t>(bytes));
+  if (err != cudaSuccess) {
+    return fail_rt(err, "device fields: allocation of field %d (%s), %lld bytes", field, field_name[field],
+                   static_cast<long long>(bytes));
+  }
+  if (fill == 1) {
+    err = cudaMemsetAsync(p, 0, static_cast<size_t>(bytes), c->stream);
+  } else if (fill == 2) {
+    if (elem == 1)
+      fields_fill_kernel<int8_t><<<blocks_for(bytes), kThreads, 0, c->stream>>>(static_cast<int8_t *>(p), bytes,
+                                                                             static_cast<int8_t>(bits & 0xff));
+    else
+      fields_fill_kernel<unsigned int><<<blocks_for(bytes / 4), kThreads, 0, c->stream>>>(
+          static_cast<unsigned int *>(p), bytes / 4, static_cast<unsigned int>(bits));
+    err = cudaGetLastError();
+  }
+  if (err == cudaSuccess) err = cudaStreamSynchronize(c->stream);
+  if (err != cudaSuccess) {
+    (void)cudaGetLastError();
+    cudaFree(p);
+    return fail(err, "device fields: initialization of field %d (%s), fill mode %d", field, field_name[field], fill);
+  }
+  c->f[field].ptr = p;
+  c->f[field].bytes = bytes;
+  c->f[field].elem_bytes = elem;
+  return 0;
+}
+
+extern "C" int lbfast_field_free(intptr_t ctx, int field)
+{
+  Ctx *c = ctx_of(ctx);
+  const int e = check_field(c, field, "lbfast_field_free", true);
+  if (e) return e;
+  cudaError_t err = cudaStreamSynchronize(c->stream);
+  const cudaError_t e2 = cudaFree(c->f[field].ptr);
+  if (err == cudaSuccess) err = e2;
+  c->f[field].ptr = nullptr;
+  c->f[field].bytes = 0;
+  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: release of field %d (%s)", field, field_name[field]);
+}
+
+extern "C" int lbfast_field_info(intptr_t ctx, int field, int64_t *bytes, int *elem_bytes, int *memory_type,
+                                 int *device)
+{
+  *bytes = 0;
+  *elem_bytes = 0;
+  *memory_type = 0;
+  *device = -1;
+  Ctx *c = ctx_of(ctx);
+  const int e = check_field(c, field, "lbfast_field_info", true);
+  if (e) return e;
+  *bytes = c->f[field].bytes;
+  *elem_bytes = c->f[field].elem_bytes;
+  cudaPointerAttributes attr;
+  const cudaError_t err = cudaPointerGetAttributes(&attr, c->f[field].ptr);
+  if (err != cudaSuccess) return fail_rt(err, "device fields: attributes of field %d", field);
+  *memory_type = static_cast<int>(attr.type);
+  *device = attr.device;
+  return 0;
+}
+
+/* common part of upload and download */
+static int transfer(intptr_t ctx, int field, void *host, int64_t bytes, int elem_bytes, int kind, int down)
+{
+  Ctx *c = ctx_of(ctx);
+  const char *what = down ? "lbfast_field_download" : "lbfast_field_upload";
+  const int e = check_field(c, field, what, true);
+  if (e) return e;
+  if (kind != LBFAST_TRANSFER_PRODUCTIVE && kind != LBFAST_TRANSFER_DIAGNOSTIC)
+    return fail(cudaErrorInvalidValue, "device fields: %s with transfer kind %d", what, kind);
+  if (host == nullptr) return fail(cudaErrorInvalidValue, "device fields: %s with a null host array", what);
+  Field &f = c->f[field];
+  if (bytes != f.bytes || elem_bytes != f.elem_bytes)
+    return fail(cudaErrorInvalidValue, "device fields: %s of %lld bytes of %d-byte elements into field %d (%s), "
+                "which has %lld bytes of %d-byte elements", what, static_cast<long long>(bytes), elem_bytes, field,
+                field_name[field], static_cast<long long>(f.bytes), f.elem_bytes);
+  cudaError_t err = down ? cudaMemcpyAsync(host, f.ptr, static_cast<size_t>(bytes), cudaMemcpyDeviceToHost, c->stream)
+                         : cudaMemcpyAsync(f.ptr, host, static_cast<size_t>(bytes), cudaMemcpyHostToDevice, c->stream);
+  if (err == cudaSuccess) err = cudaStreamSynchronize(c->stream);
+  if (err != cudaSuccess) return fail_rt(err, "device fields: %s of field %d (%s)", what, field, field_name[field]);
+  f.n[kind][down][0] += 1;
+  f.n[kind][down][1] += bytes;
+  return 0;
+}
+
+extern "C" int lbfast_field_upload(intptr_t ctx, int field, const void *host, int64_t bytes, int elem_bytes, int kind)
+{
+  return transfer(ctx, field, const_cast<void *>(host), bytes, elem_bytes, kind, 0);
+}
+
+extern "C" int lbfast_field_download(intptr_t ctx, int field, void *host, int64_t bytes, int elem_bytes, int kind)
+{
+  return transfer(ctx, field, host, bytes, elem_bytes, kind, 1);
+}
+
+extern "C" int lbfast_field_transfers(intptr_t ctx, int field, int kind, int64_t counts[4])
+{
+  for (int q = 0; q < 4; ++q) counts[q] = 0;
+  Ctx *c = ctx_of(ctx);
+  const int e = check_field(c, field, "lbfast_field_transfers", false);
+  if (e) return e;
+  if (kind != LBFAST_TRANSFER_PRODUCTIVE && kind != LBFAST_TRANSFER_DIAGNOSTIC)
+    return fail(cudaErrorInvalidValue, "device fields: transfer kind %d", kind);
+  counts[0] = c->f[field].n[kind][0][0];
+  counts[1] = c->f[field].n[kind][0][1];
+  counts[2] = c->f[field].n[kind][1][0];
+  counts[3] = c->f[field].n[kind][1][1];
+  return 0;
+}
+
+extern "C" int lbfast_field_device_address(intptr_t ctx, int field, void **address)
+{
+  *address = nullptr;
+  Ctx *c = ctx_of(ctx);
+  const int e = check_field(c, field, "lbfast_field_device_address", true);
+  if (e) return e;
+  *address = c->f[field].ptr;
+  return 0;
+}
+
+extern "C" int lbfast_field_fill(intptr_t ctx, int field, int32_t bits)
+{
+  Ctx *c = ctx_of(ctx);
+  const int e = check_field(c, field, "lbfast_field_fill", true);
+  if (e) return e;
+  const Field &f = c->f[field];
+  if (f.elem_bytes == 1)
+    fields_fill_kernel<int8_t><<<blocks_for(f.bytes), kThreads, 0, c->stream>>>(static_cast<int8_t *>(f.ptr), f.bytes,
+                                                                             static_cast<int8_t>(bits & 0xff));
+  else
+    fields_fill_kernel<unsigned int><<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
+        static_cast<unsigned int *>(f.ptr), f.bytes / 4, static_cast<unsigned int>(bits));
+  cudaError_t err = cudaGetLastError();
+  if (err == cudaSuccess) err = cudaStreamSynchronize(c->stream);
+  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: fill of field %d", field);
+}
+
+/* runs a counting kernel on the counter of the context and returns its value */
+template <typename Launch>
+static int counted(Ctx *c, Launch launch, int64_t *result, const char *what, int field)
+{
+  *result = 0;
+  cudaError_t err = cudaMemsetAsync(c->count, 0, sizeof(unsigned long long), c->stream);
+  if (err == cudaSuccess) {
+    launch();
+    err = cudaGetLastError();
+  }
+  unsigned long long v = 0;
+  if (err == cudaSuccess)
+    err = cudaMemcpyAsync(&v, c->count, sizeof(v), cudaMemcpyDeviceToHost, c->stream);
+  if (err == cudaSuccess) err = cudaStreamSynchronize(c->stream);
+  if (err != cudaSuccess) return fail_rt(err, "device fields: %s of field %d", what, field);
+  *result = static_cast<int64_t>(v);
+  return 0;
+}
+
+extern "C" int lbfast_field_count(intptr_t ctx, int field, int32_t bits, int64_t *count)
+{
+  *count = 0;
+  Ctx *c = ctx_of(ctx);
+  const int e = check_field(c, field, "lbfast_field_count", true);
+  if (e) return e;
+  const Field &f = c->f[field];
+  return counted(
+      c,
+      [&]() {
+        if (f.elem_bytes == 1)
+          fields_count_kernel<int8_t><<<blocks_for(f.bytes), kThreads, 0, c->stream>>>(
+              static_cast<const int8_t *>(f.ptr), f.bytes, static_cast<int8_t>(bits & 0xff), c->count);
+        else
+          fields_count_kernel<unsigned int><<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
+              static_cast<const unsigned int *>(f.ptr), f.bytes / 4, static_cast<unsigned int>(bits), c->count);
+      },
+      count, "count", field);
+}
+
+extern "C" int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismatches)
+{
+  *mismatches = 0;
+  Ctx *c = ctx_of(ctx);
+  const int e = check_field(c, field, "lbfast_field_check_codes", true);
+  if (e) return e;
+  const Field &f = c->f[field];
+  const lbfast_ctx_desc &d = c->d;
+  const int nblocks = d.nxblock * d.nyblock * d.nzblock;
+  return counted(
+      c,
+      [&]() {
+        switch (field) {
+        case LBFAST_FIELD_ISFLUID:
+          fields_check_isf_kernel<<<blocks_for(f.bytes), kThreads, 0, c->stream>>>(
+              static_cast<const int8_t *>(f.ptr), d.nx, d.ny, d.nz, d.nbuff, c->count);
+          break;
+        case LBFAST_FIELD_RHOPRINT:
+        case LBFAST_FIELD_VELPRINT:
+          fields_check_print_kernel<<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
+              static_cast<const unsigned int *>(f.ptr), field == LBFAST_FIELD_RHOPRINT ? 1 : 3, d.nxskip, d.nyskip,
+              d.nzskip, c->count);
+          break;
+        default:
+          fields_check_tiled_kernel<<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
+              static_cast<const unsigned int *>(f.ptr), field,
+              field == LBFAST_FIELD_FORCES ? d.nforces : d.nhfields, nblocks, c->count);
+        }
+      },
+      mismatches, "layout check", field);
+}

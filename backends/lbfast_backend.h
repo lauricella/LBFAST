@@ -201,6 +201,122 @@ int lbfast_halo_destroy(intptr_t handle);
 int lbfast_halo_poison(intptr_t handle, void *field, int region, int32_t bits);
 int lbfast_halo_count(intptr_t handle, const void *field, int region, int32_t bits, int64_t *count);
 
+/* ------------------------------------------------------------------------------------------------
+   Context and device fields (docs/CUDA_CPP_BACKEND.md, "Device fields").
+
+   A context is the state of the backend on one rank: its GPU, its stream, the geometry of the
+   subdomain and the device allocations of the fields, of which it is the only owner. Fortran keeps
+   the host arrays (initialization, input and output, restart) and moves data only through the
+   transfer functions below, by field identifier; no device address of a field is needed by the
+   Fortran code (lbfast_field_device_address exists for tests and transitional interoperability
+   only, and only for backends whose device memory has addresses).
+
+   Field identifiers (the same values as the parameters lbfast_field_* of
+   backend_interface_module.f90; lbfast_field_id_table lets the caller compare them). Each device
+   field has exactly the bytes and the Fortran element order of its host array:
+     1, 2  hfields_flip, hfields_flop: (TILE_DIMx,TILE_DIMy,TILE_DIMz,nhfields,nblocks) storage reals
+     3     isfluid: (1-nbuff:nx+nbuff,1-nbuff:ny+nbuff,1-nbuff:nz+nbuff) int8
+     4     forces: (TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks) storage reals
+     5     rhoprint: (nxskip,nyskip,nzskip) 4-byte reals (only with an output grid)
+     6     velprint: (3,nxskip,nyskip,nzskip) 4-byte reals (only with an output grid)
+   The two moment buffers have a fixed identity: their roles of input and output alternate with
+   the time step, the buffers are never swapped.
+
+   Transfers copy a whole field between the device and a host array of the same size; each is
+   counted per field, per direction and per kind (0 productive: setup, restart, output; 1
+   diagnostic: probes and tests). Every function returns when its work is complete; the ordering
+   with other streams or OpenACC queues is the caller's (as for the halo exchange). Errors: as the
+   functions above; a null context, an unknown field, a field not allocated, or a size or type that
+   differs from the field are refused with a message; a failed creation or allocation leaves
+   nothing allocated (the handle is 0) and no pending error of the GPU runtime. */
+
+#define LBFAST_FIELD_HFIELDS_FLIP 1
+#define LBFAST_FIELD_HFIELDS_FLOP 2
+#define LBFAST_FIELD_ISFLUID 3
+#define LBFAST_FIELD_FORCES 4
+#define LBFAST_FIELD_RHOPRINT 5
+#define LBFAST_FIELD_VELPRINT 6
+#define LBFAST_NFIELDS 6
+
+#define LBFAST_TRANSFER_PRODUCTIVE 0
+#define LBFAST_TRANSFER_DIAGNOSTIC 1
+
+typedef struct {
+  int struct_bytes;                 /* sizeof(lbfast_ctx_desc) as the caller sees it */
+  int device;                       /* GPU ordinal of the rank, made current by the creation */
+  int nx, ny, nz;                   /* interior nodes of the subdomain */
+  int nbuff;                        /* halo layers of isfluid */
+  int nxblock, nyblock, nzblock;    /* tiles along x, y, z, the two halo tiles included */
+  int nhfields, nforces;            /* components of the moments (10) and of the forces (3) */
+  int elem_bytes;                   /* bytes of a stored real (4) */
+  int isf_bytes;                    /* bytes of an isfluid flag (1) */
+  int print_bytes;                  /* bytes of an output real (4) */
+  int nxskip, nyskip, nzskip;       /* output grid (0 without output) */
+  int stepskip;                     /* output sampling step (node i*stepskip) */
+  int stream_mode;                  /* 0: the stream given below; 1: a stream the context creates */
+  intptr_t stream;                  /* stream_mode 0: the caller's stream (as for the launches) */
+} lbfast_ctx_desc;
+
+/* Creates a context (desc checked against the build and against itself, the GPU desc->device made
+   current); *ctx is 0 on failure. */
+int lbfast_ctx_create(const lbfast_ctx_desc *desc, intptr_t *ctx);
+
+/* Waits for the work of the context and frees every field, the context and its own stream;
+   refused while a halo exchange created from the context exists. A null context does nothing. */
+int lbfast_ctx_destroy(intptr_t ctx);
+
+/* Waits for the stream of the context, or for the whole device when device_wide is nonzero. */
+int lbfast_ctx_synchronize(intptr_t ctx, int device_wide);
+
+/* The stream of the context (an integer, as the stream arguments above). */
+int lbfast_ctx_stream(intptr_t ctx, intptr_t *stream);
+
+/* Device memory: bytes of the fields of the context, free and total memory of the GPU. */
+int lbfast_ctx_memory(intptr_t ctx, int64_t *field_bytes, int64_t *free_bytes, int64_t *total_bytes);
+
+/* The identifiers of the fields in the order of the list above (n entries, n <= LBFAST_NFIELDS). */
+int lbfast_field_id_table(int n, int *ids);
+
+/* Allocates a field. fill: 0 no initialization (an upload follows), 1 zero, 2 every element set
+   to the 32-bit pattern bits (its low byte for isfluid). */
+int lbfast_field_alloc(intptr_t ctx, int field, int fill, int32_t bits);
+
+/* Frees a field (waits for the work of the context first). */
+int lbfast_field_free(intptr_t ctx, int field);
+
+/* Bytes and element size of a field, and the memory type (CUDA: cudaMemoryType, 2 = device) and
+   device of its allocation. */
+int lbfast_field_info(intptr_t ctx, int field, int64_t *bytes, int *elem_bytes, int *memory_type,
+                      int *device);
+
+/* Whole-field transfers; bytes and elem_bytes must be those of the field; kind is
+   LBFAST_TRANSFER_PRODUCTIVE or LBFAST_TRANSFER_DIAGNOSTIC. */
+int lbfast_field_upload(intptr_t ctx, int field, const void *host, int64_t bytes, int elem_bytes,
+                        int kind);
+int lbfast_field_download(intptr_t ctx, int field, void *host, int64_t bytes, int elem_bytes,
+                          int kind);
+
+/* Transfers of a field of the given kind so far: counts[0] uploads, counts[1] bytes uploaded,
+   counts[2] downloads, counts[3] bytes downloaded. */
+int lbfast_field_transfers(intptr_t ctx, int field, int kind, int64_t counts[4]);
+
+/* Device address of a field: tests and the transitional mapping into OpenACC only. */
+int lbfast_field_device_address(intptr_t ctx, int field, void **address);
+
+/* Tests only. lbfast_field_fill sets every element of a field to the pattern bits;
+   lbfast_field_count counts the elements that hold it. lbfast_field_check_codes recomputes on the
+   GPU, from the Fortran indices of every element, the code that the layout probe of
+   backend_fields_module.f90 writes through those indices, and counts the elements that differ.
+   Codes (64-bit integer arithmetic, m(x) = x modulo 2**23; a 32-bit pattern, a finite float):
+     fields 1, 2, 4, element (ii,jj,kk,c,b): (64+field)*2**23 + m(ii + 37*jj + 1369*kk + 50653*c
+       + 1874161*b);
+     field 3, element (i,j,k): mod(i+nbuff + 3*(j+nbuff) + 7*(k+nbuff), 200) - 100 (int8);
+     field 5, element (i,j,k): 69*2**23 + m(i + 37*j + 1369*k);
+     field 6, element (c,i,j,k): 70*2**23 + m(c + 37*i + 1369*j + 50653*k). */
+int lbfast_field_fill(intptr_t ctx, int field, int32_t bits);
+int lbfast_field_count(intptr_t ctx, int field, int32_t bits, int64_t *count);
+int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismatches);
+
 #ifdef __cplusplus
 }
 #endif
