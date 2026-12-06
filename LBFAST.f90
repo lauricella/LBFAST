@@ -197,19 +197,22 @@ program threadsafeLB
    endif
 #endif
 
+   ! MYSIDE is the side of the cubic subdomain of each rank in weak-scaling mode (lweakscaling,
+   ! below). Its default, 512, holds in every build, with or without DOBENCHMARK; a definition
+   ! given to the compiler or in defines.h takes precedence.
+#ifndef MYSIDE
+#define MYSIDE 512
+#endif
+
    ! With DOBENCHMARK (defined in the default defines.h), default parameters are set here. Since
-   ! lreadinput is .true., the namelists read below override them. MYSIDE is the side of the
-   ! cubic subdomain of each rank in weak-scaling mode (lweakscaling).
-#ifdef DOBENCHMARK   
+   ! lreadinput is .true., the namelists read below override them.
+#ifdef DOBENCHMARK
    nsteps=100
    stamp=100
    stamp2D=10
    stepskip=1
    lreadisfluid=.false.
    lreadinit=.false.
-#ifndef MYSIDE
-#define MYSIDE 512
-#endif
    lx=MYSIDE
    ly=MYSIDE
    lz=MYSIDE
