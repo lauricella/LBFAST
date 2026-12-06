@@ -126,11 +126,24 @@ def raw_values(path):
 
 def check_generic(directory):
     """Ordinary run without DOBENCHMARK: two droplets of the generic initial condition. With
-    PRINTPHI the rho frames hold phi. Every frame finite; the droplets move; the sum of phi (the
-    phase mass) of the last frame within 5e-3 (relative) of that of the first. The bound is a
-    sanity check, not a conservation test: phi is advected in the advective form and the initial
-    velocity of the generic condition is not solenoidal, so the sum oscillates, by up to 1.5e-3 in
-    the first 40 steps of this case (O2 validation, job 1372010)."""
+    PRINTPHI the rho frames hold phi (about 1 inside the droplets, 0 outside). Every frame
+    finite; the droplets move; the phase-mass check below.
+
+    Phase-mass check. S is the sum of phi over all the nodes of a RAW frame (its 4-byte values
+    summed with math.fsum): the volume of the droplet phase in lattice units, 1460.55 at step 0
+    over the 48*32*32 = 49152 nodes of this case. The check is drift = |S_last - S_first| /
+    S_first <= 5e-3, a relative change of the mass of the droplet phase. It is not the change of
+    phi averaged over the domain, which is drift * S_first / 49152: here 5e-3 of S is 1.5e-4 of
+    the volume average.
+
+    The bound is an empirical regression check, not a guarantee of mass conservation: this
+    configuration does not conserve S exactly. Over the first 40 steps S/S_first - 1 stays
+    between -3.2e-4 and +1.5e-3, identically at 1 rank and with MPI (O2 validation, job
+    1372010); the bound is about three times the largest value seen. A plausible cause is the
+    advective form of the transport of phi with the initial velocity of the generic condition,
+    which is not solenoidal. It has not been shown quantitatively to be the only cause: the
+    contributions of advection, diffusion and sharpening to the change of S have not been
+    measured separately."""
     output = directory / "output"
     phi = sorted(output.glob("out_rho_*.raw"))
     vel = sorted(output.glob("out_vel_*.raw"))

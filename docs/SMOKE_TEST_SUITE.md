@@ -17,7 +17,7 @@ produces finite diagnostics, and follows the expected initial physical trend.
 | Lamb oscillation | `40^3` | 20 | Finite ellipsoidal interface dimensions and bounded deformation. |
 | Taylor--Green | `32^3` | 30 | At least three finite samples and decreasing kinetic energy. |
 | Forced Poiseuille | `16 x 8 x 16` | 100 | Positive, symmetric force-generated flow and zero velocity on solid planes. |
-| Ordinary run without `DOBENCHMARK` | `48 x 32 x 32` | 20 | Finite RAW frames, moving droplets, sum of `phi` of the last frame within `5e-3` (relative) of that of the first; refusals of an incomplete input. |
+| Ordinary run without `DOBENCHMARK` | `48 x 32 x 32` | 20 | Finite RAW frames, moving droplets, sum of `phi` of the last frame within `5e-3` (relative, an empirical regression bound) of that of the first; refusals of an incomplete input. |
 | Build systems | `32^3` (Laplace) | 20 | `make` and CMake compile the same sources with the same flags, and their executables write byte-identical output, restart and RAW files included. |
 
 The build-system case runs `tests/check_build_systems.py` on the Laplace
@@ -33,10 +33,28 @@ configuration (two components, D3Q27 with `HIGHORDER`, `DENSRATIO`, `CSF`,
 selector, so every parameter comes from the input. It starts from the generic
 initial condition, two droplets of radius 5 moving towards each other
 (`rho_b/rho_r = 0.5`), and writes RAW frames every 10 steps, whose `rho` holds
-`phi`. The bound on the sum of `phi` is a sanity check, not a conservation test:
-`phi` is advected in the advective form and the initial velocity of the generic
-condition is not solenoidal, so the sum oscillates, by up to `1.5e-3` in the
-first 40 steps of this case. After its restart split (below), the same binary runs two refusals, each
+`phi` (about 1 inside the droplets, 0 outside).
+
+The phase-mass check uses `S`, the sum of `phi` over all the nodes of a RAW
+frame (its 4-byte values summed in double precision): the volume of the
+droplet phase in lattice units, `1460.55` at step 0 over the
+`48 x 32 x 32 = 49152` nodes. The case passes when
+`|S_last - S_first| / S_first <= 5e-3`, a relative change of the mass of the
+droplet phase. This is not the change of `phi` averaged over the domain, which
+is that ratio times `S_first / 49152`: here `5e-3` of `S` is `1.5e-4` of the
+volume average.
+
+The bound is an empirical regression check, not a guarantee of mass
+conservation: this configuration does not conserve `S` exactly. Over the first
+40 steps `S / S_first - 1` stays between `-3.2e-4` and `+1.5e-3`, identically at
+one rank and with MPI; the bound is about three times the largest value seen. A
+plausible cause is the advective form of the transport of `phi` with the
+initial velocity of the generic condition, which is not solenoidal. It has not
+been shown quantitatively to be the only cause: the contributions of
+advection, diffusion and sharpening to the change of `S` have not been measured
+separately.
+
+After its restart split (below), the same binary runs two refusals, each
 in its own directory below the case: `refusal_parameters`, an input without
 `visc1`, `radius` and `sigma` and with `stamp = 0` and `pbc_x = 2`, must stop
 with a nonzero status and print the five `ERROR: input:` lines and their
