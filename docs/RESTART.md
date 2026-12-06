@@ -30,7 +30,8 @@ the files are diagnostics) leaves the file as it was. The benchmark comparisons 
 run (`taylorgreen_theory.dat`, the viscosity fit, `lamb_theory.dat`) use the whole global history.
 The benchmark references (initial kinetic energy, Laplace and Lamb initial values, capillary-wave
 mass) are recomputed from the initial condition, as in the first run; the first capillary-wave
-rate after a restart is written as 0.
+rate after a restart is written as 0. They are not stored in the file: the build that continues
+computes them on the host (section 2, "State and diagnostics across host compilers").
 
 A typical sequence:
 
@@ -70,6 +71,37 @@ build of the same backend made with another compiler, another compiler version o
 floating-point options (for example the verification builds of `CUDA_CPP_BACKEND.md`, with
 `nvc++` or without fused multiply-add) is not told apart, and its continuation is exact only if
 its arithmetic is the same.
+
+**State and diagnostics across host compilers.** A continuation has two parts, and they do not
+have to agree. The first is the dynamic state: the moments of both buffers, `phi`, the mask and
+the counters, which the file holds. The second is the diagnostics that the host derives from that
+state.
+
+With `LBFAST_BACKEND=cuda_cpp`, the Fortran host code can be compiled by nvfortran or by gfortran
+and linked with the same backend objects ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), "Build
+without CUDA Fortran"). The GPU arithmetic is then the same. A file written by one build is
+continued by the other with the dynamic state bit-identical to the uninterrupted run of the
+writer, in both directions (section 7).
+
+The benchmark references that a restart recomputes (section 1) are not in the file. The
+continuing build computes them on the host from the analytic initial condition, with its own math
+library. For Taylor-Green, the reference energy `Ekin0` comes from an initial state computed with
+single-precision `sin` and `cos`, and NVHPC and glibc round some of these values differently by
+one ulp. After a continuation across the two compilers, the energy E is the same, because it is
+computed from the same state. The normalized columns of `taylorgreen.dat`, E/E0 and log(E/E0),
+are scaled by a constant factor; in the tests it differed from 1 by 9.4e-8 on `64^3` and by
+9.8e-8 on `64x64x128`. This is the same mechanism as across process grids above, where `Ekin0`
+depends on the layout.
+
+The contract is therefore:
+
+- the dynamic state continues bit for bit across host compilers;
+- the normalized Taylor-Green diagnostic is reproduced bit for bit only when the continuing build
+  computes the initial condition with the same host math library as the writer, in practice the
+  same compiler and run time. Otherwise it is reproduced to the relative difference of `Ekin0`.
+
+The file records neither the compiler nor `Ekin0`, so no check or message tells the two cases
+apart. This was a deliberate choice, and the format is unchanged.
 
 What the file holds, and why the rest is not needed:
 
@@ -264,8 +296,8 @@ prints `WARNING: restart: NAME has no restart test: bitwise continuation is stil
 (docs/RESTART.md, admission limits)` for every build bit outside `TWOCOMPONENT`, `DENSRATIO`,
 `CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, bit 15 (the link-closure
 path: split runs of an obstacle deck, 1 and 2 ranks; the node list holds no state and is rebuilt at
-start-up), bit 16 (the C++ backend: Taylor-Green D3Q19 single-precision split runs, 1 and 2 ranks;
-the backend has no state of its own), and for `LATTICE /= 27`, `STRPRC 2`, a
+start-up), bit 16 (the C++ backend: Taylor-Green D3Q19 single-precision split runs, 1 to 4 ranks
+on one node and 8 ranks on two nodes; the backend has no state of its own), and for `LATTICE /= 27`, `STRPRC 2`, a
 build without `ASYNCMPI` and `openbc = 1`.
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one
@@ -276,8 +308,9 @@ input), `BCPHIFLUX` (inflow saved as scalar 2; compiled), `BOUNCE_BACK`, `REPULS
 `MULTIHIT`, `BUOYANCY_FORCING`, `IMPOSED_PRESSURE_GRADIENT`, `WETTABILITY` (no state of their own
 by reading; `REPULSIVE_FLUX` and `MULTIHIT` compiled), `SMAGORINSKI` beyond Taylor-Green (no state
 of its own: the eddy viscosity is recomputed from the moments in every step; the constant is
-checked by X14), `CAPILLARYWAVE` (its first rate after a restart is 0 by design), multi-node runs,
-`lweakscaling`, `lreadinit` (the restart replaces the read fields), F16 on an MPI-IO data read
+checked by X14), `CAPILLARYWAVE` (its first rate after a restart is 0 by design), multi-node runs
+other than the Taylor-Green runs of the C++ backend (bit 16) in section 7, `lweakscaling`,
+`lreadinit` (the restart replaces the read fields), F16 on an MPI-IO data read
 (short transfers are detected by `MPI_Get_count`, but not provoked in a test), X8. The benchmark
 references at a restart are computed from the initial condition without the pre-loop wall ghosts
 of `phi`, which matters only if a benchmark macro is combined with `INTERNAL_OBSTACLES`.
@@ -285,7 +318,9 @@ of `phi`, which matters only if a benchmark macro is combined with `INTERNAL_OBS
 ## 7. Verification
 
 All runs on NVIDIA A30 GPUs of one node (one MPI rank per GPU), nvfortran 24.3, D3Q27 high order,
-`ASYNCMPI`, 8x8x8 tiles, MPI builds (`make nvfortran-mpi`). Two kinds of builds were used:
+`ASYNCMPI`, 8x8x8 tiles, MPI builds (`make nvfortran-mpi`), unless a row says otherwise (the rows
+of the C++ backend: D3Q19; the row of the host compiler: also gfortran, and two nodes). Two kinds
+of builds were used:
 
 - **instrumented test copies**: the arrays zeroed after allocation, a fixed random seed, both
   buffers dumped before the write, after the load and at the end of the run, and test hooks
@@ -321,6 +356,7 @@ correction interval).
 | GPU backend of the fused kernel (build bit 16): Taylor-Green `64^3` D3Q19 single precision, 104 + 96 steps, 1 rank and 1x1x2 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Restart) | - | split runs within each backend: restart file and `taylorgreen.dat` byte-identical; a switch of the backend refused in both directions (X4c), run directory unchanged, continued with one `RESTART NOT EXACT` line and the warning with `lrestart_exact = .false.`; files of `ce12305` continued exactly by the default build, byte-identical (jobs 1371587, 1371589) |
 | halo exchange of the moments in the C++ backend (no build bit: the same bits as the OpenACC exchange): Taylor-Green `64^3` D3Q19 single precision, 104 + 96 steps, 1 rank, 1x1x2 and 2x2x1 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Restart) | - | split runs with the backend path, a file of the backend path continued by the OpenACC path of the same build, files of `0ad8a02` (`cuda_cpp`) continued by `e13c673` and the reverse: exact, restart file and `taylorgreen.dat` byte-identical to the uninterrupted runs; `cuda_fortran` <-> `cuda_cpp` still refused (X4c) (jobs 1371624 on `82140ec`, 1371645 on `e13c673`, 1371674 on `a7b176b`) |
 | device fields of the C++ backend (no build bit: the context downloads the buffers before the write and uploads them after the load, the bytes the OpenACC data region moved): Taylor-Green `64^3` D3Q19 single precision with a body force, checkpoints at the even step 104 and at the odd step 105 (time limit), continued to steps 200 and 199 (time limit), `lrestart_full` `.true.` and `.false.`, 1 rank, 1x1x2 and 2x2x1 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Restart) | - | split runs within the new build, files of `61fbe19` (`cuda_cpp`) continued by the new build and the reverse: exact, restart file and `taylorgreen.dat` byte-identical to the uninterrupted runs of both builds and to the same procedure on `61fbe19`; `cuda_fortran` <-> `cuda_cpp` still refused (X4c), run directory unchanged, continued with `lrestart_exact = .false.` (jobs 1371700 on `6385250`, 1371723 on `e48c887`); time-limit exits after an even number of steps (FLOP half: 104 steps; 96 from 104; 94 from the odd checkpoint 105) and an odd one, `lrestart_full` on and off, 1 rank, 1x1x2, 2x2x1, crossed with `61fbe19`: byte-identical (job 1371734 on `908d330`) |
+| host compiler of the C++ build (no build bit: the file records neither the compiler nor `Ekin0`; section 2): the build without OpenACC and CUDA Fortran ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Build without CUDA Fortran) with nvfortran 24.3 (HPC-X) and with gfortran 12.2.1 (Open MPI 4.1.6), linked with the same backend objects; Taylor-Green D3Q19 single precision with a body force, checkpoints at the even step 104 and at the odd step 105 (time limit), continued to steps 200 and 199 (time limit), `lrestart_full` `.true.` and `.false.`, pairs within and across the compilers; `64^3` at 1 rank, `1x1x2`, `2x2x1` on one node, and on two nodes with 8 ranks `64^3` as `2x2x2` and `64x64x128` as `1x1x8` | - | every continuation (96 on one node, job 1371815 on `eea7bac`; 64 on two nodes, job 1371916 on `3dbbcfd`): restart file byte-identical to the uninterrupted run of the writer, in both directions, no `RESTART` line; `taylorgreen.dat` byte-identical within one compiler, and across the compilers identical up to the checkpoint and then scaled by a constant factor (`Ekin0` recomputed by the continuing build: 1 -/+ 9.4e-8 on `64^3`, 9.8e-8 on `64x64x128`); on two nodes a checkpoint of either build continued by both gives byte-identical restart files and 3D frames |
 | fresh runs (no restart) | fields, frames and `.dat` files bit-identical to the code before this change | - |
 
 The `obst` deck holds NaN that no fluid node reads and that every version writes: in the restart

@@ -357,7 +357,10 @@ and with `lrestart_exact = .false.` it continues as a warm start, after that
 line and a warning. Files of the CUDA Fortran backend, including those written
 before the C++ backend existed, have the bit clear and continue exactly with
 the default build. The file records the backend, not the compiler or its
-options ([`RESTART.md`](RESTART.md), section 2).
+options ([`RESTART.md`](RESTART.md), section 2). Files continue between the
+nvfortran and gfortran builds of the C++ backend, with the dynamic state exact
+and one documented difference in a diagnostic
+([Restart across host compilers](#restart-across-host-compilers)).
 
 Checked on the Taylor-Green vortex `64^3`, D3Q19 single precision, 104 + 96
 steps against 200 uninterrupted steps, on one rank and on `1x1x2` (the same
@@ -1396,16 +1399,47 @@ the same SASS), and so are the scalars the launcher receives (`omega`, `fx`,
 
 ### Restart across host compilers
 
-A checkpoint written by one host compiler and continued by the other (even and
-odd steps, full and ordinary restart files, body force, normal and time-limit
-exits, 1 to 4 ranks) gives the moment arrays, the mask and the trailer of the
-uninterrupted run of the writer bit for bit, in both directions. The format
-does not record the host compiler, and no warning is printed. The Taylor-Green
-diagnostic is the one exception: at a restart `open_taylorgreen` recomputes its
-reference energy `Ekin0` from the analytic initial condition of the continuing
-build, which differs between the compilers, so after a cross-compiler restart
-the rows of `taylorgreen.dat` differ by a constant factor (1 + 9.4e-8 in the
-test); with one compiler the continuation is exact, diagnostics included.
+A restart file of the C++ build can be continued by the build of the other
+host compiler. Two things are distinguished, and they are not reproduced to the
+same degree:
+
+- **The dynamic state is bit-identical.** A checkpoint written by one host
+  compiler and continued by the other gives, in both directions, the moment
+  arrays of both buffers, the mask and the trailer of the uninterrupted run of
+  the writer bit for bit. The GPU computes the state with the same backend
+  objects, and the file holds all of it. This was checked with even and odd
+  checkpoints, full and ordinary restart files, a body force, and normal and
+  time-limit exits: on one node at 1 rank, `1x1x2` and `2x2x1` (96
+  continuations, job 1371815), and on two nodes with 8 ranks, `2x2x2` and
+  `1x1x8` (64 continuations, job 1371916).
+- **The normalized Taylor-Green diagnostic reproduces only to about 1e-7.** At
+  a restart `open_taylorgreen` recomputes its reference energy `Ekin0` from the
+  analytic initial condition of the continuing build. That initial condition
+  is computed on the host with the single-precision `sin` and `cos` of each run
+  time (NVHPC or glibc), which differ by one ulp at some arguments, and `Ekin0`
+  is not stored in the file. After a cross-compiler restart the energy E is
+  the same, but every later row of `taylorgreen.dat` has E/E0 scaled by a
+  constant factor: it differed from 1 by 9.4e-8 on `64^3` and by 9.8e-8 on
+  `64x64x128`. log(E/E0) is shifted by the same amount. The rows before the
+  checkpoint are unchanged. With one compiler the continuation is exact,
+  diagnostics included.
+
+This is the contract adopted (no change of the restart format; see
+[`RESTART.md`](RESTART.md), section 2, "State and diagnostics across host
+compilers"). The file records neither the host compiler nor `Ekin0`, so no
+check or message tells the two cases apart. A continuation that must also
+reproduce the Taylor-Green diagnostic bit for bit has to use the host
+compiler of the writer.
+
+On two nodes (job 1371916) the comparison was also made directly between the
+two builds. A full checkpoint at step 104, written by either build, was
+continued by both for 96 steps with 3D frames every 24 steps. The final
+restart files of the two continuations and all their frame files are
+byte-identical, at `2x2x2` and at `1x1x8`. Started from their own analytic
+initial conditions, each build gives on 8 ranks over two nodes the state of
+its own one-rank run bit for bit. The gcc Open MPI used UCX: `cuda_ipc`
+within a node, and `rc_mlx5` with `cuda_copy` staging between the nodes, as
+HPC-X did.
 
 ## Limitations
 
@@ -1424,7 +1458,9 @@ test); with one compiler the continuation is exact, diagnostics included.
   at nodes that are not fluid, and in this configuration nothing computes it
   (the device field is zero).
 - The halo exchange has been tested on one node (up to four ranks) and on two
-  nodes, with NVHPC 24.3 and its HPC-X Open MPI, on A30 GPUs only. On two
+  nodes, with NVHPC 24.3 and its HPC-X Open MPI and with gfortran 12.2.1 and
+  the Open MPI 4.1.6 built by it (two nodes: 8 ranks, `2x2x2` and `1x1x8`,
+  halo and fields probes, restart; job 1371916), on A30 GPUs only. On two
   nodes the eight ranks ran on eight distinct GPUs, but two of them (GPUs 0
   and 1 of the second node) also held 22.4 GB each of two idle processes of
   other users; the runs with four ranks, two per node, used only free GPUs.
