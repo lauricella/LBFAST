@@ -1033,16 +1033,23 @@ from the end of the loop to the end of the run (restart write, release),
 
 Each is a separate problem, present before step 3, recorded and not changed:
 
-- **`forces` uninitialized in the default backend.** It is allocated without
-  initialization and, with `FUSED_MOMENTS`, never written; the CUDA Fortran
-  fused kernel reads it at the nodes that are not fluid. A default build
-  without `DOBENCHMARK` that reads solid nodes from `isfluid.raw` therefore
-  reads uninitialized memory. The `cuda_cpp` build zero-fills it and refuses
-  solid nodes.
-- **A build without `DOBENCHMARK` does not compile.** `LBFAST.f90` uses
-  `MYSIDE` in its weak-scaling block but defines it only under
-  `DOBENCHMARK`. It has to be solved before a backend is qualified for runs
-  outside the benchmark configurations (for instance a HIP backend).
+- **`forces` uninitialized in the default backend (open).** It is allocated
+  without initialization and written only at fluid nodes (by
+  `moments_LB_kernel`; with `FUSED_MOMENTS` not at all); the CUDA Fortran
+  fused kernel reads it at the nodes that are not fluid. Default builds
+  without `INTERNAL_OBSTACLES` that read solid nodes from `isfluid.raw`
+  (possible only without `DOBENCHMARK`, which otherwise makes every node
+  fluid) depend on that memory: with the heap filled with nonzero bytes
+  (`MALLOC_PERTURB_`), such runs, with one component (`FUSED_MOMENTS`) or
+  two, become NaN at every node, while runs with `INTERNAL_OBSTACLES` and
+  runs without solid nodes do not change. These configurations are not
+  qualified until the problem is fixed. The `cuda_cpp` build zero-fills
+  `forces` and refuses solid nodes.
+- **A build without `DOBENCHMARK` did not compile (fixed).** `LBFAST.f90`
+  used `MYSIDE` in its weak-scaling block but defined it only under
+  `DOBENCHMARK`. The default is now defined in every build, and such builds
+  compile with both backends and both host compilers; their input is checked
+  at start-up (README, "Required Parameters, Defaults and Checks").
 - **Intermittent compiler crash on gnode02.** Under the four parallel builds
   of `compile_cmake.sh`, `nvfortran` sometimes stops with a segmentation fault
   on a file the change does not touch; the preset builds alone, and the whole

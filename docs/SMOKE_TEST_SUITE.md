@@ -17,6 +17,7 @@ produces finite diagnostics, and follows the expected initial physical trend.
 | Lamb oscillation | `40^3` | 20 | Finite ellipsoidal interface dimensions and bounded deformation. |
 | Taylor--Green | `32^3` | 30 | At least three finite samples and decreasing kinetic energy. |
 | Forced Poiseuille | `16 x 8 x 16` | 100 | Positive, symmetric force-generated flow and zero velocity on solid planes. |
+| Ordinary run without `DOBENCHMARK` | `48 x 32 x 32` | 20 | Finite RAW frames, moving droplets, sum of `phi` of the last frame within `5e-3` (relative) of that of the first; refusals of an incomplete input. |
 | Build systems | `32^3` (Laplace) | 20 | `make` and CMake compile the same sources with the same flags, and their executables write byte-identical output, restart and RAW files included. |
 
 The build-system case runs `tests/check_build_systems.py` on the Laplace
@@ -25,12 +26,30 @@ configuration: it builds the solver with `make` and with CMake (in
 outputs, as described in [`CMAKE.md`](CMAKE.md). It is reported as `SKIP` when
 `cmake` is not available.
 
+The ordinary run (`generic_no_benchmark`, input `tests/inputs/generic_smoke.inp`)
+is the regression guard of the builds without `DOBENCHMARK`: the default
+configuration (two components, D3Q27 with `HIGHORDER`, `DENSRATIO`, `CSF`,
+8-byte reals) with `PRINTPHI`, without `DOBENCHMARK` and without any benchmark
+selector, so every parameter comes from the input. It starts from the generic
+initial condition, two droplets of radius 5 moving towards each other
+(`rho_b/rho_r = 0.5`), and writes RAW frames every 10 steps, whose `rho` holds
+`phi`. The bound on the sum of `phi` is a sanity check, not a conservation test:
+`phi` is advected in the advective form and the initial velocity of the generic
+condition is not solenoidal, so the sum oscillates, by up to `1.5e-3` in the
+first 40 steps of this case. After its restart split (below), the same binary runs two refusals, each
+in its own directory below the case: `refusal_parameters`, an input without
+`visc1`, `radius` and `sigma` and with `stamp = 0` and `pbc_x = 2`, must stop
+with a nonzero status and print the five `ERROR: input:` lines and their
+count; `refusal_isfluid`, `lreadisfluid = .true.` without `isfluid.raw`, must
+stop and name the missing file.
+
 All dimensions are multiples of the default `8 x 8 x 8` GPU tile. Field and
-visualization output is disabled in the reduced inputs.
+visualization output is disabled in the reduced inputs, except for the RAW
+frames of the ordinary run.
 
 ### Restart split checks
 
-Four cases also check the exact restart ([`RESTART.md`](RESTART.md)). The
+Five cases also check the exact restart ([`RESTART.md`](RESTART.md)). The
 script switches `lwriterestart` on in its copy of the input (this does not
 change the metric) and, after the case has passed its own check, runs the same
 binary twice more below the case directory: `restart_leg1` for `n1` steps, and
@@ -46,6 +65,7 @@ byte-identical in `restart_leg2`; the file named below must be among them:
 | Lamb oscillation | 8 + 12 | `lamb.dat` (previous-step velocity in the file) |
 | CSF Laplace | 12 + 8 | `laplace.dat` (the summary block of the first leg is cut before the file continues) |
 | Forced Poiseuille | 46 + 54 | `plot_poiseuille.dat` (walls, no `FUSED_MOMENTS`) |
+| Ordinary run without `DOBENCHMARK` | 10 + 10 | none: every RAW frame `output/out_*.raw` instead |
 
 The Taylor--Green case also restarts `restart_leg1` with `lx = 40`
 (`restart_refusal`): the run must stop with a nonzero status, print the line
@@ -87,9 +107,10 @@ PASS  capillary_wave       mass conserved; CSF projection=...
 PASS  lamb_oscillation     finite interface; deformation=...
 PASS  taylor_green         energy decays; log(E/E0)=...
 PASS  poiseuille_force     force generates symmetric flow; umax=...
+PASS  generic_no_benchmark finite fields; phase-mass drift=...
 PASS  build_systems        same sources, flags and output
 
-6 passed, 0 failed
+7 passed, 0 failed
 ```
 
 Individual inputs, build and run logs, compact diagnostics, and the aggregate

@@ -101,9 +101,10 @@ and `lz` in the input. It is divided among `PX x PY x PZ` ranks.
 subdomain of side `MYSIDE`, and the global domain becomes
 `MYSIDE*PX x MYSIDE*PY x MYSIDE*PZ`. The values of `lx`, `ly`, and `lz` in
 the input are overridden. `MYSIDE` is a compile-time macro with default value
-`512`, defined in `LBFAST.f90` inside the `DOBENCHMARK` block. Keep
-`DOBENCHMARK` defined, as in the default `defines.h`. To use a different
-subdomain, add for example `#define MYSIDE 256` to `defines.h` and rebuild.
+`512`, defined in `LBFAST.f90` in every build, with or without `DOBENCHMARK`
+(up to `v1.2.0` it was defined only with `DOBENCHMARK`, and a build without it
+did not compile). To use a different subdomain, add for example
+`#define MYSIDE 256` to `defines.h` and rebuild.
 
 In both modes every local extent must be a multiple of the `8 x 8 x 8` GPU
 tile, and `PX*PY*PZ` must equal the number of MPI ranks.

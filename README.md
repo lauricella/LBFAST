@@ -189,6 +189,21 @@ The capillary force uses the geometric continuum-surface-force model enabled
 by `#define CSF`. Define `noCSF` to use the Jacqmin chemical-potential force
 instead.
 
+`DOBENCHMARK`, defined in the default `defines.h`, gives default values to the
+main parameters before the input is read and enables the initial conditions of
+the benchmarks. One selector macro chooses the benchmark: `TAYLORGREEN`,
+`LAPLACE`, `LAMBTEST`, `CAPILLARYWAVE`, `POISEUILLE` (with its variant
+`POISEUILLESTARTREST`), `TWOPOISEUILLE` or `VELUNIFORMV`; with none, a sphere
+of radius `radius` centred at `center`. A build without `DOBENCHMARK` is an
+ordinary run: the parameters come from the input only (see
+[Required Parameters, Defaults and Checks](#required-parameters-defaults-and-checks)),
+and the initial condition is the generic one of `init_conditions_module.f90`
+(two droplets of radius `radius` moving towards each other; with one
+component, two spheres that carry the velocity) or the files of `lreadinit`.
+A selector needs `DOBENCHMARK`, at most one selector can be defined, and
+`POISEUILLESTARTREST` needs `POISEUILLE`: otherwise `defines.h` stops the build
+with `#error`, in `make` and in CMake.
+
 The lattice stencil is selected through the `LATTICE` macro. Use
 `#define LATTICE 27` for D3Q27, `#define LATTICE 19` for D3Q19, or
 `#define LATTICE 15` for D3Q15.
@@ -434,8 +449,9 @@ When `lweakscaling` is true, each MPI rank receives a cubic subdomain of side
 `MYSIDE`, and the global domain becomes `MYSIDE*PX x MYSIDE*PY x MYSIDE*PZ`
 for the MPI decomposition supplied on the command line. The values of `lx`,
 `ly`, and `lz` in the input file are overridden. `MYSIDE` is a compile-time
-macro with default value `512`, defined in `LBFAST.f90` when `DOBENCHMARK` is
-active.
+macro with default value `512`, defined in `LBFAST.f90` in every build; a
+definition in `defines.h` (for example `#define MYSIDE 256`) or on the compiler
+command line takes precedence.
 
 For example:
 
@@ -469,6 +485,46 @@ compiled in two-component mode, of the phase-field model.
 | `lagrange_every` | Number of time steps between two Lagrange-multiplier corrections when `llagrange` is true (default `100`; a value of `0` or less disables the correction and the file below). At step `0` and every `lagrange_every` steps, also without correction, rank 0 writes a row of `phase_mass.dat`: the step; the masses of the two components on the fluid nodes, `M1 = rho_r sum(phi)` and `M2 = rho_b sum(1 - phi)`; their relative deviations from the target before (columns 4, 5) and after (6, 7) the correction; `1` if the correction was applied (8); `lambda` (9), which with the correction off is the multiplier that would be applied, the measure of the drift; and the minimum and maximum of `phi` over the fluid nodes (10, 11). At a restart the file continues on the global step: it is first cut after its rows up to the step of the restart file, and the rows of the restarted run follow, as in an uninterrupted run (no marker line, no repeated step). Available in two-component mode. |
 | `phase_link_closure` | Closure of the diffusion and sharpening of the phase update at the solids: `-1` (default) automatic, the link closure when the domain is closed (`openbc = 0`) and some fluid node has a non-fluid neighbour (walls, edges, corners or obstacles), the previous closure otherwise (`openbc = 1`, or no solid); `1` the link closure (zero diffusive and sharpening flux on every fluid-solid link; with `openbc = 1` the links to the open-face planes keep the previous closure); `0` the previous closure (the wall ghosts of `v1.1.2` and of the face-wall law, bit for bit the code before the link closure). Rank 0 prints the path and why. The path is recorded in the restart file: an exact restart across a switch of the path is refused, and a file written by an earlier version (previous closure) continues exactly with `phase_link_closure = 0` ([`PHASE_WALLS.md`](docs/PHASE_WALLS.md) section 3b, [`RESTART.md`](docs/RESTART.md)). Available in two-component mode. |
 | `rho_r`, `rho_b` | Component densities in lattice-Boltzmann units, used in two-component density-ratio simulations. |
+
+### Required Parameters, Defaults and Checks
+
+Every parameter of the two namelists has an explicit initial value; none
+relies on the zero of uninitialized memory.
+
+Required parameters have no default and must be given in the input:
+
+- `nsteps` (at least 0), `lx`, `ly`, `lz` (positive; with `lweakscaling` they
+  are set from `MYSIDE` instead), `visc1` (positive);
+- with two components, `visc2`, `tau_diff`, `width` (positive) and `sigma`
+  (0 or positive);
+- with `REPULSIVE_FLUX`, `A_rep`, `cosOppT` and `q_th`;
+- without `DOBENCHMARK` and with `lreadinit = .false.`, `radius` (positive): the
+  size of the two droplets of the generic initial condition.
+
+With `DOBENCHMARK`, `nsteps`, `lx`, `ly`, `lz` and `radius` take the defaults
+of the benchmark block of `LBFAST.f90` (`100`, `MYSIDE`, `MYSIDE/4`) when the
+input does not give them.
+
+The optional parameters and their defaults are: `stamp` 100, `stamp2D` 10,
+`stepskip` 1, `stamp_term` the largest integer (no probe output), `lprint` and
+`lraw` `.true.`, `lvtk`, `lasync`, `lrestart`, `lwriterestart`, `lreadisfluid`,
+`lreadinit` and `lweakscaling` `.false.`, `pbc_x`, `pbc_y`, `pbc_z` 1 (periodic),
+`openbc` 0, `nplanes` 0, `iprobe`, `jprobe`, `kprobe` 0, `fx`, `fy`, `fz` 0,
+`uwall` 0 (used by the benchmark initial conditions only), `center` 0, `rho_r`
+and `rho_b` 1, and the values given in the tables above. With one component,
+`width` (0) is used only by the benchmark sphere.
+
+Before the setup, every rank checks the input with the same rules. A missing
+required parameter, or a value that would stop the run later (`stepskip` and
+`stamp_term` less than 1; with `lprint`, `stamp` or `stamp2D` less than 1; with
+`time_limit`, `every_time_check` less than 1; `pbc_x`, `pbc_y`, `pbc_z` other
+than 0 and 1; `nplanes` negative or, for one of the planes, `ndir` outside 1..3
+or `npoint` outside the domain), stops every rank with exit code 6: rank 0
+prints one line `ERROR: input: ...` per problem and their count. The RAW files
+read at the start (`isfluid.raw` with `lreadisfluid`; `rho.raw`, `u.raw`,
+`v.raw`, `w.raw` and, with two components, `phi.raw` with `lreadinit`) must
+exist and hold `lx*ly*lz` 4-byte reals, and every value of `isfluid.raw` must
+be 0 or 1; otherwise the run stops in the same way.
 
 ## Compiling *LBFAST*
 

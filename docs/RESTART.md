@@ -366,8 +366,9 @@ are NaN on all 96 nodes of the internal block, 80 of which have fluid neighbours
 of that deck: the block and the two walls) and only when both runs hold the same bits there;
 anywhere else a non-finite value is a failure even when both runs hold it.
 
-The smoke suite (`tests/run_smoke_tests.py`) checks, on the serial build, split runs of four cases
-against their uninterrupted runs ([`SMOKE_TEST_SUITE.md`](SMOKE_TEST_SUITE.md)).
+The smoke suite (`tests/run_smoke_tests.py`) checks, on the serial build, split runs of four
+benchmark cases and of the ordinary run without `DOBENCHMARK` against their uninterrupted runs
+([`SMOKE_TEST_SUITE.md`](SMOKE_TEST_SUITE.md)).
 
 ## 8. Inspecting a file
 
