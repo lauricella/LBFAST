@@ -250,12 +250,21 @@ module vars
    ! iprobe, jprobe, kprobe: global coordinates of the probe node; nx, ny, nz: size of the subdomain
    ! of this MPI rank; lx, ly, lz: size of the global lattice; nxskip, nyskip, nzskip: size of the
    ! output arrays, sampled every stepskip nodes
+   !
+   ! Input parameters (namelists simulation and fluid of LBFAST.f90). Each has an explicit initial
+   ! value; none relies on the zero of static memory. Optional parameters start at their default,
+   ! the value the DOBENCHMARK block of LBFAST.f90 also gives where it sets them. Required
+   ! parameters (nsteps, lx, ly, lz, visc1; visc2, tau_diff, width and sigma with two components;
+   ! radius for the generic initial condition) start at a value that no valid input gives, and
+   ! check_input (LBFAST.f90) stops the run before the setup when the input leaves them there.
    integer :: iprobe=0,jprobe=0,kprobe=0
-   integer :: nx,ny,nz,step,step_flip,stamp,stamp2D,nsteps,ngpus
+   integer :: nx,ny,nz,step,step_flip,ngpus
+   integer :: nsteps=-1
+   integer :: stamp=100,stamp2D=10
    integer :: stamp_term=huge(1)
    integer :: nxskip,nyskip,nzskip,lxskip,lyskip,lzskip
    integer :: stepskip=1
-   integer :: lx,ly,lz
+   integer :: lx=0,ly=0,lz=0
    integer :: iframe,iframe2D
    integer :: physic_type
    integer :: openbc=0
@@ -277,7 +286,7 @@ module vars
    real(kind=db), dimension(2) :: openbc_w_y=ZERO
    real(kind=db), dimension(2) :: openbc_w_z=ZERO
    
-   logical, save :: lprint,lvtk,lasync,lraw,lrestart
+   logical, save :: lprint=.true.,lvtk=.false.,lasync=.false.,lraw=.true.,lrestart=.false.
    logical, save :: lreadisfluid=.false.
    logical, save :: lreadinit=.false.
    logical, save :: lwriterestart=.false.
@@ -304,7 +313,7 @@ module vars
    integer :: tdiagnostic
    real(kind=db) :: smemory,sram
 
-   integer :: nplanes
+   integer :: nplanes=0
    integer, allocatable, dimension(:) :: ndir,npoint,skip_npoint
 
 #ifdef _OPENACC
@@ -352,14 +361,18 @@ module vars
 
    real(kind=kind(1.d0))  :: ts1,ts2
    real(kind=db), dimension(3) :: center=ZERO
-   real(kind=db) :: uu,udotc,omega,omega_diff,radius,width
-   real(kind=db) :: tau_diff,fx,fy,fz,temp,tau1,tau2
-   real(kind=db) :: sharp_c,sigma,beta,kapp
-   real(kind=db) :: visc1,visc2
+   real(kind=db) :: uu,udotc,omega,omega_diff
+   real(kind=db) :: radius=ZERO,width=ZERO
+   real(kind=db) :: fx=ZERO,fy=ZERO,fz=ZERO
+   real(kind=db) :: tau_diff=ZERO
+   real(kind=db) :: temp,tau1,tau2
+   real(kind=db) :: sigma=-ONE
+   real(kind=db) :: sharp_c,beta,kapp
+   real(kind=db) :: visc1=ZERO,visc2=ZERO
    real(kind=db) :: wettab_r,wettab_b,pc_rate
    real(kind=db), parameter :: eps1=sqrt(2.0_db)*6.0_db
 #ifdef IMPOSED_PRESSURE_GRADIENT
-   real(kind=db) :: rhoIN,rhoOUT
+   real(kind=db) :: rhoIN=ZERO,rhoOUT=ZERO
 #endif
    ! squared lattice speed of sound, cs^2 = 1/3 for the three lattices, and its inverse
    real(kind=db), parameter :: cssq=real(1.d0/3.d0,kind=db)
@@ -856,12 +869,15 @@ module vars
    real(kind=db), allocatable, dimension(:,:,:) ::ABCx,ABCy,ABCz
 #endif
 #ifdef MONOD
-	real(kind=db) :: mu_max,Ks
+	real(kind=db) :: mu_max=ZERO,Ks=ZERO
 #endif
 
 #ifdef REPULSIVE_FLUX
 	integer(kind=isf), allocatable,dimension(:,:,:) :: rep_mask
-	real(kind=db) :: q_th,win,cosOppT,pwr,A_rep	
+	real(kind=db) :: win,pwr
+	! required with REPULSIVE_FLUX (check_input of LBFAST.f90): no input gives -huge(ONE)
+	real(kind=db), parameter :: REPULSIVE_UNSET=-huge(ONE)
+	real(kind=db) :: q_th=REPULSIVE_UNSET,cosOppT=REPULSIVE_UNSET,A_rep=REPULSIVE_UNSET
 #endif
 
    ! phase-mass correction with a Lagrange multiplier (TWOCOMPONENT and INTERNAL_OBSTACLES; bcs3D
@@ -917,7 +933,7 @@ module vars
 #endif
 #endif
    real(kind=db) :: mymemory,totmemory
-   real(kind=db) :: uwall
+   real(kind=db) :: uwall=ZERO
    real(kind=db) :: rrx,rry,rrz
    real(kind=db) :: rho_r=ONE,rho_b=ONE
    real(kind=db) :: invrho_r=ONE,invrho_b=ONE

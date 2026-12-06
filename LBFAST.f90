@@ -257,7 +257,10 @@ program threadsafeLB
       if(allocated(ndir))deallocate(ndir)
       if(allocated(npoint))deallocate(npoint)
       allocate(ndir(nplanes),npoint(nplanes))
-      
+      ! 0 = not given: check_input requires ndir and npoint for each of the nplanes planes
+      ndir=0
+      npoint=0
+
       read(inputio,nml=fluid)
       close(inputio)
       ! Derived parameters: relaxation time tau1 = visc1/cs^2 + 1/2 and frequency omega = 1/tau1.

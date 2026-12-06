@@ -116,7 +116,8 @@ module mpi_template
    integer :: file_offset
    ! proc_x,proc_y,proc_z: number of ranks along x,y,z; pbc_x,pbc_y,pbc_z: 1 for a periodic axis
    integer :: proc_x,proc_y,proc_z
-   integer :: pbc_x,pbc_y,pbc_z
+   ! periodicity flags of the simulation namelist: 1 = periodic (default), 0 = non-periodic
+   integer :: pbc_x=1,pbc_y=1,pbc_z=1
    integer :: mem_stop
    logical :: rreorder
    integer, parameter::  mpid=3     ! mpi dimension
