@@ -703,6 +703,44 @@ contains
       xout(3) = xxs(3) - real(lz,kind=db)*nint(aaa(3)*xxs(3)) 
       
     end subroutine
+
+#ifdef PHASE_BUDGET
+   ! Test only (PHASE_BUDGET, experimental branch phase-laplacian-link-difference): after the
+   ! fields of lreadinit have been read into components 1-4 (p*, u, v, w) of both buffers, set the
+   ! second-order moments 5-10, which driver_read_init_raw leaves to initial_conditions_all, to the
+   ! equilibrium values of the read fields, u_a u_b + cs^2 p* delta_ab, the formula of the generic
+   ! initial condition. Without it the phase-budget cases read p* and u from the files but start
+   ! from the second-order moments of the generic two-droplet condition.
+   subroutine pb_equilibrium_moments
+      implicit none
+      integer :: ii,jj,kk,xblock,yblock,zblock,myblock
+      real(kind=db) :: p,u,v,w
+      do k=1,nz
+        zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
+        do j=1,ny
+          yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
+          do i=1,nx
+            xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
+            myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
+            ii=i-xblock*TILE_DIMx+2*TILE_DIMx
+            jj=j-yblock*TILE_DIMy+2*TILE_DIMy
+            kk=k-zblock*TILE_DIMz+2*TILE_DIMz
+            p=real(hfields_flip(ii,jj,kk,1,myblock),kind=db)
+            u=real(hfields_flip(ii,jj,kk,2,myblock),kind=db)
+            v=real(hfields_flip(ii,jj,kk,3,myblock),kind=db)
+            w=real(hfields_flip(ii,jj,kk,4,myblock),kind=db)
+            hfields_flip(ii,jj,kk,5,myblock)=real(u*u+cssq*p,kind=strdb)
+            hfields_flip(ii,jj,kk,6,myblock)=real(v*v+cssq*p,kind=strdb)
+            hfields_flip(ii,jj,kk,7,myblock)=real(w*w+cssq*p,kind=strdb)
+            hfields_flip(ii,jj,kk,8,myblock)=real(u*v,kind=strdb)
+            hfields_flip(ii,jj,kk,9,myblock)=real(u*w,kind=strdb)
+            hfields_flip(ii,jj,kk,10,myblock)=real(v*w,kind=strdb)
+          enddo
+        enddo
+      enddo
+      hfields_flop=hfields_flip
+   end subroutine pb_equilibrium_moments
+#endif
    
 
 endmodule

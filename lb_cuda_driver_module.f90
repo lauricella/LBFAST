@@ -73,6 +73,9 @@ module lb_cuda_driver
     update_phifields_kernel_xminus,update_phifields_kernel_xplus, &
     update_phifields_kernel_yminus,update_phifields_kernel_yplus, &
     update_phifields_kernel_zminus,update_phifields_kernel_zplus
+#ifdef PHASE_BUDGET
+   use lb_cuda_update_phi, only: phase_budget_kernel,npb_sum,npb_max
+#endif
 #endif
    use lb_cuda_boundary, only: LB_int_boundary_kernel,PHI_int_boundary_kernel, &
     apply_lagrangian_phi_kernel
@@ -82,6 +85,10 @@ module lb_cuda_driver
 #endif
 
    implicit none
+#if defined(TWOCOMPONENT) && defined(PHASE_BUDGET)
+   ! device accumulators of phase_budget_kernel (test only)
+   real(kind=8), device, allocatable, dimension(:), save :: pb_acc_d,pb_max_d
+#endif
    
 
 contains
@@ -2312,6 +2319,93 @@ contains
       return
       
    endsubroutine apply_lagrangian_phi_cuda 
+
+#if defined(TWOCOMPONENT) && defined(PHASE_BUDGET)
+   ! Test only (PHASE_BUDGET, off by default; experimental branch phase-laplacian-link-difference).
+   ! Called by the integrator after each phase update and its halo exchange: launches
+   ! phase_budget_kernel on the fields of the half step (hfields_s holds the velocity the update
+   ! used, phifields_in phi^n, phifields_out phi^(n+1)), sums its terms over the ranks and, on rank
+   ! 0, writes a row of phase_budget.dat at the first call and every LBFAST_PHASE_BUDGET_EVERY
+   ! steps (environment, default 1). Columns (all real64 sums over the fluid nodes):
+   !   1 step
+   !   2 S_in = sum phi^n           3 S_out = sum phi^(n+1)
+   !   4 A_k  = sum -u.(n|grad phi|) 5 D_k = sum tau_diff lap_s   6 H_k = sum -sharp_c divtheta_s
+   !   7 E_round = sum (phi^(n+1) - st)                           8 E_store = sum (st - phi^n - dk)
+   !   9 D_ex = sum tau_diff lap64  10 A_ex = sum -u.g64           11 P_divu = sum phi^n divu
+   !  12 H_ex = sum -sharp_c dth64  13 sum |lap_s - lap64|         14 sum |E_round|
+   !  15 sum divu                   16 number of fluid nodes       17 sum |phi^(n+1) - phi^n|
+   !  18 sum (A_k - A_ex)           19 sum (D_k - D_ex)            20 sum (H_k - H_ex)
+   !  21 nodes with phi^(n+1) = phi^n although dk /= 0             22 sum of dk on those nodes
+   !  23 max |lap_s - lap64|        24 max |lap_s|                 25 max |E_round|
+   !  26 S_in - S_out of the previous call (0 at the first call: phi changed between two updates)
+   !  27 cumulative S_out - S_in    28-46 cumulative sums of columns 4-22 (from the first call)
+   ! (lap_s, divtheta_s: the stored values the update read; lap64, g64, divu, dth64: real64
+   ! stencils of phi^n, u and theta; st = phi^n + dk rounded once to the storage kind.)
+   subroutine phase_budget_cuda(hfields_s,phifields_in,phifields_out)
+      use mpi_template, only: sum_world_real64,minmax_world_real64
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s,phifields_in,phifields_out
+      real(kind=8), dimension(npb_sum) :: hs
+      real(kind=8), dimension(npb_max) :: hm
+      real(kind=8) :: lo,gap
+      real(kind=8), dimension(0:npb_sum), save :: cum
+      real(kind=8), save :: sout_prev=0.0d0
+      integer, save :: every=1
+      logical, save :: first=.true.
+      character(len=32) :: env
+      integer :: q,ie
+
+      if(first)then
+        allocate(pb_acc_d(npb_sum),pb_max_d(npb_max))
+        cum=0.0d0
+        call get_environment_variable('LBFAST_PHASE_BUDGET_EVERY',env,status=ie)
+        if(ie==0)read(env,*,iostat=ie)every
+        if(every<1)every=1
+        if(myrank==0)then
+          open(unit=951,file='phase_budget.dat',status='replace',action='write')
+          write(951,'(a)')'# PHASE_BUDGET (test build): real64 budget of the phase update, columns in '// &
+           'lb_cuda_driver_module.f90 phase_budget_cuda'
+          write(951,'(a,es24.16,a,es24.16,a,i0)')'# tau_diff=',real(tau_diff,kind=8),' sharp_c=', &
+           real(sharp_c,kind=8),' every=',every
+        endif
+      endif
+      pb_acc_d=0.0d0
+      pb_max_d=0.0d0
+      !$acc wait
+      istat = cudaDeviceSynchronize()
+!$acc host_data use_device(isfluid,hfields_s,phifields_in,phifields_out,auxfields,locauxfields)
+      call phase_budget_kernel<<<dimGrid, dimBlock>>>(real(tau_diff,kind=8),real(sharp_c,kind=8), &
+       nx,ny,nz,isfluid,hfields_s,phifields_in,phifields_out,auxfields,locauxfields,pb_acc_d,pb_max_d)
+!$acc end host_data
+      istat = cudaGetLastError()
+      if (istat/= cudaSuccess) call doerror(6,'ERROR in phase_budget_cuda (launch): '// &
+       trim(cudaGetErrorString(istat)))
+      istat = cudaDeviceSynchronize()
+      if (istat/= cudaSuccess) call doerror(6,'ERROR in phase_budget_cuda (sync): '// &
+       trim(cudaGetErrorString(istat)))
+      hs=pb_acc_d
+      hm=pb_max_d
+      do q=1,npb_sum
+        call sum_world_real64(hs(q))
+      enddo
+      do q=1,npb_max
+        lo=0.0d0
+        call minmax_world_real64(lo,hm(q))
+      enddo
+      gap=0.0d0
+      if(.not.first)gap=hs(1)-sout_prev
+      sout_prev=hs(2)
+      cum(0)=cum(0)+(hs(2)-hs(1))
+      do q=3,npb_sum
+        cum(q)=cum(q)+hs(q)
+      enddo
+      if(myrank==0 .and. (first .or. mod(step,every)==0))then
+        write(951,'(i10,45es24.15e3)')step,hs,hm,gap,cum(0),cum(3:npb_sum)
+        flush(951)
+      endif
+      first=.false.
+   end subroutine phase_budget_cuda
+#endif
    
 
 endmodule lb_cuda_driver
