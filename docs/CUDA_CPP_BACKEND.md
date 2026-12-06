@@ -1,4 +1,4 @@
-# C++ CUDA backend: fused kernel, halo exchange, device fields, build without OpenACC
+# C++ CUDA backend: fused kernel, halo exchange, device fields, build without OpenACC and CUDA Fortran
 
 ## Purpose
 
@@ -25,7 +25,12 @@ single precision, selected with a build option:
 4. the build without OpenACC: the GPU of each rank is counted, selected and
    described through a device interface of the backend, and the `cuda_cpp`
    build compiles and links without `-acc`
-   ([Build without OpenACC](#build-without-openacc)).
+   ([Build without OpenACC](#build-without-openacc));
+5. the build without CUDA Fortran: the host side of the fused step is standard
+   Fortran, no CUDA Fortran source is compiled, the executable links the static
+   CUDA runtime, and the host code builds with nvfortran without `-acc` and
+   `-cuda` or with gfortran
+   ([Build without CUDA Fortran](#build-without-cuda-fortran)).
 
 The default build still uses CUDA Fortran and is unchanged.
 
@@ -86,16 +91,15 @@ builds ([Verification builds](#verification-builds)).
 | fused multiply-add on (default at `-O3`), no flush to zero, no fast math | `--fmad=true`, `--ftz=false`, `--prec-div=true`, `--prec-sqrt=true` (the defaults) |
 
 It also defines `LBFAST_CUDA_CPP` for every Fortran and CUDA source. Since
-step 4 `cuda_cpp` compiles and links without OpenACC (`-acc` only belongs to
-the default backend, `LBFAST_ACCFLAGS` of `lbfast_build.mk`): the CUDA Fortran
-sources `lb_cuda_*.f90` keep `-cuda` and the GPU options, the other Fortran
-sources get no GPU option ([Build without OpenACC](#build-without-openacc)).
-The executable is linked by `nvfortran -cuda`, which provides the CUDA runtime,
-and CMake is told not to add a second copy (`CMAKE_CUDA_RUNTIME_LIBRARY
-None`). `nvcc` must be at least as old as the CUDA runtime that `nvfortran`
-links: with NVHPC 24.3 both are CUDA 12.3 on the A30 nodes. At start-up rank 0
-prints the two versions, and the run stops if the backend was compiled with a
-newer CUDA than the runtime.
+step 5 `cuda_cpp` compiles no CUDA Fortran source and gives no Fortran source
+`-acc`, `-cuda` or a GPU option; the executable is linked by the Fortran
+compiler with the static CUDA runtime of the toolkit of `nvcc`
+([Build without CUDA Fortran](#build-without-cuda-fortran)), and CMake is told
+not to add a second copy (`CMAKE_CUDA_RUNTIME_LIBRARY None`). The runtime is
+therefore always that of the `nvcc` that compiled the backend; the installed
+driver must support it. At start-up rank 0 prints the CUDA version the backend
+was compiled with and the version of the runtime in the executable, and the run
+stops if the first is newer.
 
 `LBFAST_NVTX=1` (`make`) or `-DLBFAST_NVTX=ON` (CMake) adds NVTX ranges to
 the host functions of the halo exchange of the backend, for Nsight Systems.
@@ -1090,11 +1094,12 @@ out of the build, and a link without `nvfortran -cuda`.
 ## Build without OpenACC
 
 Since step 4 the `cuda_cpp` build compiles and links without OpenACC (`-acc`).
-The CUDA Fortran modules `lb_cuda_*.f90` are still compiled (with `-cuda`) and
-linked, and `setup_cuda`, `fused_LB_cuda` and the interface probe still live in
-`lb_cuda_driver_module.f90`; removing CUDA Fortran is the next step. The
-default backend is unchanged: its sources preprocess to the same code and its
-`make` command lines are the same.
+In step 4 the CUDA Fortran modules `lb_cuda_*.f90` were still compiled (with
+`-cuda`) and linked, and `setup_cuda`, `fused_LB_cuda` and the interface probe
+still lived in `lb_cuda_driver_module.f90`; step 5 removed them from the C++
+build ([Build without CUDA Fortran](#build-without-cuda-fortran)). The default
+backend is unchanged: its sources preprocess to the same code and its `make`
+command lines are the same.
 
 ### Build features
 
@@ -1107,7 +1112,7 @@ the sources names the feature it needs:
 | Feature | Defined when | Meaning | Used by |
 |---|---|---|---|
 | `LBFAST_GPU` | `_OPENACC` or `LBFAST_CUDA_CPP` | the build runs on a GPU (every supported build) | the call of `setup_cuda`, the printouts `GPU VERSION COMPILED` and `TILE_DIM*` (`LBFAST.f90`) |
-| `LBFAST_CUDA_FORTRAN` | `LBFAST_GPU` | the CUDA Fortran modules `lb_cuda_*.f90` are part of the build | the import of `setup_cuda` and of `fused_LB_cuda`; the guard at the top of each `lb_cuda_*.f90` |
+| `LBFAST_CUDA_FORTRAN` | `LBFAST_GPU` and not `LBFAST_CUDA_CPP` (since step 5; `LBFAST_GPU` in step 4) | the CUDA Fortran modules `lb_cuda_*.f90` are part of the build | the import of `setup_cuda` and of `fused_LB_cuda`; the guard at the top of each `lb_cuda_*.f90` |
 | `LBFAST_DEVICE_API` | `LBFAST_CUDA_CPP` | the GPUs are counted, selected and described through the [device interface](#devices) of the backend, not through OpenACC | `start_mpi`, `setup_mpi`, the device printout and the memory lines |
 | `LBFAST_OPENACC_FIELDS` | `_OPENACC` and not `LBFAST_CUDA_CPP` | the fields and tables of the time loop have device copies in the OpenACC data region of the integrator | the data region (default backend only) |
 | `_OPENACC` (compiler) | `-acc` | the OpenACC runtime and its API: `acc_*` calls, directives, `host_data` | the OpenACC calls; the CUDA Fortran wrappers that pass OpenACC device copies to their kernels |
@@ -1189,8 +1194,9 @@ reversed and given as UUIDs.
 `lbfast_build.mk` separates the OpenACC flag (`LBFAST_ACCFLAGS = -acc`) from
 the common Fortran flags (`LBFAST_FFLAGS = -cpp`) and from the link flags
 (`LBFAST_LDFLAGS = -cuda`). The default backend puts it back where it was, at
-compile and link time; `cuda_cpp` builds without it, and only the CUDA Fortran
-sources and the link get the GPU options:
+compile and link time; `cuda_cpp` builds without it, and in step 4 only the CUDA
+Fortran sources and the link got the GPU options (the lines of step 4; those
+of step 5 are in [Sources and link](#sources-and-link)):
 
 ```text
 mpif90 -O3 -cpp -DLBFAST_CUDA_CPP -DMPI -c integrator_module.f90
@@ -1199,28 +1205,218 @@ mpif90 -O3 -cpp -DLBFAST_CUDA_CPP -cuda -gpu=cc80,lineinfo,ptxinfo,maxregcount:6
 mpif90 -O3 -cuda -gpu=cc80,lineinfo -Minfo=accel -DMPI -o main.x ...
 ```
 
-One host source keeps the flags of the CUDA Fortran sources in the `cuda_cpp`
-build: `vars_module.f90` (`LBFAST_CUDA_CONST_SOURCES`), whose named constants
-(the parameter arrays of the lattice: `p`, `ex`, `dex`, `opp`, ...) the CUDA
-Fortran kernels read on the GPU. nvfortran gives module constants a device image
-only in a module compiled with `-acc` or `-cuda`: with `vars_module.f90`
-compiled for the host only, nvfortran 24.3 stops with a segmentation fault in
-`fort2` on `lb_cuda_boundary_module.f90`, whose kernel indexes them. The
-exception ends with the CUDA Fortran sources.
+In step 4 one host source kept the flags of the CUDA Fortran sources in the
+`cuda_cpp` build: `vars_module.f90` (`LBFAST_CUDA_CONST_SOURCES`), whose named
+constants (the parameter arrays of the lattice: `p`, `ex`, `dex`, `opp`, ...)
+the CUDA Fortran kernels read on the GPU. nvfortran gives module constants a
+device image only in a module compiled with `-acc` or `-cuda`: with
+`vars_module.f90` compiled for the host only, nvfortran 24.3 stops with a
+segmentation fault in `fort2` on `lb_cuda_boundary_module.f90`, whose kernel
+indexes them. The exception ended with the CUDA Fortran sources in step 5.
 
 `tests/check_build_systems.py --backend cuda_cpp` compares the make and CMake
 builds of `cuda_cpp`, CUDA sources included.
+
+## Build without CUDA Fortran
+
+Since step 5 the `cuda_cpp` build compiles no CUDA Fortran source: the GPU
+code of the C++ build is the backend alone, and the host code is Fortran
+without GPU extensions, built by nvfortran without `-acc` and `-cuda` or by
+gfortran. The default backend is unchanged (its sources preprocess to the same
+code; its only new file is the empty `backend_driver_module.f90`).
+
+### Host side of the fused step
+
+`backend_driver_module.f90` (an empty module without `LBFAST_CUDA_CPP`, like
+the other `backend_*` modules) holds what the C++ build needs from
+`lb_cuda_driver_module.f90`, without CUDA Fortran or OpenACC:
+
+- `setup_tiles`, the part of `setup_cuda` that does not depend on the GPU
+  language: the checks of the tile sizes, the number of array blocks and the
+  printouts of rank 0, with the description of the GPU from the
+  [device interface](#devices) in the lines of `printDeviceProperties`;
+- `fused_LB_backend`, the step of the fused kernel through the backend (the C++
+  branch of `fused_LB_cuda`; the success status is compared with 0);
+- the [interface probe](#interface-probe) `cuda_cpp_probe`, which also prints
+  the bits of `omega`, `fx`, `fy`, `fz` as the launcher received them
+  (`lbfast_fused_lb_last_scalars`).
+
+The main program and the integrator import them under the names of
+`lb_cuda_driver` (`setup_cuda`, `fused_lb_cuda`), so the calls do not change.
+`lb_cuda_driver_module.f90` has the code of the default backend again.
+
+### Sources and link
+
+make leaves the `lb_cuda_*.f90` sources out of the build of `cuda_cpp`
+(`F_SOURCES`), and `defines.h` does not define `LBFAST_CUDA_FORTRAN` for it, so
+an `lb_cuda_*.f90` compiled by mistake stops with its `#error`. No Fortran
+source gets `-acc`, `-cuda` or a GPU option (the debug checks stay). The
+executable is linked by the Fortran compiler alone, with the static CUDA
+runtime of the toolkit of `NVCC`: `-L$(CUDA_LIBDIR) $(LBFAST_CUDART_LIBS)`,
+`LBFAST_CUDART_LIBS = -lcudart_static -ldl -lrt -lpthread`, `CUDA_LIBDIR` being
+the `lib64` directory of the toolkit that `nvcc --dryrun` names (`TOP`); set
+`CUDA_LIBDIR` to use another. `cudart-check` stops the build before the link
+when `libcudart_static.a` is not there. The debug builds also link the C++ run time
+(`LBFAST_CXX_RUNTIME_LIBS = -lstdc++`): the backend objects that `nvcc`
+compiles without optimization keep exception tables that name
+`__gxx_personality_v0`; the optimized ones do not. With `make nvfortran-mpi`:
+
+```text
+mpif90 -O3 -cpp -DLBFAST_CUDA_CPP -DMPI -c integrator_module.f90
+nvcc -O3 -std=c++17 -lineinfo -Xptxas -v -maxrregcount=64 -arch=compute_80 -code=sm_80 -DLBFAST_CUDA_CPP -c backends/cuda/lbfast_fused_cuda.cu -o backends/cuda/lbfast_fused_cuda.o
+mpif90 -O3 -DMPI -o main.x ... -L<toolkit>/lib64 -lcudart_static -ldl -lrt -lpthread
+```
+
+CMake leaves the same sources out and links `CUDA::cudart_static` of
+`FindCUDAToolkit`, the toolkit of the CUDA compiler; `CMAKE_CUDA_RUNTIME_LIBRARY`
+stays `None`, so the runtime is linked once. CMake does not add to the link the
+implicit link directories and libraries it detects for the CUDA compiler (those
+of the toolkit and of the host compiler of `nvcc`): with gfortran and an `nvcc`
+whose host compiler is another gcc, the directories of that gcc would come first
+and give the linker an older libgfortran. The compile options of the MPI
+Fortran wrapper (`-fexceptions -pthread` with an Open MPI built by gcc) are
+given to the Fortran sources and the C helpers, as `mpif90` and `mpicc` give them in make,
+but not to the CUDA sources, which make compiles with `nvcc` and no wrapper.
+`tests/check_build_systems.py --backend cuda_cpp` compares the two, also for the
+gfortran targets; it compares the `nvcc` binary and its host compiler by their
+resolved paths, and a make command through an MPI wrapper with the flags the
+wrapper adds (`--showme:compile`).
+
+The objects of the backend are not reproducible byte for byte, even with the
+same command in another build tree: `nvcc` embeds the names of its temporary
+files, a hash per compilation in the names of anonymous-namespace symbols and,
+with `-lineinfo`, absolute paths. Their device code is: the SASS of every
+kernel is the same in such builds, and in the nvfortran and gfortran builds.
+
+### Link dependencies
+
+The executables of the C++ build on Medooza (`readelf -d`, `ldd`, `nm`, and the
+libraries loaded in a run, `LD_DEBUG=libs,files`):
+
+| | nvfortran, HPC-X (`nvfortran-mpi`) | gfortran, Open MPI 4.1.6 (`gfortran-mpi`) |
+|---|---|---|
+| CUDA runtime | static (`libcudart_static.a` of the CUDA 12.3 of NVHPC 24.3): one definition of each `cuda*` function, no `libcudart.so` needed | the same |
+| CUDA driver | `libcuda.so.1`, loaded at run time by the runtime | the same |
+| Fortran run time | `libnvf`, `libnvomp`, `libnvcpumath`, `libnvc` (and `libnvhpcatm`) | `libgfortran.so.5`, `libquadmath`, `libmvec` (glibc vector math) |
+| MPI | `libmpi*` of HPC-X 2.17.1 | `libmpi*` of the Open MPI built by gcc 12.2.1, `libxpmem` |
+| OpenACC, CUDA Fortran | none | none |
+| loaded at run time by MPI | UCX transports; `libuct_cuda` loads the shared `libcudart.so.12` of NVHPC | UCX transports; the CUDA plugin of hwloc loads the shared `libcudart.so.12` of the CUDA 12.3.2 module (and its OpenCL plugin `libOpenCL`) |
+
+The build itself links the CUDA runtime once; the MPI libraries load a second,
+shared CUDA runtime for their own use at run time, as they do with any CUDA
+application. The backend uses the static one (`compiled with CUDA 12030, CUDA
+runtime 12030` at start-up). Serial builds have the same list without MPI.
+
+
+
+### Host compilers
+
+| | nvfortran | gfortran |
+|---|---|---|
+| make targets | `nvfortran`, `nvfortran-mpi`, `nvfortran-debug`, `nvfortran-mpi-debug` (and the NVML targets) | `gfortran`, `gfortran-mpi`, `gfortran-debug`, `gfortran-mpi-debug` |
+| CMake | NVHPC Fortran compiler | GNU Fortran compiler (`FC=gfortran`) |
+| Backends | both | `cuda_cpp` only: the targets (`gnu-check`) and CMake refuse the default backend, which needs OpenACC and CUDA Fortran |
+| Fortran flags | `LBFAST_FFLAGS` and the options of the build type | `LBFAST_GNU_FFLAGS = -cpp`; `-O3`, or `-O0 -g` with `-fcheck=all -fbacktrace -finit-real=snan -finit-integer=-99999999 -ffpe-trap=invalid,zero,overflow`; no `-march`, no fast-math option, the standard line length |
+| C helpers | `nvc` (`mpicc`) | `gcc` (`mpicc`) |
+| MPI | the MPI library of the NVIDIA HPC SDK | an MPI library built with gfortran: its `mpif90` wrapper and its Fortran module `mpi` (make: `gnu-check` refuses a wrapper that does not call gfortran; CMake: `MPI_Fortran_HAVE_F90_MODULE`). The module of another compiler cannot be used |
+| Backend | `nvcc` (`NVCC`) | the same `nvcc` |
+
+The backend objects do not depend on the host compiler of the Fortran code, but
+they do depend on `nvcc` and on its own host compiler. On Medooza the modules of
+the gcc Open MPI load another CUDA 12.3 toolkit (12.3.2, `nvcc` V12.3.107) and
+put the g++ 12 of gcc-toolset-12 first in the PATH; to obtain the backend
+objects of the nvfortran builds, give the `nvcc` of NVHPC 24.3 and the system
+g++ explicitly:
+
+```bash
+module purge
+module load intel/gcc/gcc-12 intel/gcc-12.2.1/openmpi-4.1.6
+make gfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp \
+  NVCC="/opt/share/sdk/intel/nvidia_hpc_sdk/Linux_x86_64/24.3/cuda/12.3/bin/nvcc -ccbin /usr/bin/g++"
+```
+
+and, with CMake, `CUDACXX=<the same nvcc>` and `CUDAHOSTCXX=/usr/bin/g++`.
+
+Five constructs that nvfortran tolerates and gfortran refuses, or that its
+checks stop, were fixed without changing what any build computes:
+
+- `coordblock` (`vars_module.f90`), which returns an array, was declared
+  `elemental` and is now `pure` (nothing calls it);
+- the `use vars` list of `mpi_module.f90` named `rho` and `f`, and the
+  `use mpi_template` list of `integrator_module.f90` named `lbuff`, none of
+  which exists;
+- `driver_read_init_raw` (`lreadinit`) copied the phase field, which is
+  allocated only with `TWOCOMPONENT`, in every build; gfortran stopped with a
+  segmentation fault in the copy of the unallocated array;
+- the two-droplet initial condition, computed in every build before the
+  benchmark one overwrites it, divided by `rhophi_loc`, undefined without
+  `TWOCOMPONENT`; it raised the IEEE invalid flag and stopped the gfortran
+  debug build (`-ffpe-trap=invalid`). One-component builds now use 1.
+
+`PRINTHALF` (half-precision output, `real(kind=2)`) stops a build with a
+compiler other than nvfortran. The gfortran debug build
+(`-fcheck=all -finit-real=snan -ffpe-trap=invalid,zero,overflow`) runs the
+paths of the scope (analytic and `lreadinit` initial conditions, output,
+restart and continuation, time-limit exit, every diagnostic of the backend, 1
+to 4 ranks and serial) with no run-time error and no trap.
+
+### Results across host compilers
+
+The GPU code is the same with both host compilers (the same backend objects or
+the same SASS), and so are the scalars the launcher receives (`omega`, `fx`,
+`fy`, `fz`, bit for bit: interface probe). What differs is computed on the host:
+
+- **Analytic initial conditions.** The Taylor-Green initial state is computed
+  on the host in single precision with the scalar `sincos`, `cos` and `tanh`
+  of each run time (`__fs_*` of NVHPC, glibc for gfortran), whose results
+  differ by an ulp at some arguments; gfortran vectorizes none of these calls
+  (the initial condition is the same with `-fno-tree-vectorize`; `libmvec` is
+  used elsewhere in `vars_module.f90`). At 64^3
+  and 128^3 about half of the nodes of p*, u, v, pxx, pyy, pxy differ at step 0,
+  by 3-8 ulp of the field scale; the GPU then carries the difference (after 1000
+  steps u within about 10 ulp of its scale; the energy within 3e-8).
+- **`lreadinit`.** p*, u, v, w are read from the files bit for bit by both
+  builds, but the second-order moments are not read: they keep the analytic
+  initial condition of each build, so the two builds differ from step 0.
+- **Restart.** Continuing from the same checkpoint, the two builds compute the
+  same state bit for bit ([Restart across host compilers](#restart-across-host-compilers)).
+- **Diagnostics and output.** On the same fields the host reductions give the
+  same results; the order of the MPI reductions changes the last digits with
+  the decomposition in the same way with both compilers. The standard output
+  differs only in the list-directed lines (gfortran writes other widths and
+  digits), and at the end nvfortran prints `FORTRAN STOP` per rank while
+  gfortran reports the IEEE flags raised (underflow only).
+- **Representation.** The kinds of the C interface are the same (`c_int` 4,
+  `c_float` 4, `c_double` 8, `c_intptr_t` and `c_size_t` 8). `.true.` is -1
+  (all bits) with nvfortran and 1 with gfortran; no logical crosses the C
+  interface or enters the restart file (the trailer stores integers). The count
+  rate of `system_clock` differs (gfortran 1e9/s with 64-bit integers); the
+  timers use 64-bit counts. `random_seed` and `random_number` are those of each
+  run time (not used in the scope).
+
+### Restart across host compilers
+
+A checkpoint written by one host compiler and continued by the other (even and
+odd steps, full and ordinary restart files, body force, normal and time-limit
+exits, 1 to 4 ranks) gives the moment arrays, the mask and the trailer of the
+uninterrupted run of the writer bit for bit, in both directions. The format
+does not record the host compiler, and no warning is printed. The Taylor-Green
+diagnostic is the one exception: at a restart `open_taylorgreen` recomputes its
+reference energy `Ekin0` from the analytic initial condition of the continuing
+build, which differs between the compilers, so after a cross-compiler restart
+the rows of `taylorgreen.dat` differ by a constant factor (1 + 9.4e-8 in the
+test); with one compiler the continuation is exact, diagnostics included.
 
 ## Limitations
 
 - Only the configuration of the [Scope](#scope) is supported. Double
   precision needs 80 KB of shared memory per block with the same tiling,
   more than the 64 KB of an AMD MI250X compute unit.
-- The CUDA Fortran modules stay compiled and linked in the `cuda_cpp` build,
-  which still needs `nvfortran -cuda` (it provides the CUDA runtime) and
-  `setup_cuda`, `fused_LB_cuda` and the interface probe of
-  `lb_cuda_driver_module.f90`; OpenACC is no longer needed
-  ([Build without OpenACC](#build-without-openacc)).
+- The `cuda_cpp` build needs neither OpenACC nor CUDA Fortran; it needs the
+  CUDA toolkit of the backend (`nvcc` and its static runtime) and an NVIDIA
+  driver that supports it. The host compilers verified are nvfortran 24.3 (with
+  its HPC-X Open MPI) and gfortran 12.2.1 (with an Open MPI 4.1.6 built by it),
+  on the A30 nodes of Medooza.
 - The OpenACC exchange of the moments was retired from the `cuda_cpp` build in
   step 3; it stays in the default build. The other halo exchanges and the
   synchronizations around the fused kernel and `MPI_Waitall` are unchanged.
