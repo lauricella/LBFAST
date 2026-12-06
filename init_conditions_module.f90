@@ -119,7 +119,10 @@ contains
 
       ! Two droplets of radius `radius` centred at (lx/2-radius-7, ly/2, lz/2+radius-4) and
       ! (lx/2+radius+6, ly/2, lz/2-radius+3), with x velocity 0.02*(sel1-sel2), so that they move
-      ! towards each other along x, and p* = phi * 2 sigma/(radius rho cs^2).
+      ! towards each other along x. Two components: phi is their indicator and p* = phi * 2 sigma/
+      ! (radius rho cs^2), the Laplace pressure inside them. One component: there is no interface
+      ! and no surface tension, so the two spheres only carry the velocity and p* = 0; radius is
+      ! their size.
 		do k = 1, nz
 		   gk = nz*coords(3) + k
 		   zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
@@ -149,7 +152,7 @@ contains
 							   (real(gj,kind=db) - float(ly)/two )**2 + &
 							   (real(gk,kind=db) - float(lz)/two + radius - 3)**2 )
 
-				 ! individual smooth indicator fields (φ ~ 0 inside, ~1 outside)
+				 ! individual smooth indicator fields (~1 inside, ~0 outside)
 				 sel1 = 0.5_db + 0.5_db * tanh( (radius - dist1) / 2.0_db )
 				 sel2 = 0.5_db + 0.5_db * tanh( (radius - dist2) / 2.0_db )
 
@@ -168,8 +171,11 @@ contains
                  ! one component: the density is 1 (rhophi_loc was undefined here)
                  rhophi_loc = 1.0_db
 #endif                
+#ifdef TWOCOMPONENT
+                ! Laplace pressure inside the droplets
                 tempphi2 = tempphi*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)
 				loc_press = loc_press + tempphi2
+#endif
 				 
 			    ! crisp velocity: uniform inside each core (phi~1 region)
 				!if (sel1 > 0.1_db) then 
