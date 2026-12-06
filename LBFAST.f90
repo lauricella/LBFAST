@@ -24,7 +24,7 @@ program threadsafeLB
    use mpi_template, only : myrank,proc_x,proc_y,proc_z,pbc_x,pbc_y,pbc_z, &
     coords,start_mpi,setup_mpi,exchange_isf_sendrecv,exchange_isf_intpbc, &
     exchange_isf_wait,dostop,print_version_code,nprocs,minmax_world_real64, &
-    doerror,barrier_world
+    doerror,barrier_world,sum_world_i8arr
 #ifdef LBFAST_DEVICE_API
    use mpi_template, only : ndev,device_report
 #endif
@@ -59,8 +59,10 @@ program threadsafeLB
    real(kind=db) :: dist,tot_time,Glups
    real(kind=kind(1.d0)) :: t_loop_min,t_loop_max
    integer :: nsteps_run
-   ! problems found in the input by check_input
+   ! problems found in the input by check_input; nodes of isfluid.raw that are neither 0 nor 1
    integer :: ninput_errors=0
+   integer(int64), dimension(1) :: nbad_isfluid
+   character(len=200) :: line_input
 #ifdef _NVML
    real(kind=db) :: Pavg=ZERO,eff_glups_per_w,E_tot,J_per_LUP
 #endif
@@ -345,8 +347,18 @@ program threadsafeLB
    isfluid=1
    
    if(lreadisfluid)then
+     call check_input_file('isfluid.raw','lreadisfluid')
      if(myrank==0)write(6,'(a)') 'Reading initialization isfluid file.....'
      call driver_read_isfluid_raw(0)
+     ! Every value must be 0 (solid) or 1 (fluid): the readers convert with int(), which would turn
+     ! 0.5 into a solid node and 2 into a node that is neither.
+     nbad_isfluid(1)=count(arr_3d(1:nx,1:ny,1:nz)/=0.0 .and. arr_3d(1:nx,1:ny,1:nz)/=1.0)
+     call sum_world_i8arr(1,nbad_isfluid)
+     if(nbad_isfluid(1)>0)then
+       write(line_input,'(i0,a)')nbad_isfluid(1),' values of isfluid.raw are neither 0 (solid) '// &
+        'nor 1 (fluid)'
+       call stop_input(trim(line_input))
+     endif
      if(myrank==0)write(6,'(a)') 'Completed!'
    endif
    
@@ -471,6 +483,13 @@ program threadsafeLB
    flop = 3 - flip
    call initial_conditions_all
    if(lreadinit)then
+     call check_input_file('rho.raw','lreadinit')
+     call check_input_file('u.raw','lreadinit')
+     call check_input_file('v.raw','lreadinit')
+     call check_input_file('w.raw','lreadinit')
+#ifdef TWOCOMPONENT
+     call check_input_file('phi.raw','lreadinit')
+#endif
      if(myrank==0)write(6,'(a)') 'Reading initialization files.....'
      call driver_read_init_raw(0)
      if(myrank==0)write(6,'(a)') 'Completed!'
@@ -783,5 +802,36 @@ contains
       ninput_errors=ninput_errors+1
       if(myrank==0)write(6,'(2a)')'ERROR: input: ',text
    end subroutine input_error
+
+   ! Stop every rank on a problem of the input that every rank has found: rank 0 prints the line,
+   ! then barrier and doerror with code 6, as check_input.
+   subroutine stop_input(text)
+      character(len=*), intent(in) :: text
+      if(myrank==0)then
+        write(6,'(2a)')'ERROR: input: ',text
+        call flush(6)
+      endif
+      call barrier_world
+      call doerror(6)
+   end subroutine stop_input
+
+   ! A RAW file read at the start (isfluid.raw with lreadisfluid; rho.raw, u.raw, v.raw, w.raw and
+   ! phi.raw with lreadinit) must exist and hold lx*ly*lz 4-byte reals: a shorter file would end
+   ! the serial read with a run-time error, or leave part of the array of the parallel read
+   ! unset. Every rank inquires the same file, so all ranks stop together.
+   subroutine check_input_file(name,option)
+      character(len=*), intent(in) :: name,option
+      logical :: exists
+      integer(int64) :: fsize,expected
+      inquire(file=name,exist=exists,size=fsize)
+      expected=4_int64*int(lx,int64)*int(ly,int64)*int(lz,int64)
+      if(.not.exists)then
+        call stop_input(name//' (read with '//option//' = .true.) does not exist')
+      elseif(fsize/=expected)then
+        write(line_input,'(a,i0,a,i0,a,i0,a,i0,a,i0,a)')' has ',fsize,' bytes; ',lx,'x',ly,'x',lz, &
+         ' 4-byte reals are ',expected,' bytes'
+        call stop_input(name//' (read with '//option//' = .true.)'//trim(line_input))
+      endif
+   end subroutine check_input_file
 
 end program
