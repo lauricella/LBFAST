@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from array import array
 from pathlib import Path
 
 
@@ -28,11 +29,13 @@ def set_macro(text, name, value=None, enabled=True):
 
 
 def configure(original, selected):
+    """defines.h for a case: selected is its benchmark macro, or None for the ordinary run
+    without DOBENCHMARK (generic initial condition, every parameter from the input)."""
     text = original
-    required = {"LATTICE": "27", "HIGHORDER": None, "PRC": "8",
-                "STRPRC": "8", "DOBENCHMARK": None}
+    required = {"LATTICE": "27", "HIGHORDER": None, "PRC": "8", "STRPRC": "8"}
     for name, value in required.items():
         text = set_macro(text, name, value)
+    text = set_macro(text, "DOBENCHMARK", enabled=selected is not None)
     text = set_macro(text, "MIXEDPRC", enabled=False)
     text = set_macro(text, "USEGNUPLOT", enabled=False)
     for name in CASE_MACROS:
@@ -41,7 +44,7 @@ def configure(original, selected):
     for name in ("TWOCOMPONENT", "DENSRATIO", "CSF"):
         text = set_macro(text, name, enabled=not one_component)
     text = set_macro(text, "PRINTPHI",
-                     enabled=selected in ("LAPLACE", "CAPILLARYWAVE", "LAMBTEST"))
+                     enabled=selected in ("LAPLACE", "CAPILLARYWAVE", "LAMBTEST", None))
     if selected == "POISEUILLE":
         text = set_macro(text, "POISEUILLESTARTREST")
     return text
@@ -114,12 +117,82 @@ def check_poiseuille(directory):
     return "force generates symmetric flow; umax={:.4g}".format(maximum), maximum
 
 
+def raw_values(path):
+    """The 4-byte reals of a RAW frame."""
+    values = array("f")
+    values.frombytes(path.read_bytes())
+    return values
+
+
+def check_generic(directory):
+    """Ordinary run without DOBENCHMARK: two droplets of the generic initial condition. With
+    PRINTPHI the rho frames hold phi. Every frame finite; the droplets move; the sum of phi (the
+    phase mass) of the last frame within 5e-3 (relative) of that of the first. The bound is a
+    sanity check, not a conservation test: phi is advected in the advective form and the initial
+    velocity of the generic condition is not solenoidal, so the sum oscillates, by up to 1.5e-3 in
+    the first 40 steps of this case (O2 validation, job 1372010)."""
+    output = directory / "output"
+    phi = sorted(output.glob("out_rho_*.raw"))
+    vel = sorted(output.glob("out_vel_*.raw"))
+    if len(phi) < 2 or len(vel) < 2:
+        raise RuntimeError("fewer than two frames of phi and velocity")
+    for path in phi + vel:
+        if not all(math.isfinite(value) for value in raw_values(path)):
+            raise RuntimeError("non-finite value in " + path.name)
+    first, last = math.fsum(raw_values(phi[0])), math.fsum(raw_values(phi[-1]))
+    drift = abs(last - first) / abs(first)
+    if drift > 5.0e-3:
+        raise RuntimeError("phase mass changed by {:.3g} (relative)".format(drift))
+    if max(abs(value) for value in raw_values(vel[-1])) <= 0.0:
+        raise RuntimeError("the velocity of the last frame is zero")
+    return "finite fields; phase-mass drift={:.3g}".format(drift), drift
+
+
+def remove_input(text, *names):
+    """Remove the assignments of names from a namelist text."""
+    for name in names:
+        text = re.sub(r"(?im)^[ \t]*{}[ \t]*=[^\n]*\n".format(name), "", text)
+    return text
+
+
+# Refusals of the input (LBFAST.f90 check_input and check_input_file): each run must stop with a
+# nonzero status and print exactly these lines (prefixes), before the setup.
+REFUSALS = (
+    ("refusal_parameters", {"pbc_x": "2", "stamp": "0"}, ("visc1", "radius", "sigma"),
+     ("ERROR: input: stamp and stamp2D (simulation) must be >= 1 when lprint is .true.",
+      "ERROR: input: pbc_x, pbc_y, pbc_z (simulation) must be 0 or 1",
+      "ERROR: input: visc1 (fluid) is required and must be > 0",
+      "ERROR: input: sigma (fluid) is required and must be >= 0",
+      "ERROR: input: radius (fluid) is required and must be > 0",
+      "ERROR: input: 5 problem(s) in the input file, stop")),
+    ("refusal_isfluid", {"lreadisfluid": ".true."}, (),
+     ("ERROR: input: isfluid.raw (read with lreadisfluid = .true.) does not exist",)),
+)
+
+
+def check_refusals(case_dir, binary, input_name):
+    text = (case_dir / input_name).read_text()
+    for leg, values, removed, lines in REFUSALS:
+        directory = case_dir / leg
+        if directory.exists():
+            shutil.rmtree(str(directory))
+        directory.mkdir()
+        (directory / input_name).write_text(remove_input(set_input(text, **values), *removed))
+        code = command([str(binary), input_name], directory, directory / "run.log")
+        log = (directory / "run.log").read_text(errors="replace").splitlines()
+        missing = [line for line in lines if not any(row.startswith(line) for row in log)]
+        if code == 0 or missing:
+            raise RuntimeError("{}: status {}, missing lines {}".format(leg, code, missing))
+    return "refusals of an incomplete input and of a missing isfluid.raw"
+
+
 CASES = (
     ("laplace_csf", "LAPLACE", "laplace_smoke.inp", check_laplace),
     ("capillary_wave", "CAPILLARYWAVE", "capillary_wave_smoke.inp", check_capillary),
     ("lamb_oscillation", "LAMBTEST", "lamb_smoke.inp", check_lamb),
     ("taylor_green", "TAYLORGREEN", "taylorgreen_smoke.inp", check_taylor_green),
     ("poiseuille_force", "POISEUILLE", "poiseuille_force_smoke.inp", check_poiseuille),
+    ("generic_no_benchmark", None, "generic_smoke.inp", check_generic),
 )
 
 # Restart split checks (docs/RESTART.md): for these cases the run also writes its restart file,
@@ -129,11 +202,13 @@ CASES = (
 # among them. Every split is even, so the newest state of LEG2 is in the same buffer as in the
 # uninterrupted run (plot_poiseuille.dat is written from that buffer). The Taylor-Green case
 # also checks a refusal: LEG2 with another grid must stop with a nonzero status and the grid
-# message, and leave every file of its directory unchanged.
+# message, and leave every file of its directory unchanged. The case without DOBENCHMARK writes no
+# .dat file: its RAW frames (output/out_*.raw) must be the same byte for byte instead.
 SPLITS = {"taylor_green": (14, 16, "taylorgreen.dat"),
           "lamb_oscillation": (8, 12, "lamb.dat"),
           "laplace_csf": (12, 8, "laplace.dat"),
-          "poiseuille_force": (46, 54, "plot_poiseuille.dat")}
+          "poiseuille_force": (46, 54, "plot_poiseuille.dat"),
+          "generic_no_benchmark": (10, 10, None)}
 
 
 def checksums(directory):
@@ -176,7 +251,11 @@ def check_restart_split(name, case_dir, binary, input_name):
     if (case_dir / "restart_leg2" / "output" / "restart.raw").read_bytes() != reference:
         raise RuntimeError("restart split: the restart file of LEG2 differs from the reference")
     names = sorted(path.name for path in case_dir.glob("*.dat") if path.name != "time.dat")
-    if data_name not in names:
+    if data_name is None:
+        names = sorted("output/" + path.name for path in (case_dir / "output").glob("out_*.raw"))
+        if not names:
+            raise RuntimeError("restart split: the reference wrote no RAW frame")
+    elif data_name not in names:
         raise RuntimeError("restart split: the reference wrote no " + data_name)
     for name_dat in names:
         other = case_dir / "restart_leg2" / name_dat
@@ -298,6 +377,8 @@ def main():
                 detail, metric = checker(case_dir)
                 if name in SPLITS:
                     detail += "; " + check_restart_split(name, case_dir, binary, input_name)
+                if macro is None:
+                    detail += "; " + check_refusals(case_dir, binary, input_name)
                 status = "PASS"
             except Exception as error:
                 detail = str(error)
