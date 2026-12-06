@@ -23,10 +23,8 @@
 program threadsafeLB
    use mpi_template, only : myrank,proc_x,proc_y,proc_z,pbc_x,pbc_y,pbc_z, &
     coords,start_mpi,setup_mpi,exchange_isf_sendrecv,exchange_isf_intpbc, &
-    exchange_isf_wait,dostop,print_version_code,nprocs,minmax_world_real64
-#ifdef SMAGORINSKI
-   use mpi_template, only : doerror
-#endif
+    exchange_isf_wait,dostop,print_version_code,nprocs,minmax_world_real64, &
+    doerror,barrier_world
 #ifdef LBFAST_DEVICE_API
    use mpi_template, only : ndev,device_report
 #endif
@@ -61,6 +59,8 @@ program threadsafeLB
    real(kind=db) :: dist,tot_time,Glups
    real(kind=kind(1.d0)) :: t_loop_min,t_loop_max
    integer :: nsteps_run
+   ! problems found in the input by check_input
+   integer :: ninput_errors=0
 #ifdef _NVML
    real(kind=db) :: Pavg=ZERO,eff_glups_per_w,E_tot,J_per_LUP
 #endif
@@ -263,6 +263,9 @@ program threadsafeLB
 
       read(inputio,nml=fluid)
       close(inputio)
+      ! Stop on a missing or invalid parameter before anything is derived from the input
+      ! (check_input, below).
+      call check_input
       ! Derived parameters: relaxation time tau1 = visc1/cs^2 + 1/2 and frequency omega = 1/tau1.
       ! TWOCOMPONENT: beta and kapp are the coefficients of the chemical potential
       ! 4 beta phi (phi-1) (phi-1/2) - kapp lap(phi), sharp_c multiplies the sharpening term
@@ -692,5 +695,93 @@ program threadsafeLB
    call device_report('at the end of the run')
 #endif
    call dostop('program correctly closed')
+
+contains
+
+   ! check_input: the parameters of the simulation and fluid namelists, as read. Every rank reads the
+   ! same input and applies the same rules, so all ranks reach the same verdict: rank 0 prints one
+   ! line "ERROR: input: ..." per problem, then all ranks stop together (barrier, then doerror with
+   ! code 6), before the setup and the time loop. A required parameter starts at a value that no
+   ! valid input gives (vars_module.f90), so a missing one and an invalid one are reported alike. The
+   ! checks on optional parameters are those whose violation would divide by zero or index outside
+   ! an array later.
+   subroutine check_input
+      integer :: l,lext,lxe,lye,lze
+      character(len=200) :: line
+      ninput_errors=0
+      lxe=lx
+      lye=ly
+      lze=lz
+      if(lweakscaling)then
+        ! lx, ly, lz are set below from MYSIDE and the decomposition
+        if(MYSIDE<=0)call input_error('MYSIDE (compile-time macro) must be > 0 with lweakscaling')
+        lxe=MYSIDE*proc_x
+        lye=MYSIDE*proc_y
+        lze=MYSIDE*proc_z
+      elseif(lx<=0 .or. ly<=0 .or. lz<=0)then
+        call input_error('lx, ly, lz (simulation) are required and must be > 0')
+      endif
+      if(nsteps<0)call input_error('nsteps (simulation) is required and must be >= 0')
+      if(stepskip<1)call input_error('stepskip (simulation) must be >= 1')
+      if(stamp_term<1)call input_error('stamp_term (simulation) must be >= 1')
+      if(lprint .and. (stamp<1 .or. stamp2D<1))call input_error( &
+       'stamp and stamp2D (simulation) must be >= 1 when lprint is .true.')
+      if(time_limit>ZERO .and. every_time_check<1)call input_error( &
+       'every_time_check (simulation) must be >= 1 when time_limit > 0')
+      if(pbc_x/=0 .and. pbc_x/=1 .or. pbc_y/=0 .and. pbc_y/=1 .or. pbc_z/=0 .and. pbc_z/=1) &
+       call input_error('pbc_x, pbc_y, pbc_z (simulation) must be 0 or 1')
+      if(nplanes<0)call input_error('nplanes (simulation) must be >= 0')
+      do l=1,nplanes
+        select case(ndir(l))
+        case(1)
+          lext=lxe
+        case(2)
+          lext=lye
+        case(3)
+          lext=lze
+        case default
+          write(line,'(a,i0,a)')'ndir(',l,') (fluid) is required for each of the nplanes planes '// &
+           'and must be 1, 2 or 3'
+          call input_error(trim(line))
+          cycle
+        end select
+        if(npoint(l)<1 .or. npoint(l)>lext)then
+          write(line,'(a,i0,a,i0,a)')'npoint(',l,') (fluid) is required for each of the nplanes '// &
+           'planes and must be between 1 and ',lext,', the size along ndir'
+          call input_error(trim(line))
+        endif
+      enddo
+      if(.not.(visc1>ZERO))call input_error('visc1 (fluid) is required and must be > 0')
+#ifdef TWOCOMPONENT
+      if(.not.(visc2>ZERO))call input_error('visc2 (fluid) is required and must be > 0')
+      if(.not.(tau_diff>ZERO))call input_error('tau_diff (fluid) is required and must be > 0')
+      if(.not.(width>ZERO))call input_error('width (fluid) is required and must be > 0')
+      if(.not.(sigma>=ZERO))call input_error('sigma (fluid) is required and must be >= 0')
+#endif
+#ifdef REPULSIVE_FLUX
+      if(A_rep==REPULSIVE_UNSET .or. cosOppT==REPULSIVE_UNSET .or. q_th==REPULSIVE_UNSET) &
+       call input_error('A_rep, cosOppT and q_th (fluid) are required with REPULSIVE_FLUX')
+#endif
+#ifndef DOBENCHMARK
+      ! the generic initial condition (initial_conditions_all): two droplets of radius `radius`
+      if(.not.lreadinit .and. .not.(radius>ZERO))call input_error( &
+       'radius (fluid) is required and must be > 0: it is the size of the two droplets of the '// &
+       'generic initial condition (no DOBENCHMARK, lreadinit = .false.)')
+#endif
+      if(ninput_errors>0)then
+        if(myrank==0)then
+          write(6,'(a,i0,a)')'ERROR: input: ',ninput_errors,' problem(s) in the input file, stop'
+          call flush(6)
+        endif
+        call barrier_world
+        call doerror(6)
+      endif
+   end subroutine check_input
+
+   subroutine input_error(text)
+      character(len=*), intent(in) :: text
+      ninput_errors=ninput_errors+1
+      if(myrank==0)write(6,'(2a)')'ERROR: input: ',text
+   end subroutine input_error
 
 end program
