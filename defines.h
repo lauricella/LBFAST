@@ -45,6 +45,26 @@
 #include "lbfast_config.h"
 #endif
 
+/* Benchmark selectors. Each selects, under DOBENCHMARK, the initial condition of one benchmark
+   (init_conditions_module.f90), and also its diagnostics and theory files (statistics.f90,
+   integrator_module.f90, print_module.f90), which do not test DOBENCHMARK. Without DOBENCHMARK the
+   run starts from the generic initial condition or from the files of lreadinit, so a selector
+   would report the diagnostics of a benchmark that is not run; two selectors would mix two
+   benchmarks. These combinations stop the build, in make and in CMake (also with
+   LBFAST_USE_DEFINES_H=OFF, whose lbfast_config.h is included above). */
+#if !defined(DOBENCHMARK) && (defined(TAYLORGREEN) || defined(LAPLACE) || defined(LAMBTEST) || \
+    defined(CAPILLARYWAVE) || defined(POISEUILLE) || defined(POISEUILLESTARTREST) || \
+    defined(TWOPOISEUILLE) || defined(VELUNIFORMV))
+#error A benchmark selector (TAYLORGREEN LAPLACE LAMBTEST CAPILLARYWAVE POISEUILLE POISEUILLESTARTREST TWOPOISEUILLE VELUNIFORMV) needs DOBENCHMARK
+#endif
+#if defined(TAYLORGREEN) + defined(LAPLACE) + defined(LAMBTEST) + defined(CAPILLARYWAVE) + \
+    defined(POISEUILLE) + defined(TWOPOISEUILLE) + defined(VELUNIFORMV) > 1
+#error At most one benchmark selector (TAYLORGREEN LAPLACE LAMBTEST CAPILLARYWAVE POISEUILLE TWOPOISEUILLE VELUNIFORMV) can be defined
+#endif
+#if defined(POISEUILLESTARTREST) && !defined(POISEUILLE)
+#error POISEUILLESTARTREST is a variant of POISEUILLE and needs it
+#endif
+
 #ifdef LAPLACE
 #define TWOCOMPONENT
 #define DENSRATIO
