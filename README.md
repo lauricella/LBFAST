@@ -390,13 +390,23 @@ required filenames are:
 | `w.raw` | Velocity component along `z`. |
 | `phi.raw` | Phase-field variable, required only for two-component simulations. |
 
-The files set `p*`, the velocity and `phi` only. The initial condition of the
-build runs first (without `DOBENCHMARK` the generic one, with `DOBENCHMARK` that
-of the benchmark), and the second-order moments keep its values: they are not
-those of the fields read. Without `DOBENCHMARK` they come from the two droplets
-of radius `radius`; with two components they include the droplets' Laplace
-pressure, so `radius` is required (see
-[Required Parameters, Defaults and Checks](#required-parameters-defaults-and-checks)).
+The files set `p*`, the velocity and `phi`; the second-order moments are then
+set to the equilibrium of the velocity read, `a2_ab = u_a u_b`, in both buffers
+(see "Initial state and stored moments" above). `u.raw`, `v.raw`, `w.raw` are
+taken as the stored first moment, as the analytic conditions define it.
+`lreadinit` is a start from macroscopic fields at equilibrium, not an exact
+restart: the RAW files hold neither the non-equilibrium part of the moments
+(the stress of the velocity gradients, the half-force terms) nor the wall
+ghosts and the phase-mass target of a running case, and a `vel` frame after
+step 0 holds `u + F/(2 rho)` (above), so a run started from the frames of
+another run does not continue it bit for bit (with a force, its stored velocity
+starts half a force step ahead); use `lrestart` and `output/restart.raw` for
+that ([`docs/RESTART.md`](docs/RESTART.md)). Until
+2026-12 (O10-B) the second-order moments kept the values of the analytic initial
+condition of the build (without `DOBENCHMARK` those of the two droplets of
+radius `radius`), unrelated to the fields read. The analytic initial condition
+still runs first, and its other fields (the auxiliary fields of the phase,
+zero) are kept.
 
 ### Periodic Boundary Conditions
 

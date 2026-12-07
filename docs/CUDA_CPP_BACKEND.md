@@ -1414,8 +1414,10 @@ the same SASS), and so are the scalars the launcher receives (`omega`, `fx`,
   by 3-8 ulp of the field scale; the GPU then carries the difference (after 1000
   steps u within about 10 ulp of its scale; the energy within 3e-8).
 - **`lreadinit`.** p*, u, v, w are read from the files bit for bit by both
-  builds, but the second-order moments are not read: they keep the analytic
-  initial condition of each build, so the two builds differ from step 0.
+  builds. Until 2026-12 the second-order moments kept the analytic initial
+  condition of each build, so the two builds differed from step 0; since O10-B
+  they are set to `u_a u_b` of the velocity read (one rounded product per
+  moment), the same in both builds.
 - **Restart.** Continuing from the same checkpoint, the two builds compute the
   same state bit for bit ([Restart across host compilers](#restart-across-host-compilers)).
 - **Diagnostics and output.** On the same fields the host reductions give the
