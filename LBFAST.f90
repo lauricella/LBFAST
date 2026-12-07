@@ -140,7 +140,7 @@ program threadsafeLB
         write(6,*) 'proc_z = decomposition along z'
         write(6,*) 'STOP!'
       endif
-      call dostop
+      call doerror(6)
    endif
    
    if (narg /= 4 .and. lreadinput) then
@@ -154,7 +154,7 @@ program threadsafeLB
         write(6,*) 'input  = name of input file'
         write(6,*) 'STOP!'
       endif
-      call dostop
+      call doerror(6)
    endif
 
    do i = 1, narg
@@ -190,7 +190,7 @@ program threadsafeLB
           write(6,*) 'input  = name of input file'
           write(6,*) 'STOP!'
         endif
-        call dostop
+        call doerror(6)
      endif
      
      do i = 1, narg
@@ -257,7 +257,7 @@ program threadsafeLB
           write(6,*)'ERROR: file ',trim(inipFile),' does not exist!'
           write(6,*) 'STOP!'
         endif
-        call dostop
+        call doerror(6)
       endif
       open(unit=inputio,file=trim(inipFile),status='old')
       read(inputio,nml=simulation)
