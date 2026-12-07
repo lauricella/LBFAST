@@ -549,7 +549,7 @@ compiled in two-component mode, of the phase-field model.
 |---|---|
 | `fx`, `fy`, `fz` | Constant external accelerations in lattice-Boltzmann units. |
 | `visc1` | Kinematic viscosity of the fluid, or of component 1 in two-component simulations, in lattice-Boltzmann units. |
-| `radius` | Initial droplet radius, used for droplet benchmarks such as Laplace and Lamb tests. |
+| `radius` | Initial droplet radius: the two droplets of the generic initial condition (no `DOBENCHMARK`), the benchmark sphere (the default benchmark and `LAPLACE`), the Lamb spheroid (`LAMBTEST`), the half-thickness of the slab of `CAPILLARYWAVE`. Positive and finite where it is used (below, "Required Parameters, Defaults and Checks"). |
 | `width` | Diffuse-interface thickness used in two-component cases such as layered Poiseuille, Laplace, and Lamb tests. |
 | `center` | Initial droplet center or reference position for benchmark initial conditions. |
 | `tau_diff` | Interface diffusivity in the conservative Allen-Cahn phase-field model. Available in two-component mode. |
@@ -576,20 +576,38 @@ Required parameters have no default and must be given in the input:
 - with two components, `visc2`, `tau_diff`, `width` (positive) and `sigma`
   (0 or positive);
 - with `REPULSIVE_FLUX`, `A_rep`, `cosOppT` and `q_th`;
-- without `DOBENCHMARK`, `radius` (positive): the size of the two droplets of
-  the generic initial condition. With `lreadinit = .true.` or
+- without `DOBENCHMARK`, `radius` (positive and finite): the size of the two
+  droplets of the generic initial condition. With `lreadinit = .true.` or
   `lrestart = .true.` it is optional in every build: the files of `lreadinit`
   set `p*`, the velocity and `phi`, and the second-order moments are set from
   the velocity read; the restart file replaces every field the generic
   condition sets (moments and `phi`, both buffers). Nothing computed from
-  `radius` survives. (From O7 to O10-B, 2026-12, with two components `radius`
+  `radius` survives, and without a valid `radius` the condition computes
+  nothing from it. (From O7 to O10-B, 2026-12, with two components `radius`
   was required with `lreadinit` too, because the second-order moments of the
   generic condition, which held the Laplace pressure of its droplets divided by
   `radius`, were kept.)
 
 With `DOBENCHMARK`, `nsteps`, `lx`, `ly`, `lz` and `radius` take the defaults
 of the benchmark block of `LBFAST.f90` (`100`, `MYSIDE`, `MYSIDE/4`) when the
-input does not give them.
+input does not give them. A `radius` given in the input must be positive and
+finite where the build uses it (O13, 2026-12; until then the benchmark sphere
+and `LAMBTEST` divided by it without a check):
+
+| build | `radius` is | required |
+|---|---|---|
+| without `DOBENCHMARK` | the size of the generic droplets | when the generic condition is the initial state (not `lreadinit`, not `lrestart`) |
+| default benchmark, `LAPLACE`, `VELUNIFORMV` (two components) | the radius of the benchmark droplet | when it is the initial state |
+| default benchmark, one component | the radius of the benchmark sphere; `width` (otherwise not required with one component) its interface width | both when it is the initial state |
+| `LAMBTEST` | the equivalent radius of the droplet and of the theoretical period of the final comparison | in every run, also with `lrestart` or `lreadinit` |
+| `CAPILLARYWAVE` | the half-thickness of the slab and of the frequency written in every row of `capillary_wave.dat` | in every run |
+| `TAYLORGREEN`, `POISEUILLE`, `TWOPOISEUILLE`, `VELUNIFORMV` (one component) | not used | never |
+
+When it is not required, the analytic condition, which a restart or the files
+of `lreadinit` replace, computes nothing from an invalid value (the fields keep
+zero there). `radius` is not recorded in the restart file: with `LAMBTEST` and
+`CAPILLARYWAVE` a restart must give the value of the first run, or the
+diagnostics continue with another one.
 
 The optional parameters and their defaults are: `stamp` 100, `stamp2D` 10,
 `stepskip` 1, `stamp_term` the largest integer (no probe output), `lprint` and
