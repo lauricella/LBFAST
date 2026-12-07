@@ -1,0 +1,40 @@
+&simulation
+   nsteps=100
+   stamp=100
+   stamp2D=1000000
+   stamp_term=100
+   stepskip=1
+   lreadisfluid=.false.
+   lreadinit=.true.
+   lwriterestart=.false.
+   lx=24
+   ly=24
+   lz=8
+   iprobe=12
+   jprobe=12
+   kprobe=4
+   lprint=.true.
+   lvtk=.false.
+   lraw=.true.
+   lasync=.false.
+   lrestart=.false.
+   pbc_x=0
+   pbc_y=0
+   pbc_z=1
+   openbc=1
+   openbc_type_x=0,2
+   openbc_u_x=0.01,0.0
+   openbc_v_x=0.005,0.0
+   openbc_w_x=0.0,0.0
+   openbc_type_y=0,2
+   openbc_u_y=0.01,0.0
+   openbc_v_y=0.005,0.0
+   openbc_w_y=0.0,0.0
+   nplanes=0
+&end
+&fluid
+   fx=0.0
+   fy=0.0
+   fz=0.0
+   visc1=0.1
+&end
