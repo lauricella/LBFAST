@@ -784,6 +784,17 @@ match the number of MPI processes:
 Nprocs = Px x Py x Pz
 ```
 
+Each rank owns an equal subdomain of `lx/Px x ly/Py x lz/Pz` nodes, cut into
+GPU tiles of `GPUTILEX x GPUTILEY x GPUTILEZ` nodes (8 x 8 x 8 by default,
+`defines.h`). So every global size must be a multiple of its decomposition
+integer, and every local size a multiple of the tile and of `stepskip`. The
+input check refuses any other decomposition before the setup and before any
+output, on every rank, with one `ERROR: input:` line per axis and exit code 6,
+as for the other input problems; so do a decomposition integer below 1, a
+number of MPI processes other than `Px x Py x Pz`, a wrong command line and a
+missing input file. (Until 2026-12, O14, these refusals ended with exit code 0
+and no output, so a script could not tell them from a completed run.)
+
 Output files are written to an `output` directory, which is created
 automatically in the directory from which the run is launched.
 
