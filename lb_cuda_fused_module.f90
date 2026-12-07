@@ -170,6 +170,13 @@ contains
 
 #ifdef TWOCOMPONENT	  
                     phi_loc=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
+#ifdef INTERNAL_OBSTACLES
+                    ! a solid node (isfluid = 0): its moments and force are zeroed below, so its
+                    ! populations must not depend on its phi either (through 1/rho and the relaxation
+                    ! rate): beyond a non-periodic face, in the halo, phi is never written, and a NaN
+                    ! or a huge value there made the face-plane outputs NaN (0 * NaN, O8b)
+                    if(isfluid(i,j,k) == 0)phi_loc=ZERO
+#endif
 #endif                  
 #ifdef DENSRATIO
                   
@@ -492,6 +499,13 @@ contains
 
 #ifdef TWOCOMPONENT	  
                     phi_loc=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
+#ifdef INTERNAL_OBSTACLES
+                    ! a solid node (isfluid = 0): its moments and force are zeroed below, so its
+                    ! populations must not depend on its phi either (through 1/rho and the relaxation
+                    ! rate): beyond a non-periodic face, in the halo, phi is never written, and a NaN
+                    ! or a huge value there made the face-plane outputs NaN (0 * NaN, O8b)
+                    if(isfluid(i,j,k) == 0)phi_loc=ZERO
+#endif
 #endif                  
 #ifdef DENSRATIO
                   
@@ -848,6 +862,13 @@ contains
 
 #ifdef TWOCOMPONENT	  
                     phi_loc=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
+#ifdef INTERNAL_OBSTACLES
+                    ! a solid node (isfluid = 0): its moments and force are zeroed below, so its
+                    ! populations must not depend on its phi either (through 1/rho and the relaxation
+                    ! rate): beyond a non-periodic face, in the halo, phi is never written, and a NaN
+                    ! or a huge value there made the face-plane outputs NaN (0 * NaN, O8b)
+                    if(isfluid(i,j,k) == 0)phi_loc=ZERO
+#endif
 #endif                  
 #ifdef DENSRATIO
                   
@@ -1266,6 +1287,13 @@ contains
 
 #ifdef TWOCOMPONENT	  
                     phi_loc=real(phifields_s(ii,jj,kk,1,myblock),kind=db)
+#ifdef INTERNAL_OBSTACLES
+                    ! a solid node (isfluid = 0): its moments and force are zeroed below, so its
+                    ! populations must not depend on its phi either (through 1/rho and the relaxation
+                    ! rate): beyond a non-periodic face, in the halo, phi is never written, and a NaN
+                    ! or a huge value there made the face-plane outputs NaN (0 * NaN, O8b)
+                    if(isfluid(i,j,k) == 0)phi_loc=ZERO
+#endif
 #endif                  
 #ifdef DENSRATIO
                   
