@@ -558,7 +558,9 @@ contains
       nz = lz/proc_z
 
 !
-! some check
+! some check: check_input refuses these decompositions first (O14, 2026-12); here they only
+! guard the layout and end every rank with doerror(6) (they ended with MPI_finalize and
+! stop, exit status 0)
       lcheck=.false.
       if((nx*proc_x).NE.lx) then
          write(6,*) "ERROR: global and local size along x not valid!!" &
@@ -578,12 +580,7 @@ contains
          lcheck=.true.
       endif
 
-      if(lcheck)then
-#ifdef MPI
-         call MPI_finalize(ierr)
-#endif
-         stop
-      endif
+      if(lcheck)call doerror(6)
 !
       ! Output fields are subsampled every stepskip nodes: local and global sizes must be
       ! multiples of stepskip.
@@ -614,12 +611,7 @@ contains
          lcheck=.true.
       endif
 
-      if(lcheck)then
-#ifdef MPI
-         call MPI_finalize(ierr)
-#endif
-         stop
-      endif
+      if(lcheck)call doerror(6)
       
       lxskip = lx/stepskip
       lyskip = ly/stepskip
@@ -644,12 +636,7 @@ contains
          lcheck=.true.
       endif
 
-      if(lcheck)then
-#ifdef MPI
-         call MPI_finalize(ierr)
-#endif
-         stop
-      endif
+      if(lcheck)call doerror(6)
       
       ! Position of each 2D output plane on the subsampled grid; npoint is rounded to a multiple
       ! of stepskip
@@ -778,7 +765,9 @@ contains
                proc_x*proc_y*proc_z, 'procs'
             write(6,'(a,i4,a)') 'ERROR: launched on', nprocs, 'processes'
          end if
-         call dostop('ERROR mpi job lunched with wrong number of processes')
+         ! check_input refuses it first (O14); exit status 6, not dostop's 0
+         if (myrank.eq.0) write(6,'(a)') 'ERROR mpi job launched with wrong number of processes'
+         call doerror(6)
       end if
 !
 !
