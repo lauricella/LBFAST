@@ -866,7 +866,14 @@ module vars
    integer, save :: ntotlocauxfields
    
 #ifdef MULTIHIT
+   ! ABC acceleration of the turbulence forcing (per unit mass), set once by setup_abc_forcing
+   ! (init_conditions_module.f90) from the inputs below (fluid namelist): abc_ampl is required
+   ! (check_input of LBFAST.f90: no input gives ABC_UNSET), the coefficients and the mode have the
+   ! defaults of accLB and of the hit_abc case of ASTER-LB
    real(kind=db), allocatable, dimension(:,:,:) ::ABCx,ABCy,ABCz
+   real(kind=db), parameter :: ABC_UNSET=-huge(ONE)
+   real(kind=db) :: abc_ampl=ABC_UNSET,abc_a=ONE,abc_b=ONE,abc_c=ONE
+   integer :: abc_mode=1
 #endif
 #ifdef MONOD
 	real(kind=db) :: mu_max=ZERO,Ks=ZERO

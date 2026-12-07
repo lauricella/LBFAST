@@ -49,6 +49,9 @@ program threadsafeLB
     get_totram
    
    use initial_condts, only: initial_conditions_all
+#ifdef MULTIHIT
+   use initial_condts, only: setup_abc_forcing
+#endif
    use bcs3D, only: setup_face_conditions,set_face_wetting,check_wall_geometry, &
     setup_phase_link_closure
    use stat_module, only: compare_benchmark
@@ -79,6 +82,9 @@ program threadsafeLB
     
    namelist /fluid/ fx,fy,fz,visc1, &
     radius,width,center, &
+#ifdef MULTIHIT
+    abc_ampl,abc_a,abc_b,abc_c,abc_mode, &
+#endif
 #ifdef TWOCOMPONENT
     tau_diff,sigma,wettab_r,wettab_b,llagrange,lagrange_every,phase_link_closure,visc2, &
 #ifdef MONOD	
@@ -482,6 +488,10 @@ program threadsafeLB
    flip=mod(step,2)+1     
    flop = 3 - flip
    call initial_conditions_all
+#ifdef MULTIHIT
+   ! the ABC forcing (static): before the data region of the integrator copies it to the device
+   call setup_abc_forcing
+#endif
    if(lreadinit)then
      call check_input_file('rho.raw','lreadinit')
      call check_input_file('u.raw','lreadinit')
@@ -554,6 +564,11 @@ program threadsafeLB
       write(6,'(a,g16.8)') 'sigma',sigma
 #endif
       write(6,'(a,g16.8)') 'radius',radius
+#ifdef MULTIHIT
+      write(6,'(a,g16.8)') 'abc_ampl',abc_ampl
+      write(6,'(a,3g16.8)') 'abc_a abc_b abc_c',abc_a,abc_b,abc_c
+      write(6,'(a,i0)') 'abc_mode ',abc_mode
+#endif
       write(6,'(a,g16.8)') 'width',width
       write(6,'(a,3g16.8)')'center',center
 #ifdef REPULSIVE_FLUX
@@ -776,6 +791,20 @@ contains
       if(.not.(tau_diff>ZERO))call input_error('tau_diff (fluid) is required and must be > 0')
       if(.not.(width>ZERO))call input_error('width (fluid) is required and must be > 0')
       if(.not.(sigma>=ZERO))call input_error('sigma (fluid) is required and must be >= 0')
+#endif
+#ifdef MULTIHIT
+      ! the ABC forcing (setup_abc_forcing): a finite amplitude (0 switches the forcing off),
+      ! finite coefficients, a mode resolved on the smallest side, a triperiodic box (the field is
+      ! periodic with the box and the forcing is defined for homogeneous turbulence)
+      if(.not.(abc_ampl>=ZERO .and. abc_ampl<huge(ONE)))call input_error( &
+       'abc_ampl (fluid) is required with MULTIHIT and must be finite and >= 0: the amplitude '// &
+       'of the ABC acceleration')
+      if(.not.(abs(abc_a)<huge(ONE) .and. abs(abc_b)<huge(ONE) .and. abs(abc_c)<huge(ONE))) &
+       call input_error('abc_a, abc_b, abc_c (fluid) must be finite')
+      if(abc_mode<1 .or. 2*abc_mode>min(lxe,lye,lze))call input_error( &
+       'abc_mode (fluid) must be >= 1 and at most half of the smallest of lx, ly, lz')
+      if(pbc_x/=1 .or. pbc_y/=1 .or. pbc_z/=1)call input_error( &
+       'MULTIHIT needs pbc_x = pbc_y = pbc_z = 1: the ABC forcing is defined on a triperiodic box')
 #endif
 #ifdef REPULSIVE_FLUX
       if(A_rep==REPULSIVE_UNSET .or. cosOppT==REPULSIVE_UNSET .or. q_th==REPULSIVE_UNSET) &
