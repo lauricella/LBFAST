@@ -72,6 +72,17 @@ floating-point options (for example the verification builds of `CUDA_CPP_BACKEND
 `nvc++` or without fused multiply-add) is not told apart, and its continuation is exact only if
 its arithmetic is the same.
 
+**Across code versions.** "Exact", in the checks of section 4 and in the line printed at load,
+means that the file and the reading build agree on every recorded item: format, kinds, build
+bits, lattice, boundary topology, geometry, schedules and physical parameters. A bit-identical
+continuation also needs the reading code to perform the same arithmetic as the writer, and the
+file does not record the code version. A version that changes a numerical operator without
+changing a recorded item reads the files of the earlier version as exact and continues them with
+its own arithmetic: the format is compatible, but the continuation is not the trajectory of the
+earlier version bit for bit. The link-difference Laplacian of the phase field
+([`FUSED_KERNELS.md`](FUSED_KERNELS.md)) is such a change for every two-component run. The
+split runs of section 7 compare continuations within one version.
+
 **State and diagnostics across host compilers.** A continuation has two parts, and they do not
 have to agree. The first is the dynamic state: the moments of both buffers, `phi`, the mask and
 the counters, which the file holds. The second is the diagnostics that the host derives from that
