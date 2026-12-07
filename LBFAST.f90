@@ -49,9 +49,6 @@ program threadsafeLB
     get_totram
    
    use initial_condts, only: initial_conditions_all
-#ifdef PHASE_BUDGET
-   use initial_condts, only: pb_equilibrium_moments
-#endif
    use bcs3D, only: setup_face_conditions,set_face_wetting,check_wall_geometry, &
     setup_phase_link_closure
    use stat_module, only: compare_benchmark
@@ -495,10 +492,6 @@ program threadsafeLB
 #endif
      if(myrank==0)write(6,'(a)') 'Reading initialization files.....'
      call driver_read_init_raw(0)
-#ifdef PHASE_BUDGET
-     ! PHASE_BUDGET (development diagnostic): second-order moments at the equilibrium u u of the read u
-     call pb_equilibrium_moments
-#endif
      if(myrank==0)write(6,'(a)') 'Completed!'
    endif
    

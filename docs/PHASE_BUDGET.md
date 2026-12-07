@@ -66,12 +66,15 @@ With `make`, add `#define PHASE_BUDGET` to `defines.h`; with CMake, add
 `-DLBFAST_EXTRA_DEFINES=PHASE_BUDGET`. Only two-component builds of the
 default backend compile it.
 
-With `lreadinit = .true.` it also sets the second-order moments 5-10 to the
-equilibrium `u_a u_b` of the read velocity (the moments are second-order
-Hermite moments, whose equilibrium has no `p*` term), instead of the values the
-generic initial condition leaves there. A run with `lreadinit` therefore
-starts from a different state with and without `PHASE_BUDGET`; without
-`lreadinit` the run is the same, byte for byte.
+The diagnostic only observes: it reads the phase field and the moments and
+writes `phase_budget.dat`, and changes no field, no initial condition and no
+step of the run, which is the same byte for byte with and without it (with and
+without `lreadinit`). Its file is not reproducible bit for bit from run to run
+(the real64 sums are atomic additions, whose order varies: about `1e-14` of
+`S0`), while the state of the run is. Until 2026-12 it also set the
+second-order moments of an `lreadinit` start to the equilibrium `u_a u_b` of
+the velocity read; that initialization is now part of `lreadinit` itself, in
+every build (O10-B), and was removed from the diagnostic.
 
 ## Cost
 
