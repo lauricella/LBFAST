@@ -204,6 +204,22 @@ ordinary run: the parameters come from the input only (see
 and the initial condition is the generic one of `init_conditions_module.f90`
 (two droplets of radius `radius` moving towards each other; with one
 component, two spheres that carry the velocity) or the files of `lreadinit`.
+
+**Initial state and stored moments.** Every initial condition stores the
+moments of an equilibrium: `p*`, the velocity `u` and the second-order Hermite
+coefficients `a2_ab = u_a u_b` (the stored moments 5-10 are
+`sum_l (c_la c_lb - cs^2 delta_ab) f_l`, whose equilibrium has no `p*` term). The
+stored velocity is the first moment `sum_l c_l f_l`; the kernels add half of the
+force to it, and the corresponding term to `a2`, inside every step (Guo
+forcing), so with a force acting at step 0 the velocity of the forcing scheme
+is `u + F/(2 rho)`, as for every benchmark. Frame 0 writes the stored velocity;
+the later `vel` frames write the velocity after the first half of the force of
+their step, `u + F/(2 rho)`.
+The non-equilibrium stress of the initial velocity gradients is not included:
+it builds up in the first steps. Until 2026-12 the generic condition stored
+`u u + cs^2 p*` on the diagonal (the raw second moment of the equilibrium), an
+isotropic non-equilibrium stress `cs^2 p*` that decayed as `(1 - omega)^n`
+(O10-A); the benchmark conditions were already at equilibrium.
 A selector needs `DOBENCHMARK`, at most one selector can be defined, and
 `POISEUILLESTARTREST` needs `POISEUILLE`: otherwise `defines.h` stops the build
 with `#error`, in `make` and in CMake.
