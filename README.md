@@ -455,7 +455,15 @@ the face plane of every node of the first fluid plane, on all its rows along a
 periodic transverse axis (until 2026-12 the rows on the transverse boundaries
 of a periodic axis were skipped, and kept the no-slip links of the wall there:
 O8b, B2); the zero-gradient copy of `phi` covers the same rows of the face
-plane.
+plane. Known limitation (O12, 2026-12, not corrected): at a node next to two
+non-periodic faces (an edge of the domain) both face conditions replace all the
+links from solid nodes, so the replacement is applied twice, and next to a wall
+of the geometry (`isfluid.raw`) the open condition also replaces the links from
+that wall. Open faces are qualified for a single non-periodic axis whose
+transverse axes are periodic (uniform stream: exact velocity; velocity inlet within about
+1 % of the imposed value); channels with walls along a transverse axis and
+domains with two or three non-periodic axes are not (two open axes with
+zero-gradient faces can diverge).
 
 ### 2D Plane Output
 

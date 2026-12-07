@@ -1072,7 +1072,11 @@ Each is a separate problem, present before step 3, recorded and not changed:
   non-periodic faces without `INTERNAL_OBSTACLES` and the face planes of the
   open faces (`openbc = 1`), whose halo is never written (README, "Periodic
   Boundary Conditions"), and `MULTIHIT`, whose forcing arrays `ABCx`, `ABCy`,
-  `ABCz` are allocated but never set. These remain open.
+  `ABCz` are allocated but never set. The first two were closed by O8
+  (2026-12): a non-periodic axis without `INTERNAL_OBSTACLES` is refused at
+  start-up, and the halo beyond every non-periodic face is solid and never
+  read (the open-face and wall-face runs no longer depend on the content of
+  memory); `MULTIHIT` remains open here.
 - **A build without `DOBENCHMARK` did not compile (fixed).** `LBFAST.f90`
   used `MYSIDE` in its weak-scaling block but defined it only under
   `DOBENCHMARK`. The default is now defined in every build, and such builds
