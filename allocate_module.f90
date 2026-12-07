@@ -65,6 +65,14 @@ contains
       
       ntotforces=TILE_DIMx*TILE_DIMy*TILE_DIMz*nforces*nblocks
       allocate(forces(TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks))
+      ! defined values everywhere, once: the kernels write the force only at fluid nodes
+      ! (abs(isfluid) = 1; with FUSED_MOMENTS nowhere), and the exchanges copy it into the halo
+      ! along periodic or decomposed directions, but the fused kernel reads it also at the other
+      ! nodes, interior and halo. Zero is the force they receive (no force on non-fluid nodes);
+      ! isfluid never changes after the start-up, so the elements no kernel writes stay zero.
+      ! The device copy is the copy-in of the OpenACC data region of the integrator (default
+      ! backend), after this point; the C++ backend zero-fills its own device copy.
+      forces=ZEROSTR
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!      
       
       
