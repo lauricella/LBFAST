@@ -791,14 +791,19 @@ contains
       ! and the run NaN). With one component radius only shapes the velocity of the two spheres,
       ! whose u*u stays in the second-order moment and is finite for any finite radius (0, the
       ! initial value, included): with lreadinit it is not required.
+      ! At a restart (lrestart) radius is not required in either build: restart_load replaces
+      ! every field the generic condition sets, the ten moments and phi of the newest state in
+      ! both buffers (the file always holds them, or the restart is refused), before any of them
+      ! is read; what the condition computed from radius is discarded.
 #ifdef TWOCOMPONENT
-      if(.not.(radius>ZERO))call input_error( &
+      if(.not.lrestart .and. .not.(radius>ZERO))call input_error( &
        'radius (fluid) is required and must be > 0: it is the size of the two droplets of the '// &
-       'generic initial condition, whose second-order moments are kept also with lreadinit')
+       'generic initial condition, whose second-order moments are kept also with lreadinit '// &
+       '(not required with lrestart)')
 #else
-      if(.not.lreadinit .and. .not.(radius>ZERO))call input_error( &
+      if(.not.lrestart .and. .not.lreadinit .and. .not.(radius>ZERO))call input_error( &
        'radius (fluid) is required and must be > 0: it is the size of the two droplets of the '// &
-       'generic initial condition (no DOBENCHMARK, lreadinit = .false.)')
+       'generic initial condition (no DOBENCHMARK, lreadinit = .false., lrestart = .false.)')
 #endif
 #endif
       if(ninput_errors>0)then

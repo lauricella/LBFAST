@@ -298,7 +298,12 @@ def check_restart_split(name, case_dir, binary, input_name):
             directory.mkdir()
         else:
             shutil.copytree(str(case_dir / "restart_leg1"), str(directory))
-        (directory / input_name).write_text(set_input(text, nsteps=steps, **extra))
+        leg_text = set_input(text, nsteps=steps, **extra)
+        if leg == "restart_leg2" and name == "generic_no_benchmark":
+            # radius is not required at a restart: the file replaces every field that the
+            # generic initial condition computes from it (O7), so LEG2 runs without it
+            leg_text = remove_input(leg_text, "radius")
+        (directory / input_name).write_text(leg_text)
         code = command([str(binary), input_name], directory, directory / "run.log")
         if code:
             raise RuntimeError("restart split: {} exited with status {}".format(leg, code))
@@ -320,6 +325,8 @@ def check_restart_split(name, case_dir, binary, input_name):
         if not other.exists() or other.read_bytes() != (case_dir / name_dat).read_bytes():
             raise RuntimeError("restart split: {} of LEG2 differs from the reference".format(name_dat))
     detail = "restart split {}+{} identical ({})".format(n1, n2, " ".join(names))
+    if name == "generic_no_benchmark":
+        detail += ", LEG2 without radius"
     if name == "taylor_green":
         directory = case_dir / "restart_refusal"
         if directory.exists():

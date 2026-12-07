@@ -511,7 +511,9 @@ Required parameters have no default and must be given in the input:
   `lreadinit = .true.`: the files do not hold the second-order moments, which
   keep the values of the generic condition, and these contain the Laplace
   pressure of its droplets, divided by `radius` (see below). With one component
-  and `lreadinit = .true.` it is optional.
+  and `lreadinit = .true.` it is optional. With `lrestart = .true.` it is
+  optional in every build: the restart file replaces every field the generic
+  condition sets (moments and `phi`, both buffers) before any of them is read.
 
 With `DOBENCHMARK`, `nsteps`, `lx`, `ly`, `lz` and `radius` take the defaults
 of the benchmark block of `LBFAST.f90` (`100`, `MYSIDE`, `MYSIDE/4`) when the

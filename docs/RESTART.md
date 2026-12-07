@@ -203,7 +203,9 @@ variable):
 Id 6 (an order-independent geometry hash in the design) is retired: two solid sets with the same
 count, sum and sum of squares of their global indices collided, so the mask itself is stored.
 Inputs used only by the initial condition (`radius`, `center`, `uwall`), `wettab_b` (never read)
-and the output settings are not recorded. Sizes of the test files: Taylor-Green `64^3` with
+and the output settings are not recorded; at a restart the initial condition still runs, but the
+loaded state replaces everything it sets, so `radius` is not required there (README, "Required
+Parameters, Defaults and Checks"). Sizes of the test files: Taylor-Green `64^3` with
 4-byte reals 10,518,760 bytes; `384^3` with 8-byte reals 4,536,926,440 bytes (arrays 6-10 start
 beyond `2^31`); two components with `DENSRATIO` and walls, `512^3`, 8-byte reals, 16.1 GB.
 

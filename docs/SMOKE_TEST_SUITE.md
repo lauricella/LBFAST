@@ -91,7 +91,7 @@ byte-identical in `restart_leg2`; the file named below must be among them:
 | Lamb oscillation | 8 + 12 | `lamb.dat` (previous-step velocity in the file) |
 | CSF Laplace | 12 + 8 | `laplace.dat` (the summary block of the first leg is cut before the file continues) |
 | Forced Poiseuille | 46 + 54 | `plot_poiseuille.dat` (walls, no `FUSED_MOMENTS`) |
-| Ordinary run without `DOBENCHMARK` | 10 + 10 | none: every RAW frame `output/out_*.raw` instead |
+| Ordinary run without `DOBENCHMARK` | 10 + 10 | none: every RAW frame `output/out_*.raw` instead; `restart_leg2` runs without `radius`, which a restart does not require (the file replaces every field the generic initial condition computes from it) |
 
 The Taylor--Green case also restarts `restart_leg1` with `lx = 40`
 (`restart_refusal`): the run must stop with a nonzero status, print the line
