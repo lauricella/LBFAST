@@ -553,13 +553,15 @@ Required parameters have no default and must be given in the input:
   (0 or positive);
 - with `REPULSIVE_FLUX`, `A_rep`, `cosOppT` and `q_th`;
 - without `DOBENCHMARK`, `radius` (positive): the size of the two droplets of
-  the generic initial condition. With two components it is required also with
-  `lreadinit = .true.`: the files do not hold the second-order moments, which
-  keep the values of the generic condition, and these contain the Laplace
-  pressure of its droplets, divided by `radius` (see below). With one component
-  and `lreadinit = .true.` it is optional. With `lrestart = .true.` it is
-  optional in every build: the restart file replaces every field the generic
-  condition sets (moments and `phi`, both buffers) before any of them is read.
+  the generic initial condition. With `lreadinit = .true.` or
+  `lrestart = .true.` it is optional in every build: the files of `lreadinit`
+  set `p*`, the velocity and `phi`, and the second-order moments are set from
+  the velocity read; the restart file replaces every field the generic
+  condition sets (moments and `phi`, both buffers). Nothing computed from
+  `radius` survives. (From O7 to O10-B, 2026-12, with two components `radius`
+  was required with `lreadinit` too, because the second-order moments of the
+  generic condition, which held the Laplace pressure of its droplets divided by
+  `radius`, were kept.)
 
 With `DOBENCHMARK`, `nsteps`, `lx`, `ly`, `lz` and `radius` take the defaults
 of the benchmark block of `LBFAST.f90` (`100`, `MYSIDE`, `MYSIDE/4`) when the

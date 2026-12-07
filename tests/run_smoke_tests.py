@@ -180,11 +180,6 @@ REFUSALS = (
       "ERROR: input: 5 problem(s) in the input file, stop")),
     ("refusal_isfluid", {"lreadisfluid": ".true."}, (),
      ("ERROR: input: isfluid.raw (read with lreadisfluid = .true.) does not exist",)),
-    # two components: radius is required also with lreadinit, since the second-order moments of
-    # the generic condition (a division by radius) are kept after the files are read
-    ("refusal_lreadinit_radius", {"lreadinit": ".true."}, ("radius",),
-     ("ERROR: input: radius (fluid) is required and must be > 0",
-      "ERROR: input: 1 problem(s) in the input file, stop")),
 )
 
 
@@ -201,37 +196,75 @@ def check_refusals(case_dir, binary, input_name):
         missing = [line for line in lines if not any(row.startswith(line) for row in log)]
         if code == 0 or missing:
             raise RuntimeError("{}: status {}, missing lines {}".format(leg, code, missing))
-    return ("refusals of an incomplete input, of a missing isfluid.raw and of lreadinit "
-            "without radius")
+    return "refusals of an incomplete input and of a missing isfluid.raw"
 
 
-def check_lreadinit(case_dir, binary, input_name):
-    """The same case started from RAW files (lreadinit = .true., radius given): p* = 0, the
-    fluid at rest and a sphere of phi of radius 8 at the centre of the grid of the input. The
-    run must end with status 0, every frame must be finite, and frame 0 of phi (PRINTPHI) must
-    be phi.raw itself. With radius absent the run was NaN from frame 1 (O7)."""
-    text = (case_dir / input_name).read_text()
-    size = [int(re.search(r"(?im)^[ \t]*{}[ \t]*=[ \t]*(\d+)".format(name), text).group(1))
-            for name in ("lx", "ly", "lz")]
-    directory = case_dir / "lreadinit"
-    if directory.exists():
-        shutil.rmtree(str(directory))
-    directory.mkdir()
-    (directory / input_name).write_text(set_input(text, lreadinit=".true."))
-    phi = array("f")
+def lreadinit_fields(size):
+    """RAW fields of check_lreadinit: phi a sphere of radius 8 at the centre, p* = 0.002 phi and
+    a velocity with all three components and products nonzero."""
+    fields = {name: array("f") for name in ("rho.raw", "u.raw", "v.raw", "w.raw", "phi.raw")}
     for k in range(1, size[2] + 1):
         for j in range(1, size[1] + 1):
             for i in range(1, size[0] + 1):
                 distance = math.sqrt((i - size[0] / 2.0) ** 2 + (j - size[1] / 2.0) ** 2 +
                                      (k - size[2] / 2.0) ** 2)
-                phi.append(0.5 + 0.5 * math.tanh(2.0 * (8.0 - distance) / 4.0))
-    zero = array("f", bytes(4 * len(phi)))
-    for name, values in (("rho.raw", zero), ("u.raw", zero), ("v.raw", zero), ("w.raw", zero),
-                         ("phi.raw", phi)):
-        (directory / name).write_bytes(values.tobytes())
-    code = command([str(binary), input_name], directory, directory / "run.log")
-    if code:
-        raise RuntimeError("lreadinit: status {}".format(code))
+                phi = 0.5 + 0.5 * math.tanh(2.0 * (8.0 - distance) / 4.0)
+                fields["phi.raw"].append(phi)
+                fields["rho.raw"].append(0.002 * phi)
+                fields["u.raw"].append(0.01 * math.sin(2.0 * math.pi * j / size[1]))
+                fields["v.raw"].append(0.005 * math.cos(2.0 * math.pi * k / size[2]))
+                fields["w.raw"].append(0.004 * math.sin(2.0 * math.pi * i / size[0]) + 0.001)
+    return fields
+
+
+def restart_moments(path):
+    """Arrays 101-110 (the newest state) of an 8-byte restart file, in file order (x fastest)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from restart_v2 import parse
+    data = path.read_bytes()
+    desc = parse(str(path), data=data)
+    if desc["rb"] != 8:
+        raise RuntimeError("lreadinit: the restart file does not hold 8-byte reals")
+    n = desc["lx"] * desc["ly"] * desc["lz"]
+    out = {}
+    for ident, offset in zip(desc["ids"], desc["offsets"]):
+        if 101 <= ident <= 110:
+            values = array("d")
+            values.frombytes(data[offset:offset + 8 * n])
+            out[ident] = values
+    return out
+
+
+def check_lreadinit(case_dir, binary, input_name):
+    """The same case started from RAW files (lreadinit = .true., lreadinit_fields). Three runs
+    with the same files: with radius (the deck's), without radius, and with nsteps = 0 and
+    lwriterestart, which writes the initial state. The runs must end with status 0, every frame
+    must be finite, frame 0 of phi (PRINTPHI) must be phi.raw itself, the runs with and without
+    radius must write the same frames byte for byte (nothing the generic condition computes from
+    radius survives the files, O10-B), and the second-order moments of the initial state (restart
+    arrays 105-110) must be u_a u_b of the velocity read (arrays 102-104), bit for bit: the
+    equilibrium of the stored Hermite coefficients. Until O10-B they were those of the generic
+    condition (with radius absent the run was NaN from frame 1, O7)."""
+    text = (case_dir / input_name).read_text()
+    size = [int(re.search(r"(?im)^[ \t]*{}[ \t]*=[ \t]*(\d+)".format(name), text).group(1))
+            for name in ("lx", "ly", "lz")]
+    fields = lreadinit_fields(size)
+    runs = (("lreadinit", set_input(text, lreadinit=".true.")),
+            ("lreadinit_noradius", remove_input(set_input(text, lreadinit=".true."), "radius")),
+            ("lreadinit_state", set_input(text, lreadinit=".true.", nsteps=0,
+                                          lwriterestart=".true.")))
+    for name, deck in runs:
+        directory = case_dir / name
+        if directory.exists():
+            shutil.rmtree(str(directory))
+        directory.mkdir()
+        (directory / input_name).write_text(deck)
+        for file_name, values in fields.items():
+            (directory / file_name).write_bytes(values.tobytes())
+        code = command([str(binary), input_name], directory, directory / "run.log")
+        if code:
+            raise RuntimeError("{}: status {}".format(name, code))
+    directory = case_dir / "lreadinit"
     frames = sorted((directory / "output").glob("out_*.raw"))
     phi_frames = sorted((directory / "output").glob("out_rho_*.raw"))
     if len(phi_frames) < 2:
@@ -239,9 +272,24 @@ def check_lreadinit(case_dir, binary, input_name):
     for path in frames:
         if not all(math.isfinite(value) for value in raw_values(path)):
             raise RuntimeError("lreadinit: non-finite value in " + path.name)
-    if phi_frames[0].read_bytes() != phi.tobytes():
+    if phi_frames[0].read_bytes() != fields["phi.raw"].tobytes():
         raise RuntimeError("lreadinit: frame 0 of phi differs from phi.raw")
-    return "lreadinit with radius: {} finite frames, frame 0 = phi.raw".format(len(frames))
+    other = case_dir / "lreadinit_noradius" / "output"
+    if sorted(path.name for path in other.glob("out_*.raw")) != [path.name for path in frames]:
+        raise RuntimeError("lreadinit: the run without radius wrote other frames")
+    for path in frames:
+        if (other / path.name).read_bytes() != path.read_bytes():
+            raise RuntimeError("lreadinit: {} differs without radius".format(path.name))
+    moments = restart_moments(case_dir / "lreadinit_state" / "output" / "restart.raw")
+    products = ((105, 102, 102), (106, 103, 103), (107, 104, 104), (108, 102, 103),
+                (109, 102, 104), (110, 103, 104))
+    for target, first, second in products:
+        expected = [a * b for a, b in zip(moments[first], moments[second])]
+        if list(moments[target]) != expected:
+            raise RuntimeError("lreadinit: restart array {} is not the product of {} and {}".format(
+                target, first, second))
+    return ("lreadinit: {} finite frames, frame 0 = phi.raw, the same frames without radius, "
+            "second-order moments u_a u_b of the velocity read").format(len(frames))
 
 
 CASES = (

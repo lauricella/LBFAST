@@ -17,7 +17,7 @@ produces finite diagnostics, and follows the expected initial physical trend.
 | Lamb oscillation | `40^3` | 20 | Finite ellipsoidal interface dimensions and bounded deformation. |
 | Taylor--Green | `32^3` | 30 | At least three finite samples and decreasing kinetic energy. |
 | Forced Poiseuille | `16 x 8 x 16` | 100 | Positive, symmetric force-generated flow and zero velocity on solid planes. |
-| Ordinary run without `DOBENCHMARK` | `48 x 32 x 32` | 20 | Finite RAW frames, moving droplets, sum of `phi` of the last frame within `5e-3` (relative, an empirical regression bound) of that of the first; refusals of an incomplete input and of `lreadinit` without `radius`; the same case from `lreadinit` files with finite frames. |
+| Ordinary run without `DOBENCHMARK` | `48 x 32 x 32` | 20 | Finite RAW frames, moving droplets, sum of `phi` of the last frame within `5e-3` (relative, an empirical regression bound) of that of the first; refusals of an incomplete input and of a missing `isfluid.raw`; the same case from `lreadinit` files: finite frames, the same frames without `radius`, second-order moments `u_a u_b` of the velocity read. |
 | Build systems | `32^3` (Laplace) | 20 | `make` and CMake compile the same sources with the same flags, and their executables write byte-identical output, restart and RAW files included. |
 
 The build-system case runs `tests/check_build_systems.py` on the Laplace
@@ -54,20 +54,24 @@ been shown quantitatively to be the only cause: the contributions of
 advection, diffusion and sharpening to the change of `S` have not been measured
 separately.
 
-After its restart split (below), the same binary runs three refusals, each
+After its restart split (below), the same binary runs two refusals, each
 in its own directory below the case: `refusal_parameters`, an input without
 `visc1`, `radius` and `sigma` and with `stamp = 0` and `pbc_x = 2`, must stop
 with a nonzero status and print the five `ERROR: input:` lines and their
 count; `refusal_isfluid`, `lreadisfluid = .true.` without `isfluid.raw`, must
-stop and name the missing file; `refusal_lreadinit_radius`, `lreadinit =
-.true.` without `radius`, must stop with the `radius` line. With two
-components `radius` is required also with `lreadinit`: the second-order
-moments of the generic condition, which contain its Laplace pressure divided
-by `radius`, are kept after the files are read (without the check the run was
-NaN from the first frame after step 0). Then `lreadinit` starts the same case
-from RAW files written by the test (`p* = 0`, fluid at rest, a sphere of `phi`
-of radius 8 at the centre) with `radius` given: the run must end with status
-0, every frame must be finite, and frame 0 of `phi` must be `phi.raw` itself.
+stop and name the missing file. Then `lreadinit` starts the same case from RAW
+files written by the test (a sphere of `phi` of radius 8 at the centre,
+`p* = 0.002 phi`, a velocity whose three components and products are nonzero),
+three times: with `radius`, without `radius`, and with `nsteps = 0` and
+`lwriterestart`, which writes the initial state. The runs must end with status
+0, every frame must be finite, frame 0 of `phi` must be `phi.raw` itself, the
+runs with and without `radius` must write the same frames byte for byte, and
+the second-order moments of the initial state (restart arrays 105-110) must be
+`u_a u_b` of the velocity read (arrays 102-104), bit for bit: `lreadinit`
+starts at the equilibrium of the fields read, and nothing the generic
+condition computes from `radius` survives (O10-B). From O7 to O10-B a fourth
+leg required `radius` with `lreadinit` in two-component builds, whose
+second-order moments then came from the generic condition.
 
 All dimensions are multiples of the default `8 x 8 x 8` GPU tile. Field and
 visualization output is disabled in the reduced inputs, except for the RAW

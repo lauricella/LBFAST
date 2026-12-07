@@ -783,28 +783,21 @@ contains
 #endif
 #ifndef DOBENCHMARK
       ! The generic initial condition (initial_conditions_all: two droplets of radius `radius`)
-      ! runs in every build without DOBENCHMARK, also with lreadinit, before the files are read.
-      ! The files set p*, u, v, w and phi; the second-order moments (hfields 5 to 10) keep the
-      ! values of the generic condition (driver_read_init_raw). With two components these values
-      ! hold the Laplace pressure of the droplets, p* = phi 2 sigma/(radius rho cs^2), a division
-      ! by radius, so radius is required with lreadinit too (without it the moments were infinite
-      ! and the run NaN). With one component radius only shapes the velocity of the two spheres,
-      ! whose u*u stays in the second-order moment and is finite for any finite radius (0, the
-      ! initial value, included): with lreadinit it is not required.
-      ! At a restart (lrestart) radius is not required in either build: restart_load replaces
-      ! every field the generic condition sets, the ten moments and phi of the newest state in
-      ! both buffers (the file always holds them, or the restart is refused), before any of them
-      ! is read; what the condition computed from radius is discarded.
-#ifdef TWOCOMPONENT
-      if(.not.lrestart .and. .not.(radius>ZERO))call input_error( &
-       'radius (fluid) is required and must be > 0: it is the size of the two droplets of the '// &
-       'generic initial condition, whose second-order moments are kept also with lreadinit '// &
-       '(not required with lrestart)')
-#else
+      ! runs in every build without DOBENCHMARK, also with lreadinit and lrestart, before the files
+      ! are read. radius is required only when that condition is the initial state. With lreadinit
+      ! the files set p*, u, v, w and phi, and the second-order moments are set to the equilibrium
+      ! of the velocity read (driver_read_init_raw, O10-B); the auxiliary fields of the phase start
+      ! at zero in any case. Nothing the condition computed from radius survives, in either build.
+      ! (From O7 to O10-B, with two components, the moments of the generic condition were kept,
+      ! with the Laplace pressure of the droplets divided by radius, so radius was required with
+      ! lreadinit too.) At a restart (lrestart) restart_load replaces every field the generic
+      ! condition sets, the ten moments and phi of the newest state in both buffers (the file
+      ! always holds them, or the restart is refused), before any of them is read. Without radius
+      ! the condition skips its Laplace pressure (init_conditions_module.f90), so it computes
+      ! nothing undefined.
       if(.not.lrestart .and. .not.lreadinit .and. .not.(radius>ZERO))call input_error( &
        'radius (fluid) is required and must be > 0: it is the size of the two droplets of the '// &
        'generic initial condition (no DOBENCHMARK, lreadinit = .false., lrestart = .false.)')
-#endif
 #endif
       if(ninput_errors>0)then
         if(myrank==0)then
