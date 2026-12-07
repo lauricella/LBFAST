@@ -451,7 +451,15 @@ defined; with `openbc = 0` these faces are no-slip walls. At start-up the code
 stops with an error if `openbc` is not `0` or `1`, or if `openbc = 1` is used
 with `BOUNCE_BACK`: the open boundaries replace the populations of the
 regularized wall, which bounce-back does not create. With `openbc = 1`, rank 0
-prints the condition applied on each face.
+prints the condition applied on each face. On the first fluid plane of a face,
+each population arriving from the face plane is replaced by the equilibrium of
+the face state (`p*` and velocity, imposed or copied by the type) plus the
+relaxed non-equilibrium part of the node, `Pi_neq = a2 - u u` of its stored
+Hermite moments, and every change of a population changes the moments by
+`f (1, c, c c - cs^2 I)`. Until 2026-12 (O10-C) the condition took
+`Pi_neq = a2 - cs^2 p* I - u u` (raw-moment convention) and removed the wall
+populations with `f c c` from `a2`, leaving `- cs^2 f` on its diagonal for every
+replaced link.
 
 ### 2D Plane Output
 

@@ -556,8 +556,16 @@ contains
      ! 2 zero gradient (p* and u of the node), 1 imposed pressure openbc_press_x(1) with the node
      ! velocity, other values imposed velocity openbc_u/v/w_x(1) with the node pressure.
      ! f_l^neq = w_l/(2 cs^4) H_l:Pi^neq is built from the node moments, with
-     ! Pi^neq_ab = hfields 5-10 - cs^2 p* delta_ab - u_a u_b. The same scheme is repeated below
-     ! for the plane gi = lx-1 (openbc_type_x(2)) and for the y and z faces.
+     ! Pi^neq_ab = hfields 5-10 - u_a u_b: hfields 5-10 are the Hermite coefficients
+     ! a2_ab = sum_l (c_la c_lb - cs^2 delta_ab) f_l, whose equilibrium is u_a u_b, as in
+     ! LB_int_boundary_kernel and the fused kernels. The population removed and the one added
+     ! change the moments by f_l (1, c_l, c_l c_l - cs^2 I). The higher-order non-equilibrium
+     ! terms (HIGHORDER, LATTICE = 27) are the recursive ones of Pi^neq with the boundary velocity
+     ! (u_b). Until 2026-12 (O10-C) Pi^neq also subtracted cs^2 p* delta_ab (the raw-moment
+     ! convention), the removal changed a2 by f_l c_l c_l instead of f_l (c_l c_l - cs^2 I) (a
+     ! spurious - cs^2 f_l on the diagonal of a2 for every replaced link), and the row yyzz of
+     ! the higher-order terms used the node velocity in place of u_b. The same scheme is repeated
+     ! below for the plane gi = lx-1 (openbc_type_x(2)) and for the y and z faces.
 	 if(pbc_x.eq.0)then
 	   gi=2
        subchords(1)=(gi-1)/nx
@@ -633,9 +641,9 @@ contains
 				   vtmp=openbc_v_x(1) 
 				   wtmp=openbc_w_x(1) 
 				 endif
-	             pxx=pxx - cssq*press - u*u 
-	             pyy=pyy - cssq*press - v*v 
-	             pzz=pzz - cssq*press - w*w 
+	             pxx=pxx - u*u 
+	             pyy=pyy - v*v 
+	             pzz=pzz - w*w 
 	             pxy=pxy - u*v
 	             pxz=pxz - u*w
 	             pyz=pyz - v*w
@@ -682,9 +690,9 @@ contains
 		           ou=ou - fpost*dex(l)
 		           ov=ov - fpost*dey(l)
 		           ow=ow - fpost*dez(l)
-		           opxx=opxx - fpost*dex(l)*dex(l)
-                   opyy=opyy - fpost*dey(l)*dey(l)
-                   opzz=opzz - fpost*dez(l)*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
                    opxy=opxy - fpost*dex(l)*dey(l)
                    opxz=opxz - fpost*dex(l)*dez(l)
                    opyz=opyz - fpost*dey(l)*dez(l)	
@@ -721,7 +729,7 @@ contains
                              Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
                              Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
                              Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
-                             Minv_mrt(19,l)*(pyy*w**TWO + FOUR*pyz*v*w + pzz*v**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
                              Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
                              Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
                              Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
@@ -844,9 +852,9 @@ contains
 				   vtmp=openbc_v_x(2)
 				   wtmp=openbc_w_x(2)
 				 endif
-	             pxx=pxx - cssq*press - u*u 
-	             pyy=pyy - cssq*press - v*v 
-	             pzz=pzz - cssq*press - w*w 
+	             pxx=pxx - u*u 
+	             pyy=pyy - v*v 
+	             pzz=pzz - w*w 
 	             pxy=pxy - u*v
 	             pxz=pxz - u*w
 	             pyz=pyz - v*w
@@ -893,9 +901,9 @@ contains
 		           ou=ou - fpost*dex(l)
 		           ov=ov - fpost*dey(l)
 		           ow=ow - fpost*dez(l)
-		           opxx=opxx - fpost*dex(l)*dex(l)
-                   opyy=opyy - fpost*dey(l)*dey(l)
-                   opzz=opzz - fpost*dez(l)*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
                    opxy=opxy - fpost*dex(l)*dey(l)
                    opxz=opxz - fpost*dex(l)*dez(l)
                    opyz=opyz - fpost*dey(l)*dez(l)	
@@ -932,7 +940,7 @@ contains
                              Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
                              Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
                              Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
-                             Minv_mrt(19,l)*(pyy*w**TWO + FOUR*pyz*v*w + pzz*v**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
                              Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
                              Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
                              Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
@@ -1057,9 +1065,9 @@ contains
 				   vtmp=openbc_v_y(1)
 				   wtmp=openbc_w_y(1)
 				 endif
-	             pxx=pxx - cssq*press - u*u 
-	             pyy=pyy - cssq*press - v*v 
-	             pzz=pzz - cssq*press - w*w 
+	             pxx=pxx - u*u 
+	             pyy=pyy - v*v 
+	             pzz=pzz - w*w 
 	             pxy=pxy - u*v
 	             pxz=pxz - u*w
 	             pyz=pyz - v*w
@@ -1106,9 +1114,9 @@ contains
 		           ou=ou - fpost*dex(l)
 		           ov=ov - fpost*dey(l)
 		           ow=ow - fpost*dez(l)
-		           opxx=opxx - fpost*dex(l)*dex(l)
-                   opyy=opyy - fpost*dey(l)*dey(l)
-                   opzz=opzz - fpost*dez(l)*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
                    opxy=opxy - fpost*dex(l)*dey(l)
                    opxz=opxz - fpost*dex(l)*dez(l)
                    opyz=opyz - fpost*dey(l)*dez(l)	
@@ -1145,7 +1153,7 @@ contains
                              Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
                              Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
                              Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
-                             Minv_mrt(19,l)*(pyy*w**TWO + FOUR*pyz*v*w + pzz*v**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
                              Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
                              Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
                              Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
@@ -1267,9 +1275,9 @@ contains
 				   vtmp=openbc_v_y(2)
 				   wtmp=openbc_w_y(2)
 				 endif
-	             pxx=pxx - cssq*press - u*u 
-	             pyy=pyy - cssq*press - v*v 
-	             pzz=pzz - cssq*press - w*w 
+	             pxx=pxx - u*u 
+	             pyy=pyy - v*v 
+	             pzz=pzz - w*w 
 	             pxy=pxy - u*v
 	             pxz=pxz - u*w
 	             pyz=pyz - v*w
@@ -1316,9 +1324,9 @@ contains
 		           ou=ou - fpost*dex(l)
 		           ov=ov - fpost*dey(l)
 		           ow=ow - fpost*dez(l)
-		           opxx=opxx - fpost*dex(l)*dex(l)
-                   opyy=opyy - fpost*dey(l)*dey(l)
-                   opzz=opzz - fpost*dez(l)*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
                    opxy=opxy - fpost*dex(l)*dey(l)
                    opxz=opxz - fpost*dex(l)*dez(l)
                    opyz=opyz - fpost*dey(l)*dez(l)	
@@ -1355,7 +1363,7 @@ contains
                              Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
                              Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
                              Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
-                             Minv_mrt(19,l)*(pyy*w**TWO + FOUR*pyz*v*w + pzz*v**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
                              Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
                              Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
                              Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
@@ -1481,9 +1489,9 @@ contains
 				   vtmp=openbc_v_z(1)
 				   wtmp=openbc_w_z(1)
 				 endif
-	             pxx=pxx - cssq*press - u*u 
-	             pyy=pyy - cssq*press - v*v 
-	             pzz=pzz - cssq*press - w*w 
+	             pxx=pxx - u*u 
+	             pyy=pyy - v*v 
+	             pzz=pzz - w*w 
 	             pxy=pxy - u*v
 	             pxz=pxz - u*w
 	             pyz=pyz - v*w
@@ -1530,9 +1538,9 @@ contains
 		           ou=ou - fpost*dex(l)
 		           ov=ov - fpost*dey(l)
 		           ow=ow - fpost*dez(l)
-		           opxx=opxx - fpost*dex(l)*dex(l)
-                   opyy=opyy - fpost*dey(l)*dey(l)
-                   opzz=opzz - fpost*dez(l)*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
                    opxy=opxy - fpost*dex(l)*dey(l)
                    opxz=opxz - fpost*dex(l)*dez(l)
                    opyz=opyz - fpost*dey(l)*dez(l)	
@@ -1569,7 +1577,7 @@ contains
                              Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
                              Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
                              Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
-                             Minv_mrt(19,l)*(pyy*w**TWO + FOUR*pyz*v*w + pzz*v**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
                              Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
                              Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
                              Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
@@ -1691,9 +1699,9 @@ contains
 				   vtmp=openbc_v_z(2)
 				   wtmp=openbc_w_z(2)
 				 endif
-	             pxx=pxx - cssq*press - u*u 
-	             pyy=pyy - cssq*press - v*v 
-	             pzz=pzz - cssq*press - w*w 
+	             pxx=pxx - u*u 
+	             pyy=pyy - v*v 
+	             pzz=pzz - w*w 
 	             pxy=pxy - u*v
 	             pxz=pxz - u*w
 	             pyz=pyz - v*w
@@ -1741,9 +1749,9 @@ contains
 		           ou=ou - fpost*dex(l)
 		           ov=ov - fpost*dey(l)
 		           ow=ow - fpost*dez(l)
-		           opxx=opxx - fpost*dex(l)*dex(l)
-                   opyy=opyy - fpost*dey(l)*dey(l)
-                   opzz=opzz - fpost*dez(l)*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
                    opxy=opxy - fpost*dex(l)*dey(l)
                    opxz=opxz - fpost*dex(l)*dez(l)
                    opyz=opyz - fpost*dey(l)*dez(l)	
@@ -1780,7 +1788,7 @@ contains
                              Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
                              Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
                              Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
-                             Minv_mrt(19,l)*(pyy*w**TWO + FOUR*pyz*v*w + pzz*v**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
                              Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
                              Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
                              Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
