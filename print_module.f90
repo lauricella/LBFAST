@@ -1254,9 +1254,9 @@ contains
    ! obstacle ghosts of phi have memory); lrestart_full writes both buffers whole.
    ! Scalar ids: 1 phase-mass target, 2 BCPHIFLUX inflow, 3 wettab_r (TWOCOMPONENT and
    ! INTERNAL_OBSTACLES); 4 smago_c2 (SMAGORINSKI); 5 number of solid interior nodes; 11-34
-   ! open-boundary values (INTERNAL_OBSTACLES, openbc = 1); 41-55 the physical parameters
+   ! open-boundary values (INTERNAL_OBSTACLES, openbc = 1); 41-60 the physical parameters
    ! read in the time step (visc1, fx, fy, fz; visc2, tau_diff, sigma, width; rho_r, rho_b;
-   ! A_rep, cosOppT, q_th; mu_max, Ks).
+   ! A_rep, cosOppT, q_th; mu_max, Ks; abc_ampl, abc_a, abc_b, abc_c, abc_mode).
    !
    ! Sequence: restart_validate (before anything in the run directory is created or changed:
    ! format checks F1-F17, exactness checks X1-X16, refusal unless lrestart_exact=.false.),
@@ -1610,6 +1610,14 @@ contains
       call add(54,real(mu_max,real64))
       call add(55,real(Ks,real64))
 #endif
+#ifdef MULTIHIT
+      ! the ABC forcing (setup_abc_forcing), set from these inputs at every start
+      call add(56,real(abc_ampl,real64))
+      call add(57,real(abc_a,real64))
+      call add(58,real(abc_b,real64))
+      call add(59,real(abc_c,real64))
+      call add(60,real(abc_mode,real64))
+#endif
 
    contains
 
@@ -1623,16 +1631,17 @@ contains
 
    end subroutine restart_scalar_list
 
-   ! Name of a physical-parameter scalar id (41-55).
+   ! Name of a physical-parameter scalar id (41-60).
    function restart_phys_name(ident) result(s)
 
       implicit none
 
       integer, intent(in) :: ident
       character(len=:), allocatable :: s
-      character(len=8), dimension(41:55), parameter :: names=(/'visc1   ','fx      ', &
+      character(len=8), dimension(41:60), parameter :: names=(/'visc1   ','fx      ', &
        'fy      ','fz      ','visc2   ','tau_diff','sigma   ','width   ','rho_r   ', &
-       'rho_b   ','A_rep   ','cosOppT ','q_th    ','mu_max  ','Ks      '/)
+       'rho_b   ','A_rep   ','cosOppT ','q_th    ','mu_max  ','Ks      ','abc_ampl', &
+       'abc_a   ','abc_b   ','abc_c   ','abc_mode'/)
 
       s=trim(names(ident))
 
@@ -2283,7 +2292,7 @@ contains
       do a=1,nscal
         ident=w32(base+4*(a-1)+1)
         found=(ident>=1 .and. ident<=5) .or. (ident>=11 .and. ident<=34) .or. &
-         (ident>=41 .and. ident<=55)
+         (ident>=41 .and. ident<=60)
         do b=1,a-1
           if(sids(b)==ident)found=.false.
         enddo
@@ -2470,7 +2479,7 @@ contains
       endif
       do a=1,enscal
         ident=esids(a)
-        if(ident<41 .or. ident>55)cycle
+        if(ident<41 .or. ident>60)cycle
         k=sfind(ident)
         if(k==0)then
           call notexact('physical parameter '//restart_phys_name(ident)//' is not in the file')

@@ -211,6 +211,7 @@ variable):
 | 49-50 | `rho_r`, `rho_b` | `DENSRATIO` |
 | 51-53 | `A_rep`, `cosOppT`, `q_th` | `REPULSIVE_FLUX` |
 | 54-55 | `mu_max`, `Ks` | `MONOD` |
+| 56-60 | `abc_ampl`, `abc_a`, `abc_b`, `abc_c`, `abc_mode` (the ABC forcing, recomputed from them at every start) | `MULTIHIT` (since O9, 2026-12: an addition to format 2, written only by `MULTIHIT` builds; an earlier reader refuses such a file with F11, and a `MULTIHIT` file without them is refused with X16, or continued with `lrestart_exact = .false.`) |
 
 Id 6 (an order-independent geometry hash in the design) is retired: two solid sets with the same
 count, sum and sum of squares of their global indices collided, so the mask itself is stored.

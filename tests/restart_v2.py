@@ -61,7 +61,7 @@ KNOWN_IDS = set([100 + c for c in range(1, 11)] + [200 + c for c in range(1, 11)
 # scalar ids: 1 global_phi_sum_ini, 2 global_phi_change, 3 wettab_r, 4 smago_c2 (reserved),
 # 5 number of solid interior nodes, 11-34 open-boundary values, 41-55 physical parameters;
 # 6 (geometry hash) is retired and therefore unknown
-SCALAR_IDS = set([1, 2, 3, 4, 5] + list(range(11, 35)) + list(range(41, 56)))
+SCALAR_IDS = set([1, 2, 3, 4, 5] + list(range(11, 35)) + list(range(41, 61)))
 PHYS_NAMES = {41: "visc1", 42: "fx", 43: "fy", 44: "fz", 45: "visc2", 46: "tau_diff",
               47: "sigma", 48: "width", 49: "rho_r", 50: "rho_b", 51: "A_rep",
               52: "cosOppT", 53: "q_th", 54: "mu_max", 55: "Ks"}
