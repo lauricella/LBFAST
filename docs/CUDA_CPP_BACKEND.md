@@ -1057,18 +1057,22 @@ from the end of the loop to the end of the run (restart write, release),
 
 Each is a separate problem, present before step 3, recorded and not changed:
 
-- **`forces` uninitialized in the default backend (open).** It is allocated
-  without initialization and written only at fluid nodes (by
-  `moments_LB_kernel`; with `FUSED_MOMENTS` not at all); the CUDA Fortran
-  fused kernel reads it at the nodes that are not fluid. Default builds
-  without `INTERNAL_OBSTACLES` that read solid nodes from `isfluid.raw`
-  (possible only without `DOBENCHMARK`, which otherwise makes every node
-  fluid) depend on that memory: with the heap filled with nonzero bytes
-  (`MALLOC_PERTURB_`), such runs, with one component (`FUSED_MOMENTS`) or
-  two, become NaN at every node, while runs with `INTERNAL_OBSTACLES` and
-  runs without solid nodes do not change. These configurations are not
-  qualified until the problem is fixed. The `cuda_cpp` build zero-fills
-  `forces` and refuses solid nodes.
+- **`forces` uninitialized in the default backend (fixed).** It was
+  allocated without initialization and written only at fluid nodes (by
+  `moments_LB_kernel`; with `FUSED_MOMENTS` not at all), while the CUDA
+  Fortran fused kernel reads it also at the nodes that are not fluid. Default
+  builds without `INTERNAL_OBSTACLES` that read solid nodes from
+  `isfluid.raw` depended on that memory: with the heap filled with nonzero
+  bytes (`MALLOC_PERTURB_`), such runs, with one component (`FUSED_MOMENTS`)
+  or two, became NaN at every node. `forces` is now set to zero once, right
+  after its allocation and before the OpenACC copy to the GPU (the force those
+  nodes receive); the kernels are unchanged. The `cuda_cpp` build zero-fills
+  its own device copy of `forces` and refuses solid nodes. This does not
+  qualify the configurations that read other fields nobody writes: the
+  non-periodic faces without `INTERNAL_OBSTACLES` and the face planes of the
+  open faces (`openbc = 1`), whose halo is never written (README, "Periodic
+  Boundary Conditions"), and `MULTIHIT`, whose forcing arrays `ABCx`, `ABCy`,
+  `ABCz` are allocated but never set. These remain open.
 - **A build without `DOBENCHMARK` did not compile (fixed).** `LBFAST.f90`
   used `MYSIDE` in its weak-scaling block but defined it only under
   `DOBENCHMARK`. The default is now defined in every build, and such builds
