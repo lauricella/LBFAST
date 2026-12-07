@@ -496,7 +496,7 @@ program threadsafeLB
      if(myrank==0)write(6,'(a)') 'Reading initialization files.....'
      call driver_read_init_raw(0)
 #ifdef PHASE_BUDGET
-     ! test only: second-order moments at equilibrium with the read p* and u
+     ! PHASE_BUDGET (development diagnostic): second-order moments at the equilibrium u u of the read u
      call pb_equilibrium_moments
 #endif
      if(myrank==0)write(6,'(a)') 'Completed!'

@@ -86,7 +86,7 @@ module lb_cuda_driver
 
    implicit none
 #if defined(TWOCOMPONENT) && defined(PHASE_BUDGET)
-   ! device accumulators of phase_budget_kernel (test only)
+   ! device accumulators of phase_budget_kernel (development diagnostic PHASE_BUDGET, off by default)
    real(kind=8), device, allocatable, dimension(:), save :: pb_acc_d,pb_max_d
 #endif
    
@@ -2321,7 +2321,7 @@ contains
    endsubroutine apply_lagrangian_phi_cuda 
 
 #if defined(TWOCOMPONENT) && defined(PHASE_BUDGET)
-   ! Test only (PHASE_BUDGET, off by default; experimental branch phase-laplacian-link-difference).
+   ! Development diagnostic (PHASE_BUDGET, off by default: no defines.h line, make and CMake never set it).
    ! Called by the integrator after each phase update and its halo exchange: launches
    ! phase_budget_kernel on the fields of the half step (hfields_s holds the velocity the update
    ! used, phifields_in phi^n, phifields_out phi^(n+1)), sums its terms over the ranks and, on rank

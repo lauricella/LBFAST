@@ -20,7 +20,7 @@ module lb_cuda_update_phi
 
    implicit none
 #if defined(TWOCOMPONENT) && defined(PHASE_BUDGET)
-   ! number of summed and of maximized terms of phase_budget_kernel (test only)
+   ! number of summed and of maximized terms of phase_budget_kernel (development diagnostic PHASE_BUDGET, off by default)
    integer, parameter :: npb_sum=21, npb_max=3
 #endif
 
@@ -774,7 +774,7 @@ contains
    endsubroutine update_phifields_kernel_zminus
 
 #ifdef PHASE_BUDGET
-   ! Test only (PHASE_BUDGET, off by default; experimental branch phase-laplacian-link-difference).
+   ! Development diagnostic (PHASE_BUDGET, off by default: no defines.h line, make and CMake never set it).
    ! real64 budget of the phase update of one half step, launched by phase_budget_cuda after the
    ! update kernels and the phi halo exchange. It reads, never writes, the fields of the step:
    ! phi^n (phifields_in, halo included), phi^(n+1) (phifields_out), the velocity of the update

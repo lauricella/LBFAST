@@ -802,7 +802,7 @@ contains
 		 if(ldiagnostic)call end_timing2("LB","ex_phifields_wait")
 #endif
 #ifdef PHASE_BUDGET
-         ! test only: real64 budget of this phase update (lb_cuda_driver phase_budget_cuda)
+         ! PHASE_BUDGET (development diagnostic): real64 budget of this phase update (lb_cuda_driver phase_budget_cuda)
          call phase_budget_cuda(hfields_flip,phifields_flip,phifields_flop)
 #endif
 #endif
@@ -1144,7 +1144,7 @@ contains
 		 if(ldiagnostic)call end_timing2("LB","ex_phifields_wait")
 #endif
 #ifdef PHASE_BUDGET
-         ! test only: real64 budget of this phase update (lb_cuda_driver phase_budget_cuda)
+         ! PHASE_BUDGET (development diagnostic): real64 budget of this phase update (lb_cuda_driver phase_budget_cuda)
          call phase_budget_cuda(hfields_flop,phifields_flop,phifields_flip)
 #endif
 #endif
