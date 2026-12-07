@@ -48,7 +48,7 @@ program threadsafeLB
     timer_init,startpreprocessingtime,printsimulationtime,print_timing_final, &
     get_totram
    
-   use initial_condts, only: initial_conditions_all
+   use initial_condts, only: initial_conditions_all,radius_ic,radius_run,width_ic,radius_use
 #ifdef MULTIHIT
    use initial_condts, only: setup_abc_forcing
 #endif
@@ -823,24 +823,41 @@ contains
       if(A_rep==REPULSIVE_UNSET .or. cosOppT==REPULSIVE_UNSET .or. q_th==REPULSIVE_UNSET) &
        call input_error('A_rep, cosOppT and q_th (fluid) are required with REPULSIVE_FLUX')
 #endif
+      ! radius (and, for the one-component benchmark sphere, width): a positive finite length
+      ! wherever something that survives is computed from it (initial_condts radius_ic,
+      ! radius_run, width_ic; O13, 2026-12). The analytic initial condition runs in every build and
+      ! start mode, before the RAW files of lreadinit are read and before restart_load: it is the
+      ! initial state only when neither is used. With lreadinit the files set p*, u, v, w and
+      ! phi, and the second-order moments are set to the equilibrium of the velocity read
+      ! (driver_read_init_raw, O10-B); at a restart restart_load replaces every field the
+      ! condition sets (the ten moments and phi of the newest state, both buffers), and the
+      ! benchmark references then taken from the condition are either recomputed from the loaded
+      ! state (Laplace and Lamb diagnostics) or do not use radius (Taylor-Green). Nothing the
+      ! condition computes from radius survives in those runs, so radius is not required there
+      ! (O7, c6048a3), and the condition computes nothing from an invalid radius
+      ! (init_conditions_module.f90). LAMBTEST and CAPILLARYWAVE use radius also in a diagnostic of
+      ! every run, so there it is required whatever the initial state. Without DOBENCHMARK radius
+      ! has no default; with DOBENCHMARK it defaults to lx/4, so only an explicit value is refused.
+      if(radius_run .or. (radius_ic .and. .not.lrestart .and. .not.lreadinit))then
+        if(.not.positive_finite(radius))then
 #ifndef DOBENCHMARK
-      ! The generic initial condition (initial_conditions_all: two droplets of radius `radius`)
-      ! runs in every build without DOBENCHMARK, also with lreadinit and lrestart, before the files
-      ! are read. radius is required only when that condition is the initial state. With lreadinit
-      ! the files set p*, u, v, w and phi, and the second-order moments are set to the equilibrium
-      ! of the velocity read (driver_read_init_raw, O10-B); the auxiliary fields of the phase start
-      ! at zero in any case. Nothing the condition computed from radius survives, in either build.
-      ! (From O7 to O10-B, with two components, the moments of the generic condition were kept,
-      ! with the Laplace pressure of the droplets divided by radius, so radius was required with
-      ! lreadinit too.) At a restart (lrestart) restart_load replaces every field the generic
-      ! condition sets, the ten moments and phi of the newest state in both buffers (the file
-      ! always holds them, or the restart is refused), before any of them is read. Without radius
-      ! the condition skips its Laplace pressure (init_conditions_module.f90), so it computes
-      ! nothing undefined.
-      if(.not.lrestart .and. .not.lreadinit .and. .not.(radius>ZERO))call input_error( &
-       'radius (fluid) is required and must be > 0: it is the size of the two droplets of the '// &
-       'generic initial condition (no DOBENCHMARK, lreadinit = .false., lrestart = .false.)')
+          call input_error('radius (fluid) is required and must be > 0 and finite: it is '// &
+           radius_use//' (no DOBENCHMARK, lreadinit = .false., lrestart = .false.)')
+#else
+          if(radius_run)then
+            call input_error('radius (fluid) must be > 0 and finite: it is '//radius_use// &
+             ' (in every run, also with lrestart or lreadinit)')
+          else
+            call input_error('radius (fluid) must be > 0 and finite: it is '//radius_use// &
+             ' of the initial state (lreadinit = .false., lrestart = .false.)')
+          endif
 #endif
+        endif
+      endif
+      if(width_ic .and. .not.lrestart .and. .not.lreadinit .and. .not.positive_finite(width)) &
+       call input_error('width (fluid) is required and must be > 0 and finite: it is the '// &
+       'interface width of the one-component benchmark sphere of the initial state (lreadinit = '// &
+       '.false., lrestart = .false.)')
       if(ninput_errors>0)then
         if(myrank==0)then
           write(6,'(a,i0,a)')'ERROR: input: ',ninput_errors,' problem(s) in the input file, stop'

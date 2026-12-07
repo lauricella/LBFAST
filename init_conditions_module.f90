@@ -11,6 +11,46 @@ module initial_condts
     probe_loc
    implicit none
 
+   ! What this build uses the input `radius` (and `width`) for, from the same macros as the chain
+   ! of initial conditions of initial_conditions_all (check_input applies it, O13, 2026-12):
+   ! - radius_ic: the analytic initial condition is made from radius: without DOBENCHMARK the two
+   !   droplets of the generic condition; with DOBENCHMARK the benchmark sphere (the default and
+   !   LAPLACE; with VELUNIFORMV only with two components, whose phi it sets), the Lamb spheroid,
+   !   the capillary slab. It is needed only when that condition is the initial state of the run:
+   !   a restart replaces it with the file, lreadinit with the RAW files.
+   ! - radius_run: a diagnostic of every run uses radius, whatever the initial state: LAMBTEST (the
+   !   theoretical period of compare_benchmark) and CAPILLARYWAVE (the frequency omega_depth of
+   !   every row of capillary_wave.dat).
+   ! - width_ic: the one-component benchmark sphere divides by width (fcut_tanh), which only
+   !   two-component builds require; needed when that sphere is the initial state.
+   ! radius_use names the role in the messages of check_input.
+#if !defined(DOBENCHMARK)
+   logical, parameter :: radius_ic=.true., radius_run=.false., width_ic=.false.
+   character(len=*), parameter :: radius_use='the size of the two droplets of the generic '// &
+    'initial condition'
+#elif (defined(TAYLORGREEN) && !defined(TWOCOMPONENT)) || \
+      (defined(TWOCOMPONENT) && defined(TWOPOISEUILLE)) || defined(POISEUILLE)
+   logical, parameter :: radius_ic=.false., radius_run=.false., width_ic=.false.
+   character(len=*), parameter :: radius_use='not used by this benchmark'
+#elif defined(CAPILLARYWAVE) && defined(TWOCOMPONENT)
+   logical, parameter :: radius_ic=.true., radius_run=.true., width_ic=.false.
+   character(len=*), parameter :: radius_use='the half-thickness of the slab of CAPILLARYWAVE, '// &
+    'also in the frequency of capillary_wave.dat'
+#elif defined(LAMBTEST) && defined(TWOCOMPONENT)
+   logical, parameter :: radius_ic=.true., radius_run=.true., width_ic=.false.
+   character(len=*), parameter :: radius_use='the equivalent radius of the droplet of LAMBTEST, '// &
+    'also in the theoretical period of the final comparison'
+#elif defined(TWOCOMPONENT)
+   logical, parameter :: radius_ic=.true., radius_run=.false., width_ic=.false.
+   character(len=*), parameter :: radius_use='the radius of the benchmark droplet'
+#elif defined(VELUNIFORMV)
+   logical, parameter :: radius_ic=.false., radius_run=.false., width_ic=.false.
+   character(len=*), parameter :: radius_use='not used by this benchmark'
+#else
+   logical, parameter :: radius_ic=.true., radius_run=.false., width_ic=.true.
+   character(len=*), parameter :: radius_use='the radius of the benchmark sphere'
+#endif
+
 contains
 
    !---------------------------------------------------------------------------------------------

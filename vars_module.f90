@@ -1512,6 +1512,14 @@ contains
 
  end function fcut_tanh
 
+! .true. if x is a number, positive and finite: NaN fails both comparisons, +Inf the second (the
+! input checks of a length, check_input, O13).
+pure logical function positive_finite(x)
+   implicit none
+   real(kind=db), intent(in) :: x
+   positive_finite = x > ZERO .and. x <= huge(x)
+end function positive_finite
+
 ! Remainder of n/m in [0, m) for m > 0, as the intrinsic modulo; callable from device code.
 function my_mod(n, m) result(res)
  !$acc routine seq
