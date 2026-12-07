@@ -52,7 +52,7 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
       
       real(kind=db), shared :: myphi(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
-      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom
+      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom,phi_c
       
       integer :: i,j,k,gi,gj,gk,myblock,intblock
       integer :: ii,jj,kk
@@ -166,24 +166,27 @@ contains
 	  auxfields_s(ii,jj,kk,7,myblock)=real( &
 	   myphi(li,lj,lk)*(1.0_db-myphi(li,lj,lk))*(grad_fiz/normal_denom),kind=strdb)
 	   
-      ! isotropic D3Q27 Laplacian, lap phi = (2/cs^2) sum_{i/=0} w_i (phi(x+c_i)-phi(x)), written
-      ! with sum_{i/=0} w_i = 1-w_0, hence the central term phi*(p0d3q27-1)
+      ! isotropic D3Q27 Laplacian, lap phi = (2/cs^2) sum_{i/=0} w_i (phi(x+c_i)-phi(x))
       !lap_phi here
+      ! link-difference form (accLB 53bc106): the same stencil and weights, each neighbour entering
+      ! as its difference with the central value phi_c, so a uniform phi gives exactly zero in any
+      ! precision (the form phi_c*(p0d3q27-1) + sum_i w_i phi(x+c_i) leaves a rounding residual)
+      phi_c=myphi(li,lj,lk)
       locauxfields_s(ii,jj,kk,1,myblock)=real( &
-                   (2.0_db*invcssq)*(myphi(li,lj,lk)*(p0d3q27-1.0_db) + &
-                   ( p1d3q27*(myphi(li+1,lj,lk)+myphi(li-1,lj,lk) + &
-                   myphi(li,lj+1,lk)+myphi(li,lj-1,lk) + &
-                   myphi(li,lj,lk+1)+myphi(li,lj,lk-1)) + &
-                   p2d3q27*( (myphi(li+1,lj+1,lk)+myphi(li-1,lj-1,lk))+ &
-                   (myphi(li+1,lj-1,lk)+myphi(li-1,lj+1,lk))+ &
-                   (myphi(li+1,lj,lk+1)+myphi(li-1,lj,lk-1))+ &
-                   (myphi(li+1,lj,lk-1)+myphi(li-1,lj,lk+1)) + &
-                   (myphi(li,lj+1,lk+1)+myphi(li,lj-1,lk-1))+ &
-                   (myphi(li,lj+1,lk-1)+myphi(li,lj-1,lk+1)) )  + &
-                   p3d3q27*((myphi(li+1,lj+1,lk+1)+myphi(li-1,lj-1,lk-1))+ &
-                   (myphi(li+1,lj-1,lk-1)+myphi(li-1,lj+1,lk+1))+ &
-                   (myphi(li+1,lj-1,lk+1)+myphi(li-1,lj+1,lk-1))+ &
-                   (myphi(li+1,lj+1,lk-1)+myphi(li-1,lj-1,lk+1))))),kind=strdb)
+                   (2.0_db*invcssq)*( &
+                   p1d3q27*( (myphi(li+1,lj,lk)-phi_c)+(myphi(li-1,lj,lk)-phi_c) + &
+                   (myphi(li,lj+1,lk)-phi_c)+(myphi(li,lj-1,lk)-phi_c) + &
+                   (myphi(li,lj,lk+1)-phi_c)+(myphi(li,lj,lk-1)-phi_c)) + &
+                   p2d3q27*( (myphi(li+1,lj+1,lk)-phi_c)+(myphi(li-1,lj-1,lk)-phi_c) + &
+                   (myphi(li+1,lj-1,lk)-phi_c)+(myphi(li-1,lj+1,lk)-phi_c) + &
+                   (myphi(li+1,lj,lk+1)-phi_c)+(myphi(li-1,lj,lk-1)-phi_c) + &
+                   (myphi(li+1,lj,lk-1)-phi_c)+(myphi(li-1,lj,lk+1)-phi_c) + &
+                   (myphi(li,lj+1,lk+1)-phi_c)+(myphi(li,lj-1,lk-1)-phi_c) + &
+                   (myphi(li,lj+1,lk-1)-phi_c)+(myphi(li,lj-1,lk+1)-phi_c)) + &
+                   p3d3q27*( (myphi(li+1,lj+1,lk+1)-phi_c)+(myphi(li-1,lj-1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk-1)-phi_c)+(myphi(li-1,lj+1,lk+1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk+1)-phi_c)+(myphi(li-1,lj+1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj+1,lk-1)-phi_c)+(myphi(li-1,lj-1,lk+1)-phi_c))),kind=strdb)
   
       return
       
@@ -214,7 +217,7 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
       
       real(kind=db), shared :: myphi(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
-      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom
+      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom,phi_c
       
       integer :: i,j,k,myblock,intblock
       integer :: ii,jj,kk
@@ -315,21 +318,25 @@ contains
 	   myphi(li,lj,lk)*(1.0_db-myphi(li,lj,lk))*(grad_fiz/normal_denom),kind=strdb)
 	   
       !lap_phi here
+      ! link-difference form (accLB 53bc106): the same stencil and weights, each neighbour entering
+      ! as its difference with the central value phi_c, so a uniform phi gives exactly zero in any
+      ! precision (the form phi_c*(p0d3q27-1) + sum_i w_i phi(x+c_i) leaves a rounding residual)
+      phi_c=myphi(li,lj,lk)
       locauxfields_s(ii,jj,kk,1,myblock)=real( &
-                   (2.0_db*invcssq)*(myphi(li,lj,lk)*(p0d3q27-1.0_db) + &
-                   ( p1d3q27*(myphi(li+1,lj,lk)+myphi(li-1,lj,lk) + &
-                   myphi(li,lj+1,lk)+myphi(li,lj-1,lk) + &
-                   myphi(li,lj,lk+1)+myphi(li,lj,lk-1)) + &
-                   p2d3q27*( (myphi(li+1,lj+1,lk)+myphi(li-1,lj-1,lk))+ &
-                   (myphi(li+1,lj-1,lk)+myphi(li-1,lj+1,lk))+ &
-                   (myphi(li+1,lj,lk+1)+myphi(li-1,lj,lk-1))+ &
-                   (myphi(li+1,lj,lk-1)+myphi(li-1,lj,lk+1)) + &
-                   (myphi(li,lj+1,lk+1)+myphi(li,lj-1,lk-1))+ &
-                   (myphi(li,lj+1,lk-1)+myphi(li,lj-1,lk+1)) )  + &
-                   p3d3q27*((myphi(li+1,lj+1,lk+1)+myphi(li-1,lj-1,lk-1))+ &
-                   (myphi(li+1,lj-1,lk-1)+myphi(li-1,lj+1,lk+1))+ &
-                   (myphi(li+1,lj-1,lk+1)+myphi(li-1,lj+1,lk-1))+ &
-                   (myphi(li+1,lj+1,lk-1)+myphi(li-1,lj-1,lk+1))))),kind=strdb)
+                   (2.0_db*invcssq)*( &
+                   p1d3q27*( (myphi(li+1,lj,lk)-phi_c)+(myphi(li-1,lj,lk)-phi_c) + &
+                   (myphi(li,lj+1,lk)-phi_c)+(myphi(li,lj-1,lk)-phi_c) + &
+                   (myphi(li,lj,lk+1)-phi_c)+(myphi(li,lj,lk-1)-phi_c)) + &
+                   p2d3q27*( (myphi(li+1,lj+1,lk)-phi_c)+(myphi(li-1,lj-1,lk)-phi_c) + &
+                   (myphi(li+1,lj-1,lk)-phi_c)+(myphi(li-1,lj+1,lk)-phi_c) + &
+                   (myphi(li+1,lj,lk+1)-phi_c)+(myphi(li-1,lj,lk-1)-phi_c) + &
+                   (myphi(li+1,lj,lk-1)-phi_c)+(myphi(li-1,lj,lk+1)-phi_c) + &
+                   (myphi(li,lj+1,lk+1)-phi_c)+(myphi(li,lj-1,lk-1)-phi_c) + &
+                   (myphi(li,lj+1,lk-1)-phi_c)+(myphi(li,lj-1,lk+1)-phi_c)) + &
+                   p3d3q27*( (myphi(li+1,lj+1,lk+1)-phi_c)+(myphi(li-1,lj-1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk-1)-phi_c)+(myphi(li-1,lj+1,lk+1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk+1)-phi_c)+(myphi(li-1,lj+1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj+1,lk-1)-phi_c)+(myphi(li-1,lj-1,lk+1)-phi_c))),kind=strdb)
       
       return
       
@@ -351,7 +358,7 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
       
       real(kind=db), shared :: myphi(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
-      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom
+      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom,phi_c
       
       integer :: i,j,k,myblock,intblock
       integer :: ii,jj,kk
@@ -453,21 +460,25 @@ contains
 	   myphi(li,lj,lk)*(1.0_db-myphi(li,lj,lk))*(grad_fiz/normal_denom),kind=strdb)
 	   
       !lap_phi here
+      ! link-difference form (accLB 53bc106): the same stencil and weights, each neighbour entering
+      ! as its difference with the central value phi_c, so a uniform phi gives exactly zero in any
+      ! precision (the form phi_c*(p0d3q27-1) + sum_i w_i phi(x+c_i) leaves a rounding residual)
+      phi_c=myphi(li,lj,lk)
       locauxfields_s(ii,jj,kk,1,myblock)=real( &
-                   (2.0_db*invcssq)*(myphi(li,lj,lk)*(p0d3q27-1.0_db) + &
-                   ( p1d3q27*(myphi(li+1,lj,lk)+myphi(li-1,lj,lk) + &
-                   myphi(li,lj+1,lk)+myphi(li,lj-1,lk) + &
-                   myphi(li,lj,lk+1)+myphi(li,lj,lk-1)) + &
-                   p2d3q27*( (myphi(li+1,lj+1,lk)+myphi(li-1,lj-1,lk))+ &
-                   (myphi(li+1,lj-1,lk)+myphi(li-1,lj+1,lk))+ &
-                   (myphi(li+1,lj,lk+1)+myphi(li-1,lj,lk-1))+ &
-                   (myphi(li+1,lj,lk-1)+myphi(li-1,lj,lk+1)) + &
-                   (myphi(li,lj+1,lk+1)+myphi(li,lj-1,lk-1))+ &
-                   (myphi(li,lj+1,lk-1)+myphi(li,lj-1,lk+1)) )  + &
-                   p3d3q27*((myphi(li+1,lj+1,lk+1)+myphi(li-1,lj-1,lk-1))+ &
-                   (myphi(li+1,lj-1,lk-1)+myphi(li-1,lj+1,lk+1))+ &
-                   (myphi(li+1,lj-1,lk+1)+myphi(li-1,lj+1,lk-1))+ &
-                   (myphi(li+1,lj+1,lk-1)+myphi(li-1,lj-1,lk+1))))),kind=strdb) 
+                   (2.0_db*invcssq)*( &
+                   p1d3q27*( (myphi(li+1,lj,lk)-phi_c)+(myphi(li-1,lj,lk)-phi_c) + &
+                   (myphi(li,lj+1,lk)-phi_c)+(myphi(li,lj-1,lk)-phi_c) + &
+                   (myphi(li,lj,lk+1)-phi_c)+(myphi(li,lj,lk-1)-phi_c)) + &
+                   p2d3q27*( (myphi(li+1,lj+1,lk)-phi_c)+(myphi(li-1,lj-1,lk)-phi_c) + &
+                   (myphi(li+1,lj-1,lk)-phi_c)+(myphi(li-1,lj+1,lk)-phi_c) + &
+                   (myphi(li+1,lj,lk+1)-phi_c)+(myphi(li-1,lj,lk-1)-phi_c) + &
+                   (myphi(li+1,lj,lk-1)-phi_c)+(myphi(li-1,lj,lk+1)-phi_c) + &
+                   (myphi(li,lj+1,lk+1)-phi_c)+(myphi(li,lj-1,lk-1)-phi_c) + &
+                   (myphi(li,lj+1,lk-1)-phi_c)+(myphi(li,lj-1,lk+1)-phi_c)) + &
+                   p3d3q27*( (myphi(li+1,lj+1,lk+1)-phi_c)+(myphi(li-1,lj-1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk-1)-phi_c)+(myphi(li-1,lj+1,lk+1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk+1)-phi_c)+(myphi(li-1,lj+1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj+1,lk-1)-phi_c)+(myphi(li-1,lj-1,lk+1)-phi_c))),kind=strdb)
       
       return
       
@@ -489,7 +500,7 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
       
       real(kind=db), shared :: myphi(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
-      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom
+      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom,phi_c
       
       integer :: i,j,k,myblock,intblock
       integer :: ii,jj,kk
@@ -591,21 +602,25 @@ contains
 	   myphi(li,lj,lk)*(1.0_db-myphi(li,lj,lk))*(grad_fiz/normal_denom),kind=strdb)
 	   
       !lap_phi here
+      ! link-difference form (accLB 53bc106): the same stencil and weights, each neighbour entering
+      ! as its difference with the central value phi_c, so a uniform phi gives exactly zero in any
+      ! precision (the form phi_c*(p0d3q27-1) + sum_i w_i phi(x+c_i) leaves a rounding residual)
+      phi_c=myphi(li,lj,lk)
       locauxfields_s(ii,jj,kk,1,myblock)=real( &
-                   (2.0_db*invcssq)*(myphi(li,lj,lk)*(p0d3q27-1.0_db) + &
-                   ( p1d3q27*(myphi(li+1,lj,lk)+myphi(li-1,lj,lk) + &
-                   myphi(li,lj+1,lk)+myphi(li,lj-1,lk) + &
-                   myphi(li,lj,lk+1)+myphi(li,lj,lk-1)) + &
-                   p2d3q27*( (myphi(li+1,lj+1,lk)+myphi(li-1,lj-1,lk))+ &
-                   (myphi(li+1,lj-1,lk)+myphi(li-1,lj+1,lk))+ &
-                   (myphi(li+1,lj,lk+1)+myphi(li-1,lj,lk-1))+ &
-                   (myphi(li+1,lj,lk-1)+myphi(li-1,lj,lk+1)) + &
-                   (myphi(li,lj+1,lk+1)+myphi(li,lj-1,lk-1))+ &
-                   (myphi(li,lj+1,lk-1)+myphi(li,lj-1,lk+1)) )  + &
-                   p3d3q27*((myphi(li+1,lj+1,lk+1)+myphi(li-1,lj-1,lk-1))+ &
-                   (myphi(li+1,lj-1,lk-1)+myphi(li-1,lj+1,lk+1))+ &
-                   (myphi(li+1,lj-1,lk+1)+myphi(li-1,lj+1,lk-1))+ &
-                   (myphi(li+1,lj+1,lk-1)+myphi(li-1,lj-1,lk+1))))),kind=strdb)
+                   (2.0_db*invcssq)*( &
+                   p1d3q27*( (myphi(li+1,lj,lk)-phi_c)+(myphi(li-1,lj,lk)-phi_c) + &
+                   (myphi(li,lj+1,lk)-phi_c)+(myphi(li,lj-1,lk)-phi_c) + &
+                   (myphi(li,lj,lk+1)-phi_c)+(myphi(li,lj,lk-1)-phi_c)) + &
+                   p2d3q27*( (myphi(li+1,lj+1,lk)-phi_c)+(myphi(li-1,lj-1,lk)-phi_c) + &
+                   (myphi(li+1,lj-1,lk)-phi_c)+(myphi(li-1,lj+1,lk)-phi_c) + &
+                   (myphi(li+1,lj,lk+1)-phi_c)+(myphi(li-1,lj,lk-1)-phi_c) + &
+                   (myphi(li+1,lj,lk-1)-phi_c)+(myphi(li-1,lj,lk+1)-phi_c) + &
+                   (myphi(li,lj+1,lk+1)-phi_c)+(myphi(li,lj-1,lk-1)-phi_c) + &
+                   (myphi(li,lj+1,lk-1)-phi_c)+(myphi(li,lj-1,lk+1)-phi_c)) + &
+                   p3d3q27*( (myphi(li+1,lj+1,lk+1)-phi_c)+(myphi(li-1,lj-1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk-1)-phi_c)+(myphi(li-1,lj+1,lk+1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk+1)-phi_c)+(myphi(li-1,lj+1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj+1,lk-1)-phi_c)+(myphi(li-1,lj-1,lk+1)-phi_c))),kind=strdb)
       
       return
       
@@ -627,7 +642,7 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
       
       real(kind=db), shared :: myphi(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
-      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom
+      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom,phi_c
       
       integer :: i,j,k,myblock,intblock
       integer :: ii,jj,kk
@@ -729,21 +744,25 @@ contains
 	   myphi(li,lj,lk)*(1.0_db-myphi(li,lj,lk))*(grad_fiz/normal_denom),kind=strdb)
 	   
       !lap_phi here
+      ! link-difference form (accLB 53bc106): the same stencil and weights, each neighbour entering
+      ! as its difference with the central value phi_c, so a uniform phi gives exactly zero in any
+      ! precision (the form phi_c*(p0d3q27-1) + sum_i w_i phi(x+c_i) leaves a rounding residual)
+      phi_c=myphi(li,lj,lk)
       locauxfields_s(ii,jj,kk,1,myblock)=real( &
-                   (2.0_db*invcssq)*(myphi(li,lj,lk)*(p0d3q27-1.0_db) + &
-                   ( p1d3q27*(myphi(li+1,lj,lk)+myphi(li-1,lj,lk) + &
-                   myphi(li,lj+1,lk)+myphi(li,lj-1,lk) + &
-                   myphi(li,lj,lk+1)+myphi(li,lj,lk-1)) + &
-                   p2d3q27*( (myphi(li+1,lj+1,lk)+myphi(li-1,lj-1,lk))+ &
-                   (myphi(li+1,lj-1,lk)+myphi(li-1,lj+1,lk))+ &
-                   (myphi(li+1,lj,lk+1)+myphi(li-1,lj,lk-1))+ &
-                   (myphi(li+1,lj,lk-1)+myphi(li-1,lj,lk+1)) + &
-                   (myphi(li,lj+1,lk+1)+myphi(li,lj-1,lk-1))+ &
-                   (myphi(li,lj+1,lk-1)+myphi(li,lj-1,lk+1)) )  + &
-                   p3d3q27*((myphi(li+1,lj+1,lk+1)+myphi(li-1,lj-1,lk-1))+ &
-                   (myphi(li+1,lj-1,lk-1)+myphi(li-1,lj+1,lk+1))+ &
-                   (myphi(li+1,lj-1,lk+1)+myphi(li-1,lj+1,lk-1))+ &
-                   (myphi(li+1,lj+1,lk-1)+myphi(li-1,lj-1,lk+1))))),kind=strdb) 
+                   (2.0_db*invcssq)*( &
+                   p1d3q27*( (myphi(li+1,lj,lk)-phi_c)+(myphi(li-1,lj,lk)-phi_c) + &
+                   (myphi(li,lj+1,lk)-phi_c)+(myphi(li,lj-1,lk)-phi_c) + &
+                   (myphi(li,lj,lk+1)-phi_c)+(myphi(li,lj,lk-1)-phi_c)) + &
+                   p2d3q27*( (myphi(li+1,lj+1,lk)-phi_c)+(myphi(li-1,lj-1,lk)-phi_c) + &
+                   (myphi(li+1,lj-1,lk)-phi_c)+(myphi(li-1,lj+1,lk)-phi_c) + &
+                   (myphi(li+1,lj,lk+1)-phi_c)+(myphi(li-1,lj,lk-1)-phi_c) + &
+                   (myphi(li+1,lj,lk-1)-phi_c)+(myphi(li-1,lj,lk+1)-phi_c) + &
+                   (myphi(li,lj+1,lk+1)-phi_c)+(myphi(li,lj-1,lk-1)-phi_c) + &
+                   (myphi(li,lj+1,lk-1)-phi_c)+(myphi(li,lj-1,lk+1)-phi_c)) + &
+                   p3d3q27*( (myphi(li+1,lj+1,lk+1)-phi_c)+(myphi(li-1,lj-1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk-1)-phi_c)+(myphi(li-1,lj+1,lk+1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk+1)-phi_c)+(myphi(li-1,lj+1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj+1,lk-1)-phi_c)+(myphi(li-1,lj-1,lk+1)-phi_c))),kind=strdb)
       
       return
       
@@ -765,7 +784,7 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
       
       real(kind=db), shared :: myphi(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
-      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom
+      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom,phi_c
       
       integer :: i,j,k,myblock,intblock
       integer :: ii,jj,kk
@@ -867,21 +886,25 @@ contains
 	   myphi(li,lj,lk)*(1.0_db-myphi(li,lj,lk))*(grad_fiz/normal_denom),kind=strdb)
 	   
       !lap_phi here
+      ! link-difference form (accLB 53bc106): the same stencil and weights, each neighbour entering
+      ! as its difference with the central value phi_c, so a uniform phi gives exactly zero in any
+      ! precision (the form phi_c*(p0d3q27-1) + sum_i w_i phi(x+c_i) leaves a rounding residual)
+      phi_c=myphi(li,lj,lk)
       locauxfields_s(ii,jj,kk,1,myblock)=real( &
-                   (2.0_db*invcssq)*(myphi(li,lj,lk)*(p0d3q27-1.0_db) + &
-                   ( p1d3q27*(myphi(li+1,lj,lk)+myphi(li-1,lj,lk) + &
-                   myphi(li,lj+1,lk)+myphi(li,lj-1,lk) + &
-                   myphi(li,lj,lk+1)+myphi(li,lj,lk-1)) + &
-                   p2d3q27*( (myphi(li+1,lj+1,lk)+myphi(li-1,lj-1,lk))+ &
-                   (myphi(li+1,lj-1,lk)+myphi(li-1,lj+1,lk))+ &
-                   (myphi(li+1,lj,lk+1)+myphi(li-1,lj,lk-1))+ &
-                   (myphi(li+1,lj,lk-1)+myphi(li-1,lj,lk+1)) + &
-                   (myphi(li,lj+1,lk+1)+myphi(li,lj-1,lk-1))+ &
-                   (myphi(li,lj+1,lk-1)+myphi(li,lj-1,lk+1)) )  + &
-                   p3d3q27*((myphi(li+1,lj+1,lk+1)+myphi(li-1,lj-1,lk-1))+ &
-                   (myphi(li+1,lj-1,lk-1)+myphi(li-1,lj+1,lk+1))+ &
-                   (myphi(li+1,lj-1,lk+1)+myphi(li-1,lj+1,lk-1))+ &
-                   (myphi(li+1,lj+1,lk-1)+myphi(li-1,lj-1,lk+1))))),kind=strdb)
+                   (2.0_db*invcssq)*( &
+                   p1d3q27*( (myphi(li+1,lj,lk)-phi_c)+(myphi(li-1,lj,lk)-phi_c) + &
+                   (myphi(li,lj+1,lk)-phi_c)+(myphi(li,lj-1,lk)-phi_c) + &
+                   (myphi(li,lj,lk+1)-phi_c)+(myphi(li,lj,lk-1)-phi_c)) + &
+                   p2d3q27*( (myphi(li+1,lj+1,lk)-phi_c)+(myphi(li-1,lj-1,lk)-phi_c) + &
+                   (myphi(li+1,lj-1,lk)-phi_c)+(myphi(li-1,lj+1,lk)-phi_c) + &
+                   (myphi(li+1,lj,lk+1)-phi_c)+(myphi(li-1,lj,lk-1)-phi_c) + &
+                   (myphi(li+1,lj,lk-1)-phi_c)+(myphi(li-1,lj,lk+1)-phi_c) + &
+                   (myphi(li,lj+1,lk+1)-phi_c)+(myphi(li,lj-1,lk-1)-phi_c) + &
+                   (myphi(li,lj+1,lk-1)-phi_c)+(myphi(li,lj-1,lk+1)-phi_c)) + &
+                   p3d3q27*( (myphi(li+1,lj+1,lk+1)-phi_c)+(myphi(li-1,lj-1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk-1)-phi_c)+(myphi(li-1,lj+1,lk+1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk+1)-phi_c)+(myphi(li-1,lj+1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj+1,lk-1)-phi_c)+(myphi(li-1,lj-1,lk+1)-phi_c))),kind=strdb)
       
       return
       
@@ -903,7 +926,7 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
       
       real(kind=db), shared :: myphi(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
-      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom
+      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom,phi_c
       
       integer :: i,j,k,myblock,intblock
       integer :: ii,jj,kk
@@ -1005,21 +1028,25 @@ contains
 	   myphi(li,lj,lk)*(1.0_db-myphi(li,lj,lk))*(grad_fiz/normal_denom),kind=strdb)
 	   
       !lap_phi here
+      ! link-difference form (accLB 53bc106): the same stencil and weights, each neighbour entering
+      ! as its difference with the central value phi_c, so a uniform phi gives exactly zero in any
+      ! precision (the form phi_c*(p0d3q27-1) + sum_i w_i phi(x+c_i) leaves a rounding residual)
+      phi_c=myphi(li,lj,lk)
       locauxfields_s(ii,jj,kk,1,myblock)=real( &
-                   (2.0_db*invcssq)*(myphi(li,lj,lk)*(p0d3q27-1.0_db) + &
-                   ( p1d3q27*(myphi(li+1,lj,lk)+myphi(li-1,lj,lk) + &
-                   myphi(li,lj+1,lk)+myphi(li,lj-1,lk) + &
-                   myphi(li,lj,lk+1)+myphi(li,lj,lk-1)) + &
-                   p2d3q27*( (myphi(li+1,lj+1,lk)+myphi(li-1,lj-1,lk))+ &
-                   (myphi(li+1,lj-1,lk)+myphi(li-1,lj+1,lk))+ &
-                   (myphi(li+1,lj,lk+1)+myphi(li-1,lj,lk-1))+ &
-                   (myphi(li+1,lj,lk-1)+myphi(li-1,lj,lk+1)) + &
-                   (myphi(li,lj+1,lk+1)+myphi(li,lj-1,lk-1))+ &
-                   (myphi(li,lj+1,lk-1)+myphi(li,lj-1,lk+1)) )  + &
-                   p3d3q27*((myphi(li+1,lj+1,lk+1)+myphi(li-1,lj-1,lk-1))+ &
-                   (myphi(li+1,lj-1,lk-1)+myphi(li-1,lj+1,lk+1))+ &
-                   (myphi(li+1,lj-1,lk+1)+myphi(li-1,lj+1,lk-1))+ &
-                   (myphi(li+1,lj+1,lk-1)+myphi(li-1,lj-1,lk+1))))),kind=strdb)
+                   (2.0_db*invcssq)*( &
+                   p1d3q27*( (myphi(li+1,lj,lk)-phi_c)+(myphi(li-1,lj,lk)-phi_c) + &
+                   (myphi(li,lj+1,lk)-phi_c)+(myphi(li,lj-1,lk)-phi_c) + &
+                   (myphi(li,lj,lk+1)-phi_c)+(myphi(li,lj,lk-1)-phi_c)) + &
+                   p2d3q27*( (myphi(li+1,lj+1,lk)-phi_c)+(myphi(li-1,lj-1,lk)-phi_c) + &
+                   (myphi(li+1,lj-1,lk)-phi_c)+(myphi(li-1,lj+1,lk)-phi_c) + &
+                   (myphi(li+1,lj,lk+1)-phi_c)+(myphi(li-1,lj,lk-1)-phi_c) + &
+                   (myphi(li+1,lj,lk-1)-phi_c)+(myphi(li-1,lj,lk+1)-phi_c) + &
+                   (myphi(li,lj+1,lk+1)-phi_c)+(myphi(li,lj-1,lk-1)-phi_c) + &
+                   (myphi(li,lj+1,lk-1)-phi_c)+(myphi(li,lj-1,lk+1)-phi_c)) + &
+                   p3d3q27*( (myphi(li+1,lj+1,lk+1)-phi_c)+(myphi(li-1,lj-1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk-1)-phi_c)+(myphi(li-1,lj+1,lk+1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk+1)-phi_c)+(myphi(li-1,lj+1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj+1,lk-1)-phi_c)+(myphi(li-1,lj-1,lk+1)-phi_c))),kind=strdb)
       
       return
       
@@ -1041,7 +1068,7 @@ contains
       real(kind=strdb), dimension(TILE_DIMx,TILE_DIMy,TILE_DIMz,nlocauxfields,nblocks_d) :: locauxfields_s
       
       real(kind=db), shared :: myphi(0:TILE_DIMx+1,0:TILE_DIMy+1,0:TILE_DIMz+1)
-      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom
+      real(kind=db):: grad_fix,grad_fiy,grad_fiz,mod_grad,normal_denom,phi_c
       
       integer :: i,j,k,myblock,intblock
       integer :: ii,jj,kk
@@ -1143,21 +1170,25 @@ contains
 	   myphi(li,lj,lk)*(1.0_db-myphi(li,lj,lk))*(grad_fiz/normal_denom),kind=strdb)
 	   
       !lap_phi here
+      ! link-difference form (accLB 53bc106): the same stencil and weights, each neighbour entering
+      ! as its difference with the central value phi_c, so a uniform phi gives exactly zero in any
+      ! precision (the form phi_c*(p0d3q27-1) + sum_i w_i phi(x+c_i) leaves a rounding residual)
+      phi_c=myphi(li,lj,lk)
       locauxfields_s(ii,jj,kk,1,myblock)=real( &
-                   (2.0_db*invcssq)*(myphi(li,lj,lk)*(p0d3q27-1.0_db) + &
-                   ( p1d3q27*(myphi(li+1,lj,lk)+myphi(li-1,lj,lk) + &
-                   myphi(li,lj+1,lk)+myphi(li,lj-1,lk) + &
-                   myphi(li,lj,lk+1)+myphi(li,lj,lk-1)) + &
-                   p2d3q27*( (myphi(li+1,lj+1,lk)+myphi(li-1,lj-1,lk))+ &
-                   (myphi(li+1,lj-1,lk)+myphi(li-1,lj+1,lk))+ &
-                   (myphi(li+1,lj,lk+1)+myphi(li-1,lj,lk-1))+ &
-                   (myphi(li+1,lj,lk-1)+myphi(li-1,lj,lk+1)) + &
-                   (myphi(li,lj+1,lk+1)+myphi(li,lj-1,lk-1))+ &
-                   (myphi(li,lj+1,lk-1)+myphi(li,lj-1,lk+1)) )  + &
-                   p3d3q27*((myphi(li+1,lj+1,lk+1)+myphi(li-1,lj-1,lk-1))+ &
-                   (myphi(li+1,lj-1,lk-1)+myphi(li-1,lj+1,lk+1))+ &
-                   (myphi(li+1,lj-1,lk+1)+myphi(li-1,lj+1,lk-1))+ &
-                   (myphi(li+1,lj+1,lk-1)+myphi(li-1,lj-1,lk+1))))),kind=strdb)
+                   (2.0_db*invcssq)*( &
+                   p1d3q27*( (myphi(li+1,lj,lk)-phi_c)+(myphi(li-1,lj,lk)-phi_c) + &
+                   (myphi(li,lj+1,lk)-phi_c)+(myphi(li,lj-1,lk)-phi_c) + &
+                   (myphi(li,lj,lk+1)-phi_c)+(myphi(li,lj,lk-1)-phi_c)) + &
+                   p2d3q27*( (myphi(li+1,lj+1,lk)-phi_c)+(myphi(li-1,lj-1,lk)-phi_c) + &
+                   (myphi(li+1,lj-1,lk)-phi_c)+(myphi(li-1,lj+1,lk)-phi_c) + &
+                   (myphi(li+1,lj,lk+1)-phi_c)+(myphi(li-1,lj,lk-1)-phi_c) + &
+                   (myphi(li+1,lj,lk-1)-phi_c)+(myphi(li-1,lj,lk+1)-phi_c) + &
+                   (myphi(li,lj+1,lk+1)-phi_c)+(myphi(li,lj-1,lk-1)-phi_c) + &
+                   (myphi(li,lj+1,lk-1)-phi_c)+(myphi(li,lj-1,lk+1)-phi_c)) + &
+                   p3d3q27*( (myphi(li+1,lj+1,lk+1)-phi_c)+(myphi(li-1,lj-1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk-1)-phi_c)+(myphi(li-1,lj+1,lk+1)-phi_c) + &
+                   (myphi(li+1,lj-1,lk+1)-phi_c)+(myphi(li-1,lj+1,lk-1)-phi_c) + &
+                   (myphi(li+1,lj+1,lk-1)-phi_c)+(myphi(li-1,lj-1,lk+1)-phi_c))),kind=strdb)
       
       return
       
