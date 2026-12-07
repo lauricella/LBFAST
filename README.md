@@ -351,7 +351,12 @@ restart, probe output, boundary conditions, and optional weak-scaling mode.
 
 When `lreadisfluid` is true, the code expects a file named `isfluid.raw`.
 This file must be a single-precision RAW scalar field in Fortran order
-`i,j,k`, with value `1` for fluid nodes and `0` for wall nodes.
+`i,j,k`, with value `1` for fluid nodes and `0` for wall nodes. The nodes with
+`0` are walls (no-slip, with the wetting and phase-wall closures) only with
+`INTERNAL_OBSTACLES`. Without it they have no wall model: they are collided and
+streamed like fluid nodes, but they receive no force, no half-force update of
+the moments and, with two components, no phase update (their `phi` keeps its
+initial value).
 
 When `lreadinit` is true, the code expects the initial macroscopic fields to be
 provided as single-precision RAW scalar fields in Fortran order `i,j,k`. The

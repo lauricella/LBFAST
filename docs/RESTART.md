@@ -115,7 +115,8 @@ What the file holds, and why the rest is not needed:
 | global step, frame counters | trailer | every schedule |
 | other components of the other buffers | no (copies of the newest buffer) | overwritten before they are read |
 | halos | no | rebuilt by the exchanges before the first read |
-| forces, interface geometry, sums | no | recomputed in every step before they are read |
+| forces | no | zero at the nodes no kernel writes (the whole array is set to zero once, at allocation); at fluid nodes recomputed in every step before they are read |
+| interface geometry, sums | no | recomputed in every step before they are read |
 
 No kernel uses the step number, so a continuation from a step of either parity runs the same
 arithmetic. The pre-loop boundary call on `phi` is skipped at a restart: the wall ghosts are part
