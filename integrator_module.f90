@@ -70,6 +70,9 @@ module integrator_module
     compute_norm_interface_cuda_int,compute_norm_interface_cuda_ext
 #ifdef TWOCOMPONENT
    use lb_cuda_driver, only : phase_link_closure_cuda
+#ifdef PHASE_BUDGET
+   use lb_cuda_driver, only : phase_budget_cuda
+#endif
 #endif
 #endif
 #ifdef LBFAST_CUDA_CPP
@@ -798,6 +801,10 @@ contains
 		 call exchange_phifields_wait(phifields_flop)
 		 if(ldiagnostic)call end_timing2("LB","ex_phifields_wait")
 #endif
+#ifdef PHASE_BUDGET
+         ! PHASE_BUDGET (development diagnostic): real64 budget of this phase update (lb_cuda_driver phase_budget_cuda)
+         call phase_budget_cuda(hfields_flip,phifields_flip,phifields_flop)
+#endif
 #endif
          
          !************ thread-safe boundary condition setup
@@ -1135,6 +1142,10 @@ contains
          if(ldiagnostic)call start_timing2("LB","ex_phifields_wait")
 		 call exchange_phifields_wait(phifields_flip)
 		 if(ldiagnostic)call end_timing2("LB","ex_phifields_wait")
+#endif
+#ifdef PHASE_BUDGET
+         ! PHASE_BUDGET (development diagnostic): real64 budget of this phase update (lb_cuda_driver phase_budget_cuda)
+         call phase_budget_cuda(hfields_flop,phifields_flop,phifields_flip)
 #endif
 #endif
          
