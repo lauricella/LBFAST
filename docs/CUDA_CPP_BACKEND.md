@@ -40,7 +40,7 @@ The default build still uses CUDA Fortran and is unchanged.
 |---|---|
 | Lattice | `LATTICE 19` |
 | Precision | `PRC 4` without `MIXEDPRC` (storage and arithmetic in single precision) |
-| Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`) |
+| Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`) |
 | Other macros | no `BOUNCE_BACK`, no `SMAGORINSKI` |
 | Tiles | `GPUTILEX = GPUTILEY = GPUTILEZ = 8` |
 | Domain | fully periodic (`pbc_x = pbc_y = pbc_z = 1`), no solid node (`isfluid = 0`) |
@@ -378,6 +378,30 @@ before the check) and 1371589 (`a81d9a7`):
 
 Repeat controls (two uninterrupted runs of each build) are byte-identical, and
 the uninterrupted runs of `ce12305` and of this default build are byte-identical.
+
+**One-component files with the `CSF` bit.** Until the `CSF` guard of
+`defines.h`, a one-component `cuda_cpp` build that kept `CSF` on (for instance
+`TAYLORGREEN` with the repository `defines.h`, whose selector switched
+`TWOCOMPONENT` off but not `CSF`) compiled: `CSF` had no effect (the run is
+the same, every array bit for bit), but its restart files have build bit 2
+(`CSF`) set. Such a build now stops at compile time, and the Taylor-Green
+selector switches `CSF` off, so every one-component build has bit 2 clear and
+refuses those files as not exact:
+
+```text
+RESTART NOT EXACT: build options differ: CSF (file 1, build 0)
+RESTART ERROR: output/restart.raw: the continuation would not be exact; set lrestart_exact=.false. to continue anyway
+```
+
+with exit status 2 and the run directory unchanged. With `lrestart_exact =
+.false.` the file is loaded as a warm start, after the line and a warning,
+and since `CSF` had no effect the continuation is the exact one: on the
+Taylor-Green smoke deck (`32^3`, 14 + 16 steps) the moments of the last two
+steps and `taylorgreen.dat` are byte-identical to the uninterrupted 30-step
+run of the new build (job 1372089). Only files written by `cuda_cpp` builds
+since the backend was published (2026-12-04) can have this bit in a
+one-component file: the default backend never linked such a build. The
+format is unchanged.
 
 The halo exchange of the backend (step 2) does not change the restart file: it
 moves the same bits as the OpenACC exchange, so the format has no bit for it

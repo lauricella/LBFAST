@@ -187,7 +187,11 @@ high-order D3Q27 setup, corresponding to `#define LATTICE 27`,
 `#define HIGHORDER`, `#define TWOCOMPONENT`, and `#define DENSRATIO`.
 The capillary force uses the geometric continuum-surface-force model enabled
 by `#define CSF`. Define `noCSF` to use the Jacqmin chemical-potential force
-instead.
+instead. `CSF` and `DENSRATIO` act on the phase field and exist only with
+`TWOCOMPONENT`: a one-component build that keeps either of them stops with an
+`#error` of `defines.h`, in `make` and in CMake (the one-component selectors
+`TAYLORGREEN` and `POISEUILLE` switch `CSF` off themselves, as they do
+`TWOCOMPONENT` and `DENSRATIO`).
 
 `DOBENCHMARK`, defined in the default `defines.h`, gives default values to the
 main parameters before the input is read and enables the initial conditions of
@@ -287,8 +291,8 @@ The corresponding input files, such as `laplace.inp`, `lamb.inp`,
 together with the matching macro configuration in `defines.h`.
 
 For the Taylor-Green benchmark, define `TAYLORGREEN`. This disables
-`TWOCOMPONENT`, `DENSRATIO`, and `INTERFACE_INCOMP` through the conditional
-logic in `defines.h`. Three inputs are provided: `taylorgreen.inp` on a `512^3`
+`TWOCOMPONENT`, `DENSRATIO`, `INTERFACE_INCOMP`, and `CSF` through the
+conditional logic in `defines.h`. Three inputs are provided: `taylorgreen.inp` on a `512^3`
 lattice at `Re = 80`, `taylorgreen256.inp` on a `256^3` lattice at the same
 Reynolds number for single-GPU performance tests, and `taylorgreen128.inp`
 for the automated viscosity validation. See
@@ -305,8 +309,8 @@ For the planar capillary-wave benchmark, define `CAPILLARYWAVE`. This
 activates `TWOCOMPONENT`, `DENSRATIO`, and `PRINTPHI`.
 
 For the one-component Poiseuille benchmark, define `POISEUILLE`. This activates
-`INTERNAL_OBSTACLES` and disables `TWOCOMPONENT`, `DENSRATIO`, and
-`INTERFACE_INCOMP`.
+`INTERNAL_OBSTACLES` and disables `TWOCOMPONENT`, `DENSRATIO`,
+`INTERFACE_INCOMP`, and `CSF`.
 
 For the two-component Poiseuille benchmark, define `TWOPOISEUILLE`. This
 activates `INTERNAL_OBSTACLES`, `TWOCOMPONENT`, `DENSRATIO`, and `PRINTPHI`.
