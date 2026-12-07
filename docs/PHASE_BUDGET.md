@@ -76,6 +76,12 @@ second-order moments of an `lreadinit` start to the equilibrium `u_a u_b` of
 the velocity read; that initialization is now part of `lreadinit` itself, in
 every build (O10-B), and was removed from the diagnostic.
 
+At a restart the diagnostic keeps no state of its own in the restart file: `phase_budget.dat` is
+written anew by the continued run, its first row at the step of the restart and its cumulative
+columns summed from there, so the rows of the two legs are not one series. The run itself
+continues exactly, with the diagnostic on or off (the same restart file continued by a build with
+and one without `PHASE_BUDGET` gives the same state, byte for byte).
+
 ## Cost
 
 Switched on, it adds one kernel and two reductions over the ranks per half
