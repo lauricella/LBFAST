@@ -1043,7 +1043,12 @@ Each is a separate problem, present before step 3, recorded and not changed:
   or two, became NaN at every node. `forces` is now set to zero once, right
   after its allocation and before the OpenACC copy to the GPU (the force those
   nodes receive); the kernels are unchanged. The `cuda_cpp` build zero-fills
-  its own device copy of `forces` and refuses solid nodes.
+  its own device copy of `forces` and refuses solid nodes. This does not
+  qualify the configurations that read other fields nobody writes: the
+  non-periodic faces without `INTERNAL_OBSTACLES` and the face planes of the
+  open faces (`openbc = 1`), whose halo is never written (README, "Periodic
+  Boundary Conditions"), and `MULTIHIT`, whose forcing arrays `ABCx`, `ABCy`,
+  `ABCz` are allocated but never set. These remain open.
 - **A build without `DOBENCHMARK` did not compile (fixed).** `LBFAST.f90`
   used `MYSIDE` in its weak-scaling block but defined it only under
   `DOBENCHMARK`. The default is now defined in every build, and such builds

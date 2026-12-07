@@ -383,6 +383,17 @@ Cartesian directions.
 For example, `pbc_x = 1` makes the domain periodic along `x`, while
 `pbc_x = 0` makes the `x` direction non-periodic.
 
+Non-periodic faces are walls or open boundaries only with `INTERNAL_OBSTACLES`
+(below). Without it a non-periodic direction has no boundary model: no routine
+writes the halo beyond its faces, which the nodes of the faces read, so the run
+depends on the content of uninitialized memory. This is a known limitation,
+under investigation, and such runs are not qualified. With
+`INTERNAL_OBSTACLES` and `openbc = 1` the same halo is not written either: the
+values of the solid face planes in the output depend on that memory (in the
+runs examined so far the fluid nodes did not, except with extreme memory
+content, whose cause is not yet located), also a known limitation under
+investigation.
+
 ### Open Boundary Conditions
 
 Open boundary conditions are enabled when `openbc = 1`. The type of open
