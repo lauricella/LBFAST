@@ -400,11 +400,10 @@ Non-periodic faces are walls or open boundaries only with `INTERNAL_OBSTACLES`
 would write the halo beyond its faces, which the nodes of the faces read), so
 the input check stops the run at start-up, on every rank with exit code 6, if
 `pbc_x`, `pbc_y` or `pbc_z` is `0` in a build without `INTERNAL_OBSTACLES`. With
-`INTERNAL_OBSTACLES` and `openbc = 1` the same halo is not written either: the
-values of the solid face planes in the output depend on that memory (in the
-runs examined so far the fluid nodes did not, except with extreme memory
-content, whose cause is not yet located), also a known limitation under
-investigation.
+`INTERNAL_OBSTACLES` the halo beyond every non-periodic face, wall or open, is
+marked solid at start-up, so no kernel takes it as a fluid neighbour or reads
+its unwritten fields (until 2026-12 the halo of the open faces, `openbc = 1`,
+stayed fluid, and the ghost of `phi` next to obstacles read it: O8b).
 
 ### Open Boundary Conditions
 

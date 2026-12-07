@@ -442,7 +442,9 @@ contains
 
 	  end do
 
-	  ! fallback: skip when no neighbour is fluid (a donor at local index 0, a halo node, is valid)
+	  ! fallback: skip when no neighbour is fluid. A donor in the halo (local index 0 or n+1) is
+	  ! valid: it holds the exchanged data of the neighbour rank or of the periodic image; the halo
+	  ! beyond a non-periodic global face is solid (LBFAST.f90) and is never a donor
 	  if (.not. found_donor) return
 
 

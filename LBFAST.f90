@@ -438,26 +438,31 @@ program threadsafeLB
    call exchange_isf_wait
 
 #if defined(INTERNAL_OBSTACLES)
-   ! The halo layers beyond a non-periodic outer face are filled by no exchange and keep
-   ! isfluid = 1. Beyond wall faces (openbc = 0) mark them solid, tangential halo columns
-   ! included (ASTER-LB wall_wetting_m::mark_exterior_solid): left fluid, they would cancel the
-   ! wall normal of the face nodes (opposite links) and the contact-angle ghost would never be
-   ! written there. Open faces (openbc = 1) keep the fluid halo of v1.1.2: their face-plane nodes
-   ! keep a degenerate normal and the zero-gradient copy of phi (bcs_mesoscopic_phifields).
-   ! The -1 marks above are unaffected: the face plane itself is already solid.
-   if(openbc==0)then
-     if(pbc_x==0)then
-       if(coords(1)==0)        isfluid(lbound(isfluid,1):0,:,:)=0
-       if(coords(1)==proc_x-1) isfluid(nx+1:ubound(isfluid,1),:,:)=0
-     endif
-     if(pbc_y==0)then
-       if(coords(2)==0)        isfluid(:,lbound(isfluid,2):0,:)=0
-       if(coords(2)==proc_y-1) isfluid(:,ny+1:ubound(isfluid,2),:)=0
-     endif
-     if(pbc_z==0)then
-       if(coords(3)==0)        isfluid(:,:,lbound(isfluid,3):0)=0
-       if(coords(3)==proc_z-1) isfluid(:,:,nz+1:ubound(isfluid,3))=0
-     endif
+   ! The halo layers beyond a non-periodic outer face are filled by no exchange: they are
+   ! outside the domain, no routine writes their fields, and they would keep isfluid = 1. Mark
+   ! them solid, tangential halo columns included (ASTER-LB wall_wetting_m::mark_exterior_solid),
+   ! beyond wall faces (openbc = 0) and open faces (openbc = 1) alike. Left fluid, beyond a wall
+   ! face they would cancel the wall normal of the face nodes (opposite links) and the
+   ! contact-angle ghost would never be written there; beyond an open face they were taken as
+   ! fluid neighbours: the ghost of phi of PHI_int_boundary_kernel read its donor there (never
+   ! written memory, O8b) and the fused kernel pulled their fields into the face planes. Solid,
+   ! the halo is never a donor and the fused kernel zeroes it like any solid neighbour; at an open
+   ! face the normal of the face-plane nodes points out of the domain, their ghost comes from an
+   ! interior donor, and the zero-gradient copy of phi (bcs_mesoscopic_phifields) replaces it on
+   ! the rows it covers. Only the global faces are concerned (coords at the ends of a
+   ! non-periodic axis): the halos at internal MPI boundaries and the periodic images keep the
+   ! exchanged values. The -1 marks above are unaffected: the face plane itself is already solid.
+   if(pbc_x==0)then
+     if(coords(1)==0)        isfluid(lbound(isfluid,1):0,:,:)=0
+     if(coords(1)==proc_x-1) isfluid(nx+1:ubound(isfluid,1),:,:)=0
+   endif
+   if(pbc_y==0)then
+     if(coords(2)==0)        isfluid(:,lbound(isfluid,2):0,:)=0
+     if(coords(2)==proc_y-1) isfluid(:,ny+1:ubound(isfluid,2),:)=0
+   endif
+   if(pbc_z==0)then
+     if(coords(3)==0)        isfluid(:,:,lbound(isfluid,3):0)=0
+     if(coords(3)==proc_z-1) isfluid(:,:,nz+1:ubound(isfluid,3))=0
    endif
 #endif
 #ifdef TWOCOMPONENT

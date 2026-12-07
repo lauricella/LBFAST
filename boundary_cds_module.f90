@@ -193,8 +193,9 @@ contains
       !   donor   a neighbour with |isfluid| = 1.
       ! A face-wall node lies on exactly one wall face of facewall_bits and its inward neighbour
       ! (the donor of the face closure) is fluid. With openbc = 1 the nodes on the open face
-      ! planes (edges included) are counted apart as open-face nodes: their halo stays fluid, so
-      ! their normal is degenerate by design and they keep the zero-gradient copy of phi. Every
+      ! planes (edges included) are counted apart as open-face nodes: their halo is solid as at a
+      ! wall face, their ghost comes from an interior donor and the zero-gradient copy of phi
+      ! replaces it on the rows the copy covers (bcs_mesoscopic_phifields). Every
       ! other boundary solid node is counted as an edge or corner (on two or three non-periodic
       ! face planes), another face-plane node (inward neighbour not fluid) or an obstacle node (on
       ! no face plane). A degenerate normal or a missing donor stops the run on a face-wall node
@@ -335,8 +336,8 @@ contains
       ! whatever LATTICE is, so the list does not use the isfluid = -1 mark of the LB, which
       ! follows the links of the lattice (with LATTICE 19 or 15 it misses the fluid nodes whose
       ! only solid neighbours are corner or edge diagonals). Run once on the host, after the
-      ! isfluid halo is complete (MPI neighbours, periodic images, solid halo beyond the wall
-      ! faces), so the masks of the nodes next to a rank boundary use the same isfluid values on
+      ! isfluid halo is complete (MPI neighbours, periodic images, solid halo beyond the
+      ! non-periodic faces), so the masks of the nodes next to a rank boundary use the same isfluid values on
       ! both ranks. The list is in tile-major order (the tiles in x, y, z order, the nodes of a
       ! tile x-fastest), the order of the field storage, so that the threads of a block of
       ! phase_link_closure_kernel read neighbouring data (each node is computed independently:

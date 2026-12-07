@@ -16,7 +16,7 @@ and its phase-mass projection. Section 8 lists the ASTER-LB sources.
 | planar channel: exactly one non-periodic axis (x, y or z), walls on both of its faces (`openbc = 0`), the other two axes periodic | face-wall closure (section 3): wetting ghost of `phi`, closure of the diffusive and sharpening wall flux, CSF normal ghost | qualified as verified in section 5 (tested at 60, 90 and 120 degrees) |
 | two or three non-periodic axes (`openbc = 0`): boxes with edges and corners | face-wall closure on the wall nodes of a single face; the edge and corner nodes keep the gradient ghost of `v1.1.2` (`PHI_int_boundary_kernel`) without flux closure; start-up warning | measured only (section 7) |
 | internal obstacles (`lreadisfluid`, `KARMANN`) | gradient ghost of `v1.1.2`; start-up warning | measured only (section 7) |
-| non-periodic faces with `openbc = 1` | zero-gradient copy of `phi`; the halo stays fluid | unchanged: bitwise identical to `v1.1.2` on a two-component test deck |
+| non-periodic faces with `openbc = 1` | zero-gradient copy of `phi`; the halo beyond the face is solid, as at a wall face (since O8b, 2026-12) | re-qualified in 2026-12 (O8b): before, the halo stayed fluid and the ghosts next to obstacles read it (never written memory) |
 
 The gradient ghost of `v1.1.2` never reached the face walls in `v1.1.2` (section 2); with the
 solid halo it now acts on the edge and corner nodes of boxes with two or three non-periodic axes.
@@ -34,13 +34,16 @@ default; the input `phase_link_closure` selects either path explicitly. The wett
 ## 2. Wall geometry
 
 With `INTERNAL_OBSTACLES` the first and last global planes of every non-periodic axis are solid
-(`isfluid = 0`). The halo layers beyond a non-periodic face are filled by no exchange. Beyond a
-wall face (`openbc = 0`) they are marked solid at start-up, tangential halo columns included
-(ASTER-LB `mark_exterior_solid`), in every `INTERNAL_OBSTACLES` build (also single-component).
-In `v1.1.2` they kept `isfluid = 1`, so a face node saw opposite fluid links, its wall normal
-cancelled and the contact-angle ghost was never written on the faces. Open faces (`openbc = 1`)
-keep the fluid halo of `v1.1.2`: their face-plane nodes keep a degenerate normal and the
-zero-gradient copy of `phi`.
+(`isfluid = 0`). The halo layers beyond a non-periodic face are filled by no exchange. They are
+marked solid at start-up, tangential halo columns included (ASTER-LB `mark_exterior_solid`), in
+every `INTERNAL_OBSTACLES` build (also single-component). In `v1.1.2` they kept `isfluid = 1`, so
+a face node saw opposite fluid links, its wall normal cancelled and the contact-angle ghost was
+never written on the faces. Until 2026-12 open faces (`openbc = 1`) kept that fluid halo: most of
+their face-plane nodes had a degenerate normal, but next to an obstacle the ghost of `phi` took
+its donor in the halo, which no routine writes (O8b: the run depended on the content of that
+memory). Now the halo of an open face is solid too: the normal of its face-plane nodes points out
+of the domain, the ghost comes from an interior donor, and the zero-gradient copy of `phi`
+replaces it on the rows the copy covers.
 
 In two-component builds, at start-up every solid node with a non-solid neighbour is checked with the normal and donor
 rules of the ghost kernel (ASTER-LB `solid_geometry_m`): normal `n_w = -sum s_l c_l` over the
