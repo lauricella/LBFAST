@@ -43,7 +43,11 @@ their face-plane nodes had a degenerate normal, but next to an obstacle the ghos
 its donor in the halo, which no routine writes (O8b: the run depended on the content of that
 memory). Now the halo of an open face is solid too: the normal of its face-plane nodes points out
 of the domain, the ghost comes from an interior donor, and the zero-gradient copy of `phi`
-replaces it on the rows the copy covers.
+replaces it on the rows the copy covers: every row of the face plane along a periodic transverse
+axis, and along a non-periodic transverse axis every row but those on its face planes (the edges
+and corners, which keep the ghost). Until 2026-12 the copy also skipped the rows on the transverse
+boundaries of periodic axes (`gj = 1, ly`, `gk = 1, lz` on an `x` face), whose nodes kept their
+start-up value or the ghost (O8b, B2).
 
 In two-component builds, at start-up every solid node with a non-solid neighbour is checked with the normal and donor
 rules of the ghost kernel (ASTER-LB `solid_geometry_m`): normal `n_w = -sum s_l c_l` over the

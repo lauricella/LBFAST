@@ -477,7 +477,8 @@ contains
       ! Link closure with openbc = 1 (INTERNAL_OBSTACLES): .true. when the local node
       ! (ii,jj,kk), halo included, lies on the first or last global plane of a non-periodic axis,
       ! i.e. on the solid face plane of an open face (edge lines included), where
-      ! bcs_mesoscopic_phifields copies phi from the adjacent fluid plane (edges excluded) and
+      ! bcs_mesoscopic_phifields copies phi from the adjacent fluid plane (edges with a
+      ! non-periodic transverse axis excluded) and
       ! theta and n are never written (0). The links of the fluid nodes to these nodes keep the
       ! previous closure (setup_phase_link_closure).
       implicit none
@@ -1843,8 +1844,9 @@ contains
    ! nodes). Each rank writes the ghosts of its own solid nodes only; the neighbour ranks see them
    ! after the next halo exchange of phi.
    ! 1) ghost phi with contact angle on the solid nodes next to the fluid (PHI_int_boundary_cuda);
-   ! 2) with openbc = 1, phi on the solid planes gi = 1 and gi = lx (y, z alike; edges excluded) is
-   !    copied from the adjacent fluid plane (zero normal gradient), replacing there the value of 1);
+   ! 2) with openbc = 1, phi on the solid planes gi = 1 and gi = lx (y, z alike) is copied from the
+   !    adjacent fluid plane (zero normal gradient), replacing there the value of 1), on every row
+   !    of the plane except those on the face planes of a non-periodic transverse axis (edges);
    ! 3) with BCPHIFLUX, the inflow of phi through the non-periodic faces is added to
    !    global_phi_change, which enters the target of phase_mass_correction.
    subroutine bcs_mesoscopic_phifields(hfields_s,phifields_s)
@@ -1874,6 +1876,7 @@ contains
      integer :: oi,oj,ok
      integer :: iii,jjj,kkk
      integer :: oii,ojj,okk
+     integer :: ilo,ihi,jlo,jhi,klo,khi
 
 
 #if defined(INTERNAL_OBSTACLES)
@@ -1884,8 +1887,22 @@ contains
 
      call PHI_int_boundary_cuda(hfields_s,phifields_s)
 	 
-  ! 2) open faces: zero normal gradient of phi on the solid face planes (edges excluded)
+  ! 2) open faces: zero normal gradient of phi on the solid face planes. The rows copied on a
+  ! face plane are all those along a periodic transverse axis; along a non-periodic transverse
+  ! axis the rows on its own face planes (the edges and corners with another face) are left to 1).
+  ! Until 2026-12 (O8b, B2) the rows gi, gj, gk = 1 and l were excluded also along periodic axes,
+  ! so those face-plane nodes kept the start-up value or the ghost of 1).
   if(openbc==1)then
+     ilo=2; ihi=lx-1; jlo=2; jhi=ly-1; klo=2; khi=lz-1
+     if(pbc_x==1)then
+       ilo=1; ihi=lx
+     endif
+     if(pbc_y==1)then
+       jlo=1; jhi=ly
+     endif
+     if(pbc_z==1)then
+       klo=1; khi=lz
+     endif
 	 
 	 if(pbc_x.eq.0)then
 	   gi=1
@@ -1903,7 +1920,7 @@ contains
 		   do j=1,ny
 			 gj=ny*coords(2)+j
 			 gk=nz*coords(3)+k
-			 if(gj>1 .and. gj<ly .and. gk>1 .and. gk<lz)then
+			 if(gj>=jlo .and. gj<=jhi .and. gk>=klo .and. gk<=khi)then
 	           i=1
 	           
 	           oi=i+1
@@ -1954,7 +1971,7 @@ contains
 		   do j=1,ny
 			 gj=ny*coords(2)+j
 			 gk=nz*coords(3)+k
-			 if(gj>1 .and. gj<ly .and. gk>1 .and. gk<lz)then
+			 if(gj>=jlo .and. gj<=jhi .and. gk>=klo .and. gk<=khi)then
 			   i=nx
 
 	           oi=i-1
@@ -2006,7 +2023,7 @@ contains
 		   do i=1,nx
 		     gi=nx*coords(1)+i
 			 gk=nz*coords(3)+k
-			 if(gi>1 .and. gi<lx .and. gk>1 .and. gk<lz)then
+			 if(gi>=ilo .and. gi<=ihi .and. gk>=klo .and. gk<=khi)then
 	           j=1
 
 	           oi=i
@@ -2056,7 +2073,7 @@ contains
 		   do i=1,nx
 		     gi=nx*coords(1)+i
 			 gk=nz*coords(3)+k
-			 if(gi>1 .and. gi<lx .and. gk>1 .and. gk<lz)then  
+			 if(gi>=ilo .and. gi<=ihi .and. gk>=klo .and. gk<=khi)then  
 			   j=ny
 
 	           oi=i
@@ -2109,7 +2126,7 @@ contains
 		   do i=1,nx
 			 gi=nx*coords(1)+i
 			 gj=ny*coords(2)+j
-			 if(gi>1 .and. gi<lx .and. gj>1 .and. gj<ly)then
+			 if(gi>=ilo .and. gi<=ihi .and. gj>=jlo .and. gj<=jhi)then
 	           k=1
 
 	           oi=i
@@ -2160,7 +2177,7 @@ contains
 		   do i=1,nx
 			 gi=nx*coords(1)+i
 			 gj=ny*coords(2)+j
-			 if(gi>1 .and. gi<lx .and. gj>1 .and. gj<ly)then
+			 if(gi>=ilo .and. gi<=ihi .and. gj>=jlo .and. gj<=jhi)then
 			   k=nz
 
 	           oi=i
