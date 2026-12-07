@@ -450,7 +450,12 @@ defined; with `openbc = 0` these faces are no-slip walls. At start-up the code
 stops with an error if `openbc` is not `0` or `1`, or if `openbc = 1` is used
 with `BOUNCE_BACK`: the open boundaries replace the populations of the
 regularized wall, which bounce-back does not create. With `openbc = 1`, rank 0
-prints the condition applied on each face.
+prints the condition applied on each face. The condition acts on the links from
+the face plane of every node of the first fluid plane, on all its rows along a
+periodic transverse axis (until 2026-12 the rows on the transverse boundaries
+of a periodic axis were skipped, and kept the no-slip links of the wall there:
+O8b, B2); the zero-gradient copy of `phi` covers the same rows of the face
+plane.
 
 ### 2D Plane Output
 

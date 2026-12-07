@@ -533,6 +533,7 @@ contains
      integer :: xblock,yblock,zblock,myblock
      real(kind=db) :: press,u,v,w,pxx,pyy,pzz,pxy,pxz,pyz
      real(kind=db) :: opress,ou,ov,ow,opxx,opyy,opzz,opxy,opxz,opyz
+     integer :: ilo,ihi,jlo,jhi,klo,khi
 
 
 
@@ -547,8 +548,24 @@ contains
      if(openbc==0)return
 !*****************************************
 
-     ! Open boundaries. For each fluid node (isfluid = -1) of the plane gi = 2 (1 < gj < ly,
-     ! 1 < gk < lz) and each link l whose upwind node x-c_l is solid, the loop subtracts from
+     ! Rows of the first fluid plane of a face treated below: all those along a periodic
+     ! transverse axis; along a non-periodic transverse axis the rows on its face planes are solid
+     ! and skipped. Until 2026-12 (O8b, B2) the rows gj, gk = 1 and l were excluded also along
+     ! periodic axes, so their links from the face plane kept the no-slip wall of
+     ! LB_int_boundary_cuda: a no-slip frame around every open face periodic in a transverse axis.
+     ilo=2; ihi=lx-1; jlo=2; jhi=ly-1; klo=2; khi=lz-1
+     if(pbc_x==1)then
+       ilo=1; ihi=lx
+     endif
+     if(pbc_y==1)then
+       jlo=1; jhi=ly
+     endif
+     if(pbc_z==1)then
+       klo=1; khi=lz
+     endif
+
+     ! Open boundaries. For each fluid node (isfluid = -1) of the plane gi = 2 (the rows above)
+     ! and each link l whose upwind node x-c_l is solid, the loop subtracts from
      ! hfields_out the zero-velocity population w_l p* + (1-omega) f_l^neq (same form as in
      ! LB_int_boundary_kernel) and adds
      !   f_l = feq_l(p_b,u_b) + (1-omega) f_l^neq,
@@ -583,7 +600,7 @@ contains
 		   do j=1,ny
 		 	 gj=ny*coords(2)+j
 			 gk=nz*coords(3)+k
-			 if(gj>1 .and. gj<ly .and. gk>1 .and. gk<lz)then
+			 if(gj>=jlo .and. gj<=jhi .and. gk>=klo .and. gk<=khi)then
 	           i=2
 	           gi=nx*coords(1)+i
 	           
@@ -795,7 +812,7 @@ contains
 		   do j=1,ny
 		 	 gj=ny*coords(2)+j
 			 gk=nz*coords(3)+k
-			 if(gj>1 .and. gj<ly .and. gk>1 .and. gk<lz)then
+			 if(gj>=jlo .and. gj<=jhi .and. gk>=klo .and. gk<=khi)then
 	           i=nx-1
                gi=nx*coords(1)+i
 	           if(isfluid(i,j,k) .ne. -1)cycle
@@ -985,7 +1002,7 @@ contains
        endif
 	 endif	
 	   
-	 ! y faces: planes gj = 2 and gj = ly-1 (1 < gi < lx, 1 < gk < lz), openbc_type_y(1:2)
+	 ! y faces: planes gj = 2 and gj = ly-1 (rows ilo..ihi, klo..khi), openbc_type_y(1:2)
 	 if(pbc_y.eq.0)then
 	   gj=2
        subchords(2)=(gj-1)/ny
@@ -1008,7 +1025,7 @@ contains
 		   do i=1,nx
 			 gi=nx*coords(1)+i
 			 gk=nz*coords(3)+k
-			 if(gi>1 .and. gi<lx .and. gk>1 .and. gk<lz)then
+			 if(gi>=ilo .and. gi<=ihi .and. gk>=klo .and. gk<=khi)then
 	           j=2
                gj=ny*coords(2)+j
                if(isfluid(i,j,k) .ne. -1)cycle
@@ -1218,7 +1235,7 @@ contains
 		   do i=1,nx
 			 gi=nx*coords(1)+i
 			 gk=nz*coords(3)+k
-			 if(gi>1 .and. gi<lx .and. gk>1 .and. gk<lz)then  
+			 if(gi>=ilo .and. gi<=ihi .and. gk>=klo .and. gk<=khi)then  
 			   j=ny-1
 			   gj=ny*coords(2)+j
                if(isfluid(i,j,k) .ne. -1)cycle
@@ -1409,7 +1426,7 @@ contains
 	   endif
 	 endif
 
-	 ! z faces: planes gk = 2 and gk = lz-1 (1 < gi < lx, 1 < gj < ly), openbc_type_z(1:2)
+	 ! z faces: planes gk = 2 and gk = lz-1 (rows ilo..ihi, jlo..jhi), openbc_type_z(1:2)
 	 if(pbc_z.eq.0)then
 	   gk=2
        subchords(3)=(gk-1)/nz
@@ -1432,7 +1449,7 @@ contains
 		   do i=1,nx
 			 gi=nx*coords(1)+i
 			 gj=ny*coords(2)+j
-			 if(gi>1 .and. gi<lx .and. gj>1 .and. gj<ly)then
+			 if(gi>=ilo .and. gi<=ihi .and. gj>=jlo .and. gj<=jhi)then
 	           k=2
                gk=nz*coords(3)+k
                if(isfluid(i,j,k) .ne. -1)cycle
@@ -1642,7 +1659,7 @@ contains
 		   do i=1,nx
 			 gi=nx*coords(1)+i
 			 gj=ny*coords(2)+j
-			 if(gi>1 .and. gi<lx .and. gj>1 .and. gj<ly)then  
+			 if(gi>=ilo .and. gi<=ihi .and. gj>=jlo .and. gj<=jhi)then  
 			   k=nz-1
                gk=nz*coords(3)+k
                if(isfluid(i,j,k) .ne. -1)cycle
