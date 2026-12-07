@@ -586,7 +586,7 @@ contains
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		 
-		 !$acc& ) private(i,j,k,l,gi,gj,gk,ii,jj,kk,xblock,yblock,zblock,myblock)
+		 !$acc& ) private(i,j,k,l,gi,gj,gk,ii,jj,kk,xblock,yblock,zblock,myblock,uu,udotc)
 #else
 		 !$acc kernels present(openbc_type_x,hfields_in,hfields_out &
 #ifdef TWOCOMPONENT	
@@ -594,7 +594,7 @@ contains
 #endif			 
 		 !$acc& )
 		 !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk,ii,jj,kk &
-		 !$acc& ,xblock,yblock,zblock,myblock)
+		 !$acc& ,xblock,yblock,zblock,myblock,uu,udotc)
 #endif	    
 	     do k=1,nz
 		   do j=1,ny
@@ -799,14 +799,14 @@ contains
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif			 
-		 !$acc& ) private(i,j,k,l,gi,gj,gk)
+		 !$acc& ) private(i,j,k,l,gi,gj,gk,uu,udotc)
 #else
 		 !$acc kernels present(openbc_type_x,hfields_in,hfields_out &
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif			 
 		 !$acc& )
-		 !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk)
+		 !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk,uu,udotc)
 #endif	
          do k=1,nz
 		   do j=1,ny
@@ -1012,14 +1012,14 @@ contains
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		
-	     !$acc& )     
+	     !$acc& ) private(i,j,k,l,gi,gj,gk,uu,udotc)     
 #else
 	     !$acc kernels present(openbc_type_y,hfields_in,hfields_out &
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		     
 	     !$acc& )
-	     !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk)
+	     !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk,uu,udotc)
 #endif	    
 	     do k=1,nz
 		   do i=1,nx
@@ -1222,14 +1222,14 @@ contains
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		     
-         !$acc& )
+         !$acc& ) private(i,j,k,l,gi,gj,gk,uu,udotc)
 #else
 	     !$acc kernels present(openbc_type_y,hfields_in,hfields_out &
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		     
 	     !$acc& )
-	     !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk)
+	     !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk,uu,udotc)
 #endif	    
 	     do k=1,nz
 		   do i=1,nx
@@ -1436,14 +1436,14 @@ contains
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		     
-	     !$acc& ) private(i,j,k,l,gi,gj,gk)
+	     !$acc& ) private(i,j,k,l,gi,gj,gk,uu,udotc)
 #else
 	     !$acc kernels present(openbc_type_z,hfields_in,hfields_out &
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		     
 	     !$acc& )
-	     !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk)
+	     !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk,uu,udotc)
 #endif	    
 	     do j=1,ny
 		   do i=1,nx
@@ -1646,14 +1646,14 @@ contains
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		     
-	     !$acc& ) private(i,j,k,l,gi,gj,gk)
+	     !$acc& ) private(i,j,k,l,gi,gj,gk,uu,udotc)
 #else
 	     !$acc kernels present(openbc_type_z,hfields_in,hfields_out &
 #ifdef TWOCOMPONENT	
          !$acc& ,phifields_s &
 #endif		     
 	     !$acc& )
-	     !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk)
+	     !$acc loop collapse(2) independent private(i,j,k,l,gi,gj,gk,uu,udotc)
 #endif	    
 	     do j=1,ny
 		   do i=1,nx
