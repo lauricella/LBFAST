@@ -172,9 +172,14 @@ contains
                  rhophi_loc = 1.0_db
 #endif                
 #ifdef TWOCOMPONENT
-                ! Laplace pressure inside the droplets
-                tempphi2 = tempphi*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)
-				loc_press = loc_press + tempphi2
+                ! Laplace pressure inside the droplets. Only with radius > 0: a run that does not
+                ! need radius (lrestart, lreadinit, or a benchmark build, whose condition replaces
+                ! this one) may leave it at 0, and the division then gave Inf and 0/0 = NaN here,
+                ! discarded later but computed (and trapped by a floating-point exception mask).
+                if(radius>ZERO)then
+                  tempphi2 = tempphi*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)
+				  loc_press = loc_press + tempphi2
+                endif
 #endif
 				 
 			    ! crisp velocity: uniform inside each core (phi~1 region)
