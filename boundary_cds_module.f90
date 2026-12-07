@@ -20,7 +20,8 @@ module bcs3D
    use vars
    use mpi_template , only: coords,pbc_x,pbc_y,pbc_z,myoffset,myrank, &
     sum_world_float,sum_world_int,doerror,sum_world_real64,minmax_world_real64, &
-    exchange_phifields_sendrecv,exchange_phifields_intpbc,exchange_phifields_wait
+    exchange_phifields_sendrecv,exchange_phifields_intpbc,exchange_phifields_wait, &
+    proc_x,proc_y,proc_z,sum_world_i8arr,barrier_world
 #ifdef _OPENACC
    ! CUDA Fortran wrappers of the boundary kernels, which pass the OpenACC device copies of the
    ! fields (host_data); called only in configurations of the default backend
@@ -32,7 +33,339 @@ module bcs3D
 !   !$endif
    implicit none
 
+   ! Ownership of the missing links of the open faces (O12, 2026-12; openbc = 1 with
+   ! INTERNAL_OBSTACLES). A population arriving at a fluid node x from a solid node y = x - c_l
+   ! belongs to the boundaries of y: the face planes of the box that y lies on (one face, two at an
+   ! edge line, three at a vertex) and the geometry, if isfluid.raw marks y solid. Face bits: 1
+   ! x-rear, 2 x-front, 4 y-rear, 8 y-front, 16 z-rear, 32 z-front; the closure class of a link is
+   ! icl = (face bits of y) + 64 (y in the geometry). The six face loops of bcs_mesoscopic_hfields
+   ! replace the wall population of LB_int_boundary only for the links whose class names their
+   ! face as owner (ob_owner), so every missing population is rebuilt exactly once, with the
+   ! closure of its class, and the others keep the wall population.
+   ! ob_plane: the local index of the face planes on this rank (1 x-rear on i, 2 x-front on i,
+   !   3, 4 on j, 5, 6 on k), -100 where this rank holds no such plane or the axis is periodic;
+   ! fgeo(:,:,f): 1 where the geometry (isfluid.raw, before the face planes are made solid) marks
+   !   the node of face plane f solid, local transverse indices 0..n+1 (halo included);
+   ! ob_owner(icl): face (1..6) whose loop applies the closure, 0 the wall population of
+   !   LB_int_boundary stays (a material wall at rest, or no face), -1 no well-defined closure (a
+   !   class that occurs is refused at start-up);
+   ! ob_ptype, ob_p: 1 imposed p* ob_p, 0 p* of the node (zero gradient; D2 for walls and
+   !   velocity faces); ob_utype, ob_u: 1 imposed velocity ob_u, 0 velocity of the node.
+   integer, dimension(6) :: ob_plane=-100
+   integer(kind=1), allocatable, dimension(:,:,:) :: fgeo
+   integer, dimension(0:127) :: ob_owner=0,ob_ptype=0,ob_utype=0
+   real(kind=db), dimension(0:127) :: ob_p=ZERO
+   real(kind=db), dimension(3,0:127) :: ob_u=ZERO
+
 contains
+
+   !***************************************************
+   ! record_face_geometry (O12): before the main program makes the face planes of the non-periodic
+   ! axes solid, record where the geometry (isfluid.raw, or KARMANN) already marks them solid, on
+   ! the face planes held by this rank, halo rows included (the halo of isfluid is exchanged
+   ! first, so the rows of the neighbouring ranks and the periodic images are the geometry too).
+   ! Only with openbc = 1, the only case that reads it; a size-1 array otherwise.
+   subroutine record_face_geometry
+      implicit none
+      integer :: nmax,a,b
+      nmax=max(nx,ny,nz)
+      if(allocated(fgeo))deallocate(fgeo)
+#ifdef INTERNAL_OBSTACLES
+      if(openbc==1)then
+        allocate(fgeo(0:nmax+1,0:nmax+1,6))
+        fgeo=0_1
+        if(pbc_x==0 .and. coords(1)==0)then
+          do b=0,nz+1
+            do a=0,ny+1
+              if(isfluid(1,a,b)==0)fgeo(a,b,1)=1_1
+            enddo
+          enddo
+        endif
+        if(pbc_x==0 .and. coords(1)==proc_x-1)then
+          do b=0,nz+1
+            do a=0,ny+1
+              if(isfluid(nx,a,b)==0)fgeo(a,b,2)=1_1
+            enddo
+          enddo
+        endif
+        if(pbc_y==0 .and. coords(2)==0)then
+          do b=0,nz+1
+            do a=0,nx+1
+              if(isfluid(a,1,b)==0)fgeo(a,b,3)=1_1
+            enddo
+          enddo
+        endif
+        if(pbc_y==0 .and. coords(2)==proc_y-1)then
+          do b=0,nz+1
+            do a=0,nx+1
+              if(isfluid(a,ny,b)==0)fgeo(a,b,4)=1_1
+            enddo
+          enddo
+        endif
+        if(pbc_z==0 .and. coords(3)==0)then
+          do b=0,ny+1
+            do a=0,nx+1
+              if(isfluid(a,b,1)==0)fgeo(a,b,5)=1_1
+            enddo
+          enddo
+        endif
+        if(pbc_z==0 .and. coords(3)==proc_z-1)then
+          do b=0,ny+1
+            do a=0,nx+1
+              if(isfluid(a,b,nz)==0)fgeo(a,b,6)=1_1
+            enddo
+          enddo
+        endif
+        return
+      endif
+#endif
+      allocate(fgeo(1,1,6))
+      fgeo=0_1
+   end subroutine record_face_geometry
+
+   !***************************************************
+   ! setup_link_ownership (O12): the closure of every class of missing links and the check that
+   ! the classes that occur have one (openbc = 1 with INTERNAL_OBSTACLES; called once by the main
+   ! program after the geometry is final, isfluid -1 marks and halo included, on every rank).
+   ! Prescriptions of the owners of a class: the geometry, a material wall at rest; a velocity face
+   ! (types other than 1, 2) whose velocity has no normal component, a material wall (at rest or
+   ! moving); a velocity face with a normal component, an inlet or outlet with imposed velocity; a
+   ! pressure face (type 1), imposed p*; a zero-gradient face (type 2), nothing. Closure:
+   ! - one face only: the condition of that face, exactly as before O12;
+   ! - material walls among the owners: the wall holds on its whole surface, edge lines and
+   !   vertices included (a physical precedence, not an axis priority), with p* of the node (D2)
+   !   and the wall velocity: at rest the wall population of LB_int_boundary stays (owner 0), a
+   !   moving wall is rebuilt with its velocity; walls with different velocities meeting at an
+   !   edge (a singular corner, e.g. a lid against a wall at rest) have no well-defined closure;
+   ! - only open faces: the union of their prescriptions (imposed p* from the pressure faces,
+   !   imposed velocity from the inlets, the node's own state for the rest); two different
+   !   imposed velocities, or two different imposed pressures, have no well-defined closure.
+   ! The face loop that applies a shared closure is the first of the owning faces in the order of
+   ! the loops; the closure is a function of the set of owners, so the result does not depend on
+   ! that choice (up to the rounding of the order of the sums). Then every rank counts the classes
+   ! of the missing links of its first fluid planes; a class without closure that occurs stops the
+   ! run (exit status 6, one line per class from rank 0), before the time loop.
+   subroutine setup_link_ownership
+      implicit none
+      integer :: icl,fy,geo,f,g,nwall,nvel,npress,ntype
+      integer, dimension(6) :: ftype
+      real(kind=db), dimension(6) :: fpress
+      real(kind=db), dimension(3,6) :: fvel
+      integer, dimension(6), parameter :: fnormal=(/1,1,2,2,3,3/)
+      logical :: lconflict
+      real(kind=db) :: uw(3),pv(1),uv(3)
+      integer(kind=8), dimension(0:127) :: occ
+      character(len=7), dimension(6), parameter :: fname= &
+       (/'x-rear ','x-front','y-rear ','y-front','z-rear ','z-front'/)
+      character(len=300) :: line
+      integer :: nbad
+#ifdef INTERNAL_OBSTACLES
+      if(openbc/=1)return
+      ob_plane=-100
+      if(pbc_x==0 .and. coords(1)==0)ob_plane(1)=1
+      if(pbc_x==0 .and. coords(1)==proc_x-1)ob_plane(2)=nx
+      if(pbc_y==0 .and. coords(2)==0)ob_plane(3)=1
+      if(pbc_y==0 .and. coords(2)==proc_y-1)ob_plane(4)=ny
+      if(pbc_z==0 .and. coords(3)==0)ob_plane(5)=1
+      if(pbc_z==0 .and. coords(3)==proc_z-1)ob_plane(6)=nz
+      ftype(1:2)=openbc_type_x
+      ftype(3:4)=openbc_type_y
+      ftype(5:6)=openbc_type_z
+      fpress(1:2)=openbc_press_x
+      fpress(3:4)=openbc_press_y
+      fpress(5:6)=openbc_press_z
+      fvel(1,1:2)=openbc_u_x
+      fvel(2,1:2)=openbc_v_x
+      fvel(3,1:2)=openbc_w_x
+      fvel(1,3:4)=openbc_u_y
+      fvel(2,3:4)=openbc_v_y
+      fvel(3,3:4)=openbc_w_y
+      fvel(1,5:6)=openbc_u_z
+      fvel(2,5:6)=openbc_v_z
+      fvel(3,5:6)=openbc_w_z
+      do icl=0,127
+        fy=mod(icl,64)
+        geo=icl/64
+        ob_owner(icl)=0
+        ob_ptype(icl)=0
+        ob_utype(icl)=0
+        ob_p(icl)=ZERO
+        ob_u(:,icl)=ZERO
+        if(fy==0)cycle
+        ! the first owning face in the order of the loops
+        do f=1,6
+          if(btest(fy,f-1))exit
+        enddo
+        if(geo==0 .and. fy==ibset(0,f-1))then
+          ! one face only: its own condition (the loops use the face's own state for this class)
+          ob_owner(icl)=f
+          select case(ftype(f))
+          case(2)
+          case(1)
+            ob_ptype(icl)=1
+            ob_p(icl)=fpress(f)
+          case default
+            ob_utype(icl)=1
+            ob_u(:,icl)=fvel(:,f)
+          end select
+          cycle
+        endif
+        ! shared: walls first
+        nwall=0
+        lconflict=.false.
+        uw=ZERO
+        if(geo==1)nwall=1
+        do g=1,6
+          if(.not.btest(fy,g-1))cycle
+          ntype=ftype(g)
+          if(ntype==1 .or. ntype==2)cycle
+          if(fvel(fnormal(g),g)/=ZERO)cycle
+          if(nwall==0)then
+            uw=fvel(:,g)
+          elseif(any(fvel(:,g)/=uw))then
+            lconflict=.true.
+          endif
+          nwall=nwall+1
+        enddo
+        if(nwall>0)then
+          if(lconflict)then
+            ob_owner(icl)=-1
+          elseif(all(uw==ZERO))then
+            ob_owner(icl)=0
+          else
+            ob_owner(icl)=f
+            ob_utype(icl)=1
+            ob_u(:,icl)=uw
+          endif
+          cycle
+        endif
+        ! only open faces: the union of their prescriptions
+        npress=0
+        nvel=0
+        pv=ZERO
+        uv=ZERO
+        do g=1,6
+          if(.not.btest(fy,g-1))cycle
+          if(ftype(g)==1)then
+            if(npress>0 .and. fpress(g)/=pv(1))lconflict=.true.
+            pv(1)=fpress(g)
+            npress=npress+1
+          elseif(ftype(g)/=2)then
+            if(nvel>0 .and. any(fvel(:,g)/=uv))lconflict=.true.
+            uv=fvel(:,g)
+            nvel=nvel+1
+          endif
+        enddo
+        if(lconflict)then
+          ob_owner(icl)=-1
+          cycle
+        endif
+        ob_owner(icl)=f
+        if(npress>0)then
+          ob_ptype(icl)=1
+          ob_p(icl)=pv(1)
+        endif
+        if(nvel>0)then
+          ob_utype(icl)=1
+          ob_u(:,icl)=uv
+        endif
+      enddo
+      ! the classes of the missing links that occur (first fluid planes of the open faces)
+      occ=0_8
+      call count_link_classes(occ)
+      call sum_world_i8arr(128,occ)
+      nbad=0
+      do icl=0,127
+        if(occ(icl)==0_8 .or. ob_owner(icl)/=-1)cycle
+        nbad=nbad+1
+        if(myrank==0)then
+          line='the boundaries'
+          do g=1,6
+            if(btest(mod(icl,64),g-1))line=trim(line)//' '//trim(fname(g))
+          enddo
+          if(icl>=64)line=trim(line)//' and the geometry (isfluid.raw)'
+          write(6,'(a,a,i0,a)')'ERROR: input: ',trim(line)//' meet at ',occ(icl), &
+           ' missing links with different prescriptions (two wall velocities, two imposed '// &
+           'velocities or two imposed pressures): no well-defined closure (openbc, O12)'
+        endif
+      enddo
+      if(nbad>0)then
+        if(myrank==0)then
+          write(6,'(a,i0,a)')'ERROR: input: ',nbad,' problem(s) in the input file, stop'
+          call flush(6)
+        endif
+        call barrier_world
+        call doerror(6)
+      endif
+      !$acc enter data copyin(ob_owner,ob_ptype,ob_utype,ob_p,ob_u,fgeo)
+#endif
+   end subroutine setup_link_ownership
+
+   !***************************************************
+   ! count_link_classes (O12): occ(icl) += the number of missing links of class icl at the fluid
+   ! nodes of the first fluid planes of the open faces held by this rank (host, start-up).
+   subroutine count_link_classes(occ)
+      implicit none
+      integer(kind=8), dimension(0:127), intent(inout) :: occ
+      integer :: f,ix,iy,iz,l,iii,jjj,kkk,fy,geo,lo(3),hi(3)
+      integer, dimension(6), parameter :: fnormal=(/1,1,2,2,3,3/)
+      do f=1,6
+        if(ob_plane(f)==-100)cycle
+        lo=(/1,1,1/)
+        hi=(/nx,ny,nz/)
+        ! the first fluid plane of face f: next to the face plane, inside
+        if(mod(f,2)==1)then
+          lo(fnormal(f))=ob_plane(f)+1
+        else
+          lo(fnormal(f))=ob_plane(f)-1
+        endif
+        hi(fnormal(f))=lo(fnormal(f))
+        do iz=lo(3),hi(3)
+          do iy=lo(2),hi(2)
+            do ix=lo(1),hi(1)
+              if(isfluid(ix,iy,iz)/=-1)cycle
+              do l=1,nlinks
+                iii=ix-ex(l)
+                jjj=iy-ey(l)
+                kkk=iz-ez(l)
+                if(isfluid(iii,jjj,kkk)/=0)cycle
+                fy=link_face_bits(iii,jjj,kkk)
+                if(.not.btest(fy,f-1))cycle
+                geo=int(fgeo_at(f,iii,jjj,kkk))
+                occ(fy+64*geo)=occ(fy+64*geo)+1_8
+              enddo
+            enddo
+          enddo
+        enddo
+      enddo
+   end subroutine count_link_classes
+
+   ! face bits of a local node (halo included): the face planes of the box it lies on
+   pure integer function link_face_bits(iii,jjj,kkk)
+      implicit none
+      integer, intent(in) :: iii,jjj,kkk
+      link_face_bits=0
+      if(iii==ob_plane(1))link_face_bits=link_face_bits+1
+      if(iii==ob_plane(2))link_face_bits=link_face_bits+2
+      if(jjj==ob_plane(3))link_face_bits=link_face_bits+4
+      if(jjj==ob_plane(4))link_face_bits=link_face_bits+8
+      if(kkk==ob_plane(5))link_face_bits=link_face_bits+16
+      if(kkk==ob_plane(6))link_face_bits=link_face_bits+32
+   end function link_face_bits
+
+   ! the geometry flag of a node of face plane f (local indices, halo included)
+   pure integer(kind=1) function fgeo_at(f,iii,jjj,kkk)
+      implicit none
+      integer, intent(in) :: f,iii,jjj,kkk
+      select case(f)
+      case(1,2)
+        fgeo_at=fgeo(jjj,kkk,f)
+      case(3,4)
+        fgeo_at=fgeo(iii,kkk,f)
+      case default
+        fgeo_at=fgeo(iii,jjj,f)
+      end select
+   end function fgeo_at
 
    !***************************************************
    subroutine setup_face_conditions
@@ -534,6 +867,10 @@ contains
      real(kind=db) :: press,u,v,w,pxx,pyy,pzz,pxy,pxz,pyz
      real(kind=db) :: opress,ou,ov,ow,opxx,opyy,opzz,opxy,opxz,opyz
      integer :: ilo,ihi,jlo,jhi,klo,khi
+     ! O12: the face's own state (presf, uf, vf, wf, uuf), the class of a link (fy, icl) and
+     ! the planes of the faces on this rank (ob_plane, copied to scalars for the kernels)
+     real(kind=db) :: presf,uf,vf,wf,uuf
+     integer :: fy,icl,ob1,ob2,ob3,ob4,ob5,ob6
 
 
 
@@ -546,6 +883,12 @@ contains
      )
 #endif
      if(openbc==0)return
+     ob1=ob_plane(1)
+     ob2=ob_plane(2)
+     ob3=ob_plane(3)
+     ob4=ob_plane(4)
+     ob5=ob_plane(5)
+     ob6=ob_plane(6)
 !*****************************************
 
      ! Rows of the first fluid plane of a face treated below: all those along a periodic
@@ -645,20 +988,20 @@ contains
 				 opyz=real(hfields_out(ii,jj,kk,10,myblock),kind=db)
 
 				 if(openbc_type_x(1)==2)then
-				   presstmp=press
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=press
+				   uf=u
+				   vf=v
+				   wf=w
 				 elseif(openbc_type_x(1)==1)then
-				   presstmp=openbc_press_x(1)
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=openbc_press_x(1)
+				   uf=u
+				   vf=v
+				   wf=w
 				 else
-				   presstmp=press
-				   utmp=openbc_u_x(1) 
-				   vtmp=openbc_v_x(1) 
-				   wtmp=openbc_w_x(1) 
+				   presf=press
+				   uf=openbc_u_x(1) 
+				   vf=openbc_v_x(1) 
+				   wf=openbc_w_x(1) 
 				 endif
 	             pxx=pxx - u*u 
 	             pyy=pyy - v*v 
@@ -688,7 +1031,7 @@ contains
 #else
 			     omega_loc=omega
 #endif		
-				 uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+				 uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -696,6 +1039,40 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		           fy=0
+		           if(iii==ob1)fy=fy+1
+		           if(iii==ob2)fy=fy+2
+		           if(jjj==ob3)fy=fy+4
+		           if(jjj==ob4)fy=fy+8
+		           if(kkk==ob5)fy=fy+16
+		           if(kkk==ob6)fy=fy+32
+		           if(iand(fy,1)==0) cycle
+		           icl=fy+64*int(fgeo(jjj,kkk,1))
+		           if(ob_owner(icl)/=1) cycle
+		           if(icl==1)then
+		             ! a link of this face only: the face's state, as before O12
+		             presstmp=presf
+		             utmp=uf
+		             vtmp=vf
+		             wtmp=wf
+		             uu=uuf
+		           else
+		             ! a link shared with another face or the geometry: the closure of the class
+		             presstmp=press
+		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		             utmp=u
+		             vtmp=v
+		             wtmp=w
+		             if(ob_utype(icl)==1)then
+		               utmp=ob_u(1,icl)
+		               vtmp=ob_u(2,icl)
+		               wtmp=ob_u(3,icl)
+		             endif
+		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		           endif
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -856,20 +1233,20 @@ contains
 				 opyz=real(hfields_out(ii,jj,kk,10,myblock),kind=db)
 
 				 if(openbc_type_x(2)==2)then
-				   presstmp=press
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=press
+				   uf=u
+				   vf=v
+				   wf=w
 				 elseif(openbc_type_x(2)==1)then
-				   presstmp=openbc_press_x(2)
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=openbc_press_x(2)
+				   uf=u
+				   vf=v
+				   wf=w
 				 else
-				   presstmp=press
-				   utmp=openbc_u_x(2)
-				   vtmp=openbc_v_x(2)
-				   wtmp=openbc_w_x(2)
+				   presf=press
+				   uf=openbc_u_x(2)
+				   vf=openbc_v_x(2)
+				   wf=openbc_w_x(2)
 				 endif
 	             pxx=pxx - u*u 
 	             pyy=pyy - v*v 
@@ -899,7 +1276,7 @@ contains
 #else
 			     omega_loc=omega
 #endif		
-                 uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+                 uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -907,6 +1284,40 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		           fy=0
+		           if(iii==ob1)fy=fy+1
+		           if(iii==ob2)fy=fy+2
+		           if(jjj==ob3)fy=fy+4
+		           if(jjj==ob4)fy=fy+8
+		           if(kkk==ob5)fy=fy+16
+		           if(kkk==ob6)fy=fy+32
+		           if(iand(fy,2)==0) cycle
+		           icl=fy+64*int(fgeo(jjj,kkk,2))
+		           if(ob_owner(icl)/=2) cycle
+		           if(icl==2)then
+		             ! a link of this face only: the face's state, as before O12
+		             presstmp=presf
+		             utmp=uf
+		             vtmp=vf
+		             wtmp=wf
+		             uu=uuf
+		           else
+		             ! a link shared with another face or the geometry: the closure of the class
+		             presstmp=press
+		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		             utmp=u
+		             vtmp=v
+		             wtmp=w
+		             if(ob_utype(icl)==1)then
+		               utmp=ob_u(1,icl)
+		               vtmp=ob_u(2,icl)
+		               wtmp=ob_u(3,icl)
+		             endif
+		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		           endif
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -1069,20 +1480,20 @@ contains
 				 opyz=real(hfields_out(ii,jj,kk,10,myblock),kind=db)
 
 				 if(openbc_type_y(1)==2)then
-				   presstmp=press
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=press
+				   uf=u
+				   vf=v
+				   wf=w
 				 elseif(openbc_type_y(1)==1)then
-				   presstmp=openbc_press_y(1)
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=openbc_press_y(1)
+				   uf=u
+				   vf=v
+				   wf=w
 				 else
-				   presstmp=press
-				   utmp=openbc_u_y(1)
-				   vtmp=openbc_v_y(1)
-				   wtmp=openbc_w_y(1)
+				   presf=press
+				   uf=openbc_u_y(1)
+				   vf=openbc_v_y(1)
+				   wf=openbc_w_y(1)
 				 endif
 	             pxx=pxx - u*u 
 	             pyy=pyy - v*v 
@@ -1112,7 +1523,7 @@ contains
 #else
 			     omega_loc=omega
 #endif		
-                 uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+                 uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -1120,6 +1531,40 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		           fy=0
+		           if(iii==ob1)fy=fy+1
+		           if(iii==ob2)fy=fy+2
+		           if(jjj==ob3)fy=fy+4
+		           if(jjj==ob4)fy=fy+8
+		           if(kkk==ob5)fy=fy+16
+		           if(kkk==ob6)fy=fy+32
+		           if(iand(fy,4)==0) cycle
+		           icl=fy+64*int(fgeo(iii,kkk,3))
+		           if(ob_owner(icl)/=3) cycle
+		           if(icl==4)then
+		             ! a link of this face only: the face's state, as before O12
+		             presstmp=presf
+		             utmp=uf
+		             vtmp=vf
+		             wtmp=wf
+		             uu=uuf
+		           else
+		             ! a link shared with another face or the geometry: the closure of the class
+		             presstmp=press
+		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		             utmp=u
+		             vtmp=v
+		             wtmp=w
+		             if(ob_utype(icl)==1)then
+		               utmp=ob_u(1,icl)
+		               vtmp=ob_u(2,icl)
+		               wtmp=ob_u(3,icl)
+		             endif
+		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		           endif
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -1279,20 +1724,20 @@ contains
 				 opyz=real(hfields_out(ii,jj,kk,10,myblock),kind=db)
 
 				 if(openbc_type_y(2)==2)then
-				   presstmp=press
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=press
+				   uf=u
+				   vf=v
+				   wf=w
 				 elseif(openbc_type_y(2)==1)then
-				   presstmp=openbc_press_y(2)
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=openbc_press_y(2)
+				   uf=u
+				   vf=v
+				   wf=w
 				 else
-				   presstmp=press
-				   utmp=openbc_u_y(2)
-				   vtmp=openbc_v_y(2)
-				   wtmp=openbc_w_y(2)
+				   presf=press
+				   uf=openbc_u_y(2)
+				   vf=openbc_v_y(2)
+				   wf=openbc_w_y(2)
 				 endif
 	             pxx=pxx - u*u 
 	             pyy=pyy - v*v 
@@ -1322,7 +1767,7 @@ contains
 #else
 			     omega_loc=omega
 #endif		
-                 uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+                 uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -1330,6 +1775,40 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		           fy=0
+		           if(iii==ob1)fy=fy+1
+		           if(iii==ob2)fy=fy+2
+		           if(jjj==ob3)fy=fy+4
+		           if(jjj==ob4)fy=fy+8
+		           if(kkk==ob5)fy=fy+16
+		           if(kkk==ob6)fy=fy+32
+		           if(iand(fy,8)==0) cycle
+		           icl=fy+64*int(fgeo(iii,kkk,4))
+		           if(ob_owner(icl)/=4) cycle
+		           if(icl==8)then
+		             ! a link of this face only: the face's state, as before O12
+		             presstmp=presf
+		             utmp=uf
+		             vtmp=vf
+		             wtmp=wf
+		             uu=uuf
+		           else
+		             ! a link shared with another face or the geometry: the closure of the class
+		             presstmp=press
+		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		             utmp=u
+		             vtmp=v
+		             wtmp=w
+		             if(ob_utype(icl)==1)then
+		               utmp=ob_u(1,icl)
+		               vtmp=ob_u(2,icl)
+		               wtmp=ob_u(3,icl)
+		             endif
+		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		           endif
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -1493,20 +1972,20 @@ contains
 				 opyz=real(hfields_out(ii,jj,kk,10,myblock),kind=db)
 
 				 if(openbc_type_z(1)==2)then
-				   presstmp=press
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=press
+				   uf=u
+				   vf=v
+				   wf=w
 				 elseif(openbc_type_z(1)==1)then
-				   presstmp=openbc_press_z(1)
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=openbc_press_z(1)
+				   uf=u
+				   vf=v
+				   wf=w
 				 else
-				   presstmp=press
-				   utmp=openbc_u_z(1)
-				   vtmp=openbc_v_z(1)
-				   wtmp=openbc_w_z(1)
+				   presf=press
+				   uf=openbc_u_z(1)
+				   vf=openbc_v_z(1)
+				   wf=openbc_w_z(1)
 				 endif
 	             pxx=pxx - u*u 
 	             pyy=pyy - v*v 
@@ -1536,7 +2015,7 @@ contains
 #else
 			     omega_loc=omega
 #endif		
-                 uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+                 uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -1544,6 +2023,40 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		           fy=0
+		           if(iii==ob1)fy=fy+1
+		           if(iii==ob2)fy=fy+2
+		           if(jjj==ob3)fy=fy+4
+		           if(jjj==ob4)fy=fy+8
+		           if(kkk==ob5)fy=fy+16
+		           if(kkk==ob6)fy=fy+32
+		           if(iand(fy,16)==0) cycle
+		           icl=fy+64*int(fgeo(iii,jjj,5))
+		           if(ob_owner(icl)/=5) cycle
+		           if(icl==16)then
+		             ! a link of this face only: the face's state, as before O12
+		             presstmp=presf
+		             utmp=uf
+		             vtmp=vf
+		             wtmp=wf
+		             uu=uuf
+		           else
+		             ! a link shared with another face or the geometry: the closure of the class
+		             presstmp=press
+		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		             utmp=u
+		             vtmp=v
+		             wtmp=w
+		             if(ob_utype(icl)==1)then
+		               utmp=ob_u(1,icl)
+		               vtmp=ob_u(2,icl)
+		               wtmp=ob_u(3,icl)
+		             endif
+		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		           endif
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -1703,20 +2216,20 @@ contains
 				 opyz=real(hfields_out(ii,jj,kk,10,myblock),kind=db)
 
 				 if(openbc_type_z(2)==2)then
-				   presstmp=press
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=press
+				   uf=u
+				   vf=v
+				   wf=w
 				 elseif(openbc_type_z(2)==1)then
-				   presstmp=openbc_press_z(2)
-				   utmp=u
-				   vtmp=v
-				   wtmp=w
+				   presf=openbc_press_z(2)
+				   uf=u
+				   vf=v
+				   wf=w
 				 else
-				   presstmp=press
-				   utmp=openbc_u_z(2)
-				   vtmp=openbc_v_z(2)
-				   wtmp=openbc_w_z(2)
+				   presf=press
+				   uf=openbc_u_z(2)
+				   vf=openbc_v_z(2)
+				   wf=openbc_w_z(2)
 				 endif
 	             pxx=pxx - u*u 
 	             pyy=pyy - v*v 
@@ -1747,7 +2260,7 @@ contains
 			     omega_loc=omega
 #endif		
 
-                 uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+                 uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -1755,6 +2268,40 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		           fy=0
+		           if(iii==ob1)fy=fy+1
+		           if(iii==ob2)fy=fy+2
+		           if(jjj==ob3)fy=fy+4
+		           if(jjj==ob4)fy=fy+8
+		           if(kkk==ob5)fy=fy+16
+		           if(kkk==ob6)fy=fy+32
+		           if(iand(fy,32)==0) cycle
+		           icl=fy+64*int(fgeo(iii,jjj,6))
+		           if(ob_owner(icl)/=6) cycle
+		           if(icl==32)then
+		             ! a link of this face only: the face's state, as before O12
+		             presstmp=presf
+		             utmp=uf
+		             vtmp=vf
+		             wtmp=wf
+		             uu=uuf
+		           else
+		             ! a link shared with another face or the geometry: the closure of the class
+		             presstmp=press
+		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		             utmp=u
+		             vtmp=v
+		             wtmp=w
+		             if(ob_utype(icl)==1)then
+		               utmp=ob_u(1,icl)
+		               vtmp=ob_u(2,icl)
+		               wtmp=ob_u(3,icl)
+		             endif
+		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		           endif
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
