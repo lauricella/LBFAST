@@ -406,6 +406,29 @@ contains
       if(openbc==1)call doerror(6,'ERROR: openbc=1 rebuilds the face populations with the '// &
        'regularized wall and does not work with BOUNCE_BACK')
 #endif
+#if defined(TWOCOMPONENT) && defined(INTERNAL_OBSTACLES)
+      ! O12 (D12-5): with openbc = 1 every non-periodic face is a zero-gradient face for phi
+      ! (bcs_mesoscopic_phifields), also a velocity face with no normal velocity, which is a wall
+      ! for the moments: its contact angle is neutral whatever wettab_r. Another contact angle on
+      ! such a wall has no phase closure here and is refused; the walls of the geometry
+      ! (isfluid.raw) take wettab_r with open faces too.
+      if(openbc==1 .and. wettab_r/=90.0_db)then
+        do iface=1,6
+          if(pbc_face(iface)==1)cycle
+          if(obc_type(iface)==1 .or. obc_type(iface)==2)cycle
+          if(obc_vel((iface+1)/2,iface)/=ZERO)cycle
+          if(myrank==0)then
+            write(6,'(3a)')'ERROR: input: the face ',trim(obc_name(iface)),' is a wall (a velocity '// &
+             'face without normal velocity) with openbc = 1, where phi has a zero-gradient (neutral) '// &
+             'closure: wettab_r /= 90 is not supported there; use a wall of the geometry '// &
+             '(isfluid.raw) for a contact angle, or wettab_r = 90 (O12)'
+            call flush(6)
+          endif
+          call barrier_world
+          call doerror(6)
+        enddo
+      endif
+#endif
       if(openbc==1 .and. myrank==0)then
 #ifndef INTERNAL_OBSTACLES
          write(6,'(a)') 'openbc=1 has no effect without INTERNAL_OBSTACLES'
@@ -2449,6 +2472,7 @@ contains
      integer :: iii,jjj,kkk
      integer :: oii,ojj,okk
      integer :: ilo,ihi,jlo,jhi,klo,khi
+     integer :: fy,ob1,ob2,ob3,ob4,ob5,ob6
 
 
 #if defined(INTERNAL_OBSTACLES)
@@ -2459,22 +2483,27 @@ contains
 
      call PHI_int_boundary_cuda(hfields_s,phifields_s)
 	 
-  ! 2) open faces: zero normal gradient of phi on the solid face planes. The rows copied on a
-  ! face plane are all those along a periodic transverse axis; along a non-periodic transverse
-  ! axis the rows on its own face planes (the edges and corners with another face) are left to 1).
-  ! Until 2026-12 (O8b, B2) the rows gi, gj, gk = 1 and l were excluded also along periodic axes,
-  ! so those face-plane nodes kept the start-up value or the ghost of 1).
+  ! 2) open faces: zero normal gradient of phi on the solid face planes, every row of a face plane
+  ! (O12, 2026-12). A node of a face plane is copied from the fluid node along the inward normal;
+  ! a node on two or three face planes (an edge line or a vertex of the box) is written once, by
+  ! the first of its faces in the order of the loops, from the fluid node along the sum of their
+  ! inward normals, the value consistent with a zero normal gradient on each of them; a node that
+  ! the geometry (isfluid.raw) marks solid keeps the wall ghost of 1), as the moments keep the wall
+  ! populations of its links (setup_link_ownership). Every type of face is a zero-gradient face for
+  ! phi, the velocity faces too (a type-0 face with no normal velocity is a wall for the moments
+  ! and a neutral wall for phi; wettab_r /= 90 is refused there, setup_face_conditions). Until O12
+  ! the edge lines and vertices kept the wall ghost of 1) with the contact angle wettab_r, and the
+  ! copy also overwrote the ghosts of the geometry on the face planes with the value of the solid
+  ! node next to them; until O8b (B2) the rows gi, gj, gk = 1 and l were excluded also along
+  ! periodic axes.
   if(openbc==1)then
-     ilo=2; ihi=lx-1; jlo=2; jhi=ly-1; klo=2; khi=lz-1
-     if(pbc_x==1)then
-       ilo=1; ihi=lx
-     endif
-     if(pbc_y==1)then
-       jlo=1; jhi=ly
-     endif
-     if(pbc_z==1)then
-       klo=1; khi=lz
-     endif
+     ilo=1; ihi=lx; jlo=1; jhi=ly; klo=1; khi=lz
+     ob1=ob_plane(1)
+     ob2=ob_plane(2)
+     ob3=ob_plane(3)
+     ob4=ob_plane(4)
+     ob5=ob_plane(5)
+     ob6=ob_plane(6)
 	 
 	 if(pbc_x.eq.0)then
 	   gi=1
@@ -2494,10 +2523,24 @@ contains
 			 gk=nz*coords(3)+k
 			 if(gj>=jlo .and. gj<=jhi .and. gk>=klo .and. gk<=khi)then
 	           i=1
+			   ! O12: the face planes the node lies on; written by the first of them, not in the geometry
+			   fy=0
+			   if(i==ob1)fy=fy+1
+			   if(i==ob2)fy=fy+2
+			   if(j==ob3)fy=fy+4
+			   if(j==ob4)fy=fy+8
+			   if(k==ob5)fy=fy+16
+			   if(k==ob6)fy=fy+32
 	           
-	           oi=i+1
-               oj=j
-               ok=k
+	           oi=i
+			   oj=j
+			   ok=k
+			   if(iand(fy,1)/=0)oi=oi+1
+			   if(iand(fy,2)/=0)oi=oi-1
+			   if(iand(fy,4)/=0)oj=oj+1
+			   if(iand(fy,8)/=0)oj=oj-1
+			   if(iand(fy,16)/=0)ok=ok+1
+			   if(iand(fy,32)/=0)ok=ok-1
 	           
 	           xblock=(i+2*TILE_DIMx-1)/TILE_DIMx   
                yblock=(j+2*TILE_DIMy-1)/TILE_DIMy     
@@ -2515,8 +2558,10 @@ contains
                ojj=oj-oyblock*TILE_DIMy+2*TILE_DIMy
                okk=ok-ozblock*TILE_DIMz+2*TILE_DIMz
 	           
-	           phifields_s(ii,jj,kk,1,myblock)= &
-	            phifields_s(oii,ojj,okk,1,omyblock)
+	           if(fgeo(j,k,1)==0_1)then
+			     phifields_s(ii,jj,kk,1,myblock)= &
+			     	            phifields_s(oii,ojj,okk,1,omyblock)
+			   endif
 			 endif
 	       enddo
 	     enddo
@@ -2545,10 +2590,24 @@ contains
 			 gk=nz*coords(3)+k
 			 if(gj>=jlo .and. gj<=jhi .and. gk>=klo .and. gk<=khi)then
 			   i=nx
+			   ! O12: the face planes the node lies on; written by the first of them, not in the geometry
+			   fy=0
+			   if(i==ob1)fy=fy+1
+			   if(i==ob2)fy=fy+2
+			   if(j==ob3)fy=fy+4
+			   if(j==ob4)fy=fy+8
+			   if(k==ob5)fy=fy+16
+			   if(k==ob6)fy=fy+32
 
-	           oi=i-1
-               oj=j
-               ok=k
+	           oi=i
+			   oj=j
+			   ok=k
+			   if(iand(fy,1)/=0)oi=oi+1
+			   if(iand(fy,2)/=0)oi=oi-1
+			   if(iand(fy,4)/=0)oj=oj+1
+			   if(iand(fy,8)/=0)oj=oj-1
+			   if(iand(fy,16)/=0)ok=ok+1
+			   if(iand(fy,32)/=0)ok=ok-1
 	           
 	           xblock=(i+2*TILE_DIMx-1)/TILE_DIMx   
                yblock=(j+2*TILE_DIMy-1)/TILE_DIMy     
@@ -2566,8 +2625,10 @@ contains
                ojj=oj-oyblock*TILE_DIMy+2*TILE_DIMy
                okk=ok-ozblock*TILE_DIMz+2*TILE_DIMz
 	           
-	           phifields_s(ii,jj,kk,1,myblock)= &
-	            phifields_s(oii,ojj,okk,1,omyblock)
+	           if(iand(fy,1)==0 .and. fgeo(j,k,2)==0_1)then
+			     phifields_s(ii,jj,kk,1,myblock)= &
+			     	            phifields_s(oii,ojj,okk,1,omyblock)
+			   endif
 
 			 endif
 	       enddo
@@ -2597,10 +2658,24 @@ contains
 			 gk=nz*coords(3)+k
 			 if(gi>=ilo .and. gi<=ihi .and. gk>=klo .and. gk<=khi)then
 	           j=1
+			   ! O12: the face planes the node lies on; written by the first of them, not in the geometry
+			   fy=0
+			   if(i==ob1)fy=fy+1
+			   if(i==ob2)fy=fy+2
+			   if(j==ob3)fy=fy+4
+			   if(j==ob4)fy=fy+8
+			   if(k==ob5)fy=fy+16
+			   if(k==ob6)fy=fy+32
 
 	           oi=i
-               oj=j+1
-               ok=k
+			   oj=j
+			   ok=k
+			   if(iand(fy,1)/=0)oi=oi+1
+			   if(iand(fy,2)/=0)oi=oi-1
+			   if(iand(fy,4)/=0)oj=oj+1
+			   if(iand(fy,8)/=0)oj=oj-1
+			   if(iand(fy,16)/=0)ok=ok+1
+			   if(iand(fy,32)/=0)ok=ok-1
 	           
 	           xblock=(i+2*TILE_DIMx-1)/TILE_DIMx   
                yblock=(j+2*TILE_DIMy-1)/TILE_DIMy     
@@ -2618,8 +2693,10 @@ contains
                ojj=oj-oyblock*TILE_DIMy+2*TILE_DIMy
                okk=ok-ozblock*TILE_DIMz+2*TILE_DIMz
 	           
-	           phifields_s(ii,jj,kk,1,myblock)= &
-	            phifields_s(oii,ojj,okk,1,omyblock)
+	           if(iand(fy,3)==0 .and. fgeo(i,k,3)==0_1)then
+			     phifields_s(ii,jj,kk,1,myblock)= &
+			     	            phifields_s(oii,ojj,okk,1,omyblock)
+			   endif
 
 			 endif
 	       enddo
@@ -2645,12 +2722,26 @@ contains
 		   do i=1,nx
 		     gi=nx*coords(1)+i
 			 gk=nz*coords(3)+k
-			 if(gi>=ilo .and. gi<=ihi .and. gk>=klo .and. gk<=khi)then  
+			 if(gi>=ilo .and. gi<=ihi .and. gk>=klo .and. gk<=khi)then
 			   j=ny
+			   ! O12: the face planes the node lies on; written by the first of them, not in the geometry
+			   fy=0
+			   if(i==ob1)fy=fy+1
+			   if(i==ob2)fy=fy+2
+			   if(j==ob3)fy=fy+4
+			   if(j==ob4)fy=fy+8
+			   if(k==ob5)fy=fy+16
+			   if(k==ob6)fy=fy+32
 
 	           oi=i
-               oj=j-1
-               ok=k
+			   oj=j
+			   ok=k
+			   if(iand(fy,1)/=0)oi=oi+1
+			   if(iand(fy,2)/=0)oi=oi-1
+			   if(iand(fy,4)/=0)oj=oj+1
+			   if(iand(fy,8)/=0)oj=oj-1
+			   if(iand(fy,16)/=0)ok=ok+1
+			   if(iand(fy,32)/=0)ok=ok-1
 	           
 	           xblock=(i+2*TILE_DIMx-1)/TILE_DIMx   
                yblock=(j+2*TILE_DIMy-1)/TILE_DIMy     
@@ -2668,8 +2759,10 @@ contains
                ojj=oj-oyblock*TILE_DIMy+2*TILE_DIMy
                okk=ok-ozblock*TILE_DIMz+2*TILE_DIMz
 	           
-	           phifields_s(ii,jj,kk,1,myblock)= &
-	            phifields_s(oii,ojj,okk,1,omyblock)
+	           if(iand(fy,7)==0 .and. fgeo(i,k,4)==0_1)then
+			     phifields_s(ii,jj,kk,1,myblock)= &
+			     	            phifields_s(oii,ojj,okk,1,omyblock)
+			   endif
 
 			 endif
 	       enddo
@@ -2700,10 +2793,24 @@ contains
 			 gj=ny*coords(2)+j
 			 if(gi>=ilo .and. gi<=ihi .and. gj>=jlo .and. gj<=jhi)then
 	           k=1
+			   ! O12: the face planes the node lies on; written by the first of them, not in the geometry
+			   fy=0
+			   if(i==ob1)fy=fy+1
+			   if(i==ob2)fy=fy+2
+			   if(j==ob3)fy=fy+4
+			   if(j==ob4)fy=fy+8
+			   if(k==ob5)fy=fy+16
+			   if(k==ob6)fy=fy+32
 
 	           oi=i
-               oj=j
-               ok=k+1
+			   oj=j
+			   ok=k
+			   if(iand(fy,1)/=0)oi=oi+1
+			   if(iand(fy,2)/=0)oi=oi-1
+			   if(iand(fy,4)/=0)oj=oj+1
+			   if(iand(fy,8)/=0)oj=oj-1
+			   if(iand(fy,16)/=0)ok=ok+1
+			   if(iand(fy,32)/=0)ok=ok-1
 	           
 	           xblock=(i+2*TILE_DIMx-1)/TILE_DIMx   
                yblock=(j+2*TILE_DIMy-1)/TILE_DIMy     
@@ -2721,8 +2828,10 @@ contains
                ojj=oj-oyblock*TILE_DIMy+2*TILE_DIMy
                okk=ok-ozblock*TILE_DIMz+2*TILE_DIMz
 	           
-	           phifields_s(ii,jj,kk,1,myblock)= &
-	            phifields_s(oii,ojj,okk,1,omyblock)
+	           if(iand(fy,15)==0 .and. fgeo(i,j,5)==0_1)then
+			     phifields_s(ii,jj,kk,1,myblock)= &
+			     	            phifields_s(oii,ojj,okk,1,omyblock)
+			   endif
 
 			 endif
 	       enddo
@@ -2751,10 +2860,24 @@ contains
 			 gj=ny*coords(2)+j
 			 if(gi>=ilo .and. gi<=ihi .and. gj>=jlo .and. gj<=jhi)then
 			   k=nz
+			   ! O12: the face planes the node lies on; written by the first of them, not in the geometry
+			   fy=0
+			   if(i==ob1)fy=fy+1
+			   if(i==ob2)fy=fy+2
+			   if(j==ob3)fy=fy+4
+			   if(j==ob4)fy=fy+8
+			   if(k==ob5)fy=fy+16
+			   if(k==ob6)fy=fy+32
 
 	           oi=i
-               oj=j
-               ok=k-1
+			   oj=j
+			   ok=k
+			   if(iand(fy,1)/=0)oi=oi+1
+			   if(iand(fy,2)/=0)oi=oi-1
+			   if(iand(fy,4)/=0)oj=oj+1
+			   if(iand(fy,8)/=0)oj=oj-1
+			   if(iand(fy,16)/=0)ok=ok+1
+			   if(iand(fy,32)/=0)ok=ok-1
 	           
 	           xblock=(i+2*TILE_DIMx-1)/TILE_DIMx   
                yblock=(j+2*TILE_DIMy-1)/TILE_DIMy     
@@ -2772,8 +2895,10 @@ contains
                ojj=oj-oyblock*TILE_DIMy+2*TILE_DIMy
                okk=ok-ozblock*TILE_DIMz+2*TILE_DIMz
 	           
-	           phifields_s(ii,jj,kk,1,myblock)= &
-	            phifields_s(oii,ojj,okk,1,omyblock)
+	           if(iand(fy,31)==0 .and. fgeo(i,j,6)==0_1)then
+			     phifields_s(ii,jj,kk,1,myblock)= &
+			     	            phifields_s(oii,ojj,okk,1,omyblock)
+			   endif
 
 			 endif
 	       enddo
