@@ -47,9 +47,6 @@ contains
 #ifdef CAPILLARYWAVE
       real(kind=db) :: wave_x,wave_y,wave_eta,wave_dy,wave_signed,wave_k
 #endif
-#if defined(MULTIHIT)
-	  real(kind=db) :: k_zero
-#endif
 #ifdef INTERNAL_OBSTACLES
 	integer :: line_number
 	integer :: val, n, count
@@ -572,44 +569,10 @@ contains
       ! fill_solid_phi (below), called by the integrator after the first halo exchange of phi,
       ! so that the fill reads the fluid neighbours on the other ranks too.
 
-! #if defined(MULTIHIT)
-	  
-	  ! AAA=2.0_db*1.0d-7
-	  ! k_zero=2.0_db*2.0_db*pi_greek
-      ! do k=1,nz
-         ! gk=nz*coords(3)+k
-         ! do j=1,ny
-            ! gj=ny*coords(2)+j
-            ! do i=1,nx
-               ! gi=nx*coords(1)+i
-               ! if(abs(isfluid(i,j,k)).eq.1)then
-				  
-				  ! ABCx(i,j,k)= AAA*sin(k_zero*real(gk-1)/real(lz)) + AAA*sin(k_zero*real(gj-1)/real(ly))  
-				  ! ABCy(i,j,k)= AAA*sin(k_zero*real(gi-1)/real(lx)) + AAA*sin(k_zero*real(gk-1)/real(lz))
-				  ! ABCz(i,j,k)= AAA*sin(k_zero*real(gj-1)/real(ly)) + AAA*sin(k_zero*real(gi-1)/real(lx)) 
-				  ! u(i,j,k)= ABCx(i,j,k)
-				  ! v(i,j,k)= ABCy(i,j,k)
-				  ! w(i,j,k)= ABCz(i,j,k)
-! #if defined(TWOCOMPONENT)
-				  ! dist=sqrt((float(gi)-lx/TWO)**TWO + (float(gj)-ly/TWO)**TWO+(float(gk)-lz/TWO)**TWO)
-				  ! !phi(i,j,k)=1.0_db-ONE*(fcut(dist,radius-width*0.5,radius+width*0.5))
-				  ! selphi(i,j,k,flip) = 0.5 + 0.5*TANH(2.0_db*(radius-dist)/width)	!droplet
-				  
-				  ! !phi(i,j,k) = 0.5 + 0.5*TANH(2.0_db*(radius-dist)/width)	!droplet
-! #ifdef DENSRATIO
-                  ! rhophi(i,j,k)=rho_r*selphi(i,j,k,flip)+(1.0_db-selphi(i,j,k,flip))*rho_b
-                  ! rhophi_loc = rhophi(i,j,k) 
-				 
-
-! #endif				  
-				  ! !rho(i,j,k) = rho(i,j,k) + phi(i,j,k)*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)!droplet
-				  ! rho(i,j,k) = rho(i,j,k) - selphi(i,j,k,flip)*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)!bubble
-! #endif				  				  				  
-               ! endif
-            ! enddo
-         ! enddo
-      ! enddo
-! #endif
+      ! MULTIHIT: the ABC forcing is set by setup_abc_forcing (below), called by the main program
+      ! after this routine at every start. (A commented block here, written for the arrays of the
+      ! code before the tiled layout, set a different, non-Beltrami field in single precision and
+      ! was never active: O9, 2026-12.)
 
 
      ! Both buffers start from the same state (hfields_flop is read at the first step for the
@@ -708,6 +671,53 @@ contains
       enddo
 #endif
    end subroutine fill_solid_phi
+
+#ifdef MULTIHIT
+   !---------------------------------------------------------------------------------------------
+   ! setup_abc_forcing (MULTIHIT): the Arnold-Beltrami-Childress acceleration (per unit mass) of
+   ! the turbulence forcing, ABCx, ABCy, ABCz on the owned nodes (1:nx,1:ny,1:nz), set once at
+   ! start-up (fresh start, lreadinit and restart alike: it is static), before the data region of
+   ! the integrator copies the arrays to the device. Formula and parameterization of accLB
+   ! (docs/HIT_ABC.md there, the hit_abc case of ASTER-LB), O9 (2026-12):
+   !    a_x = abc_ampl [abc_a sin(k z) + abc_c cos(k y)]
+   !    a_y = abc_ampl [abc_b sin(k x) + abc_a cos(k z)]
+   !    a_z = abc_ampl [abc_c sin(k y) + abc_b cos(k x)]
+   ! with k = 2 pi abc_mode and x = (gi-1)/lx, y = (gj-1)/ly, z = (gk-1)/lz from the global
+   ! indices, so that the field does not depend on the decomposition; evaluated in real64, in the
+   ! order of accLB, and rounded once to the kind of the arrays. Divergence free; on a cubic box
+   ! (one wavenumber 2 pi abc_mode/l on the three axes) a Beltrami field, curl a = (2 pi abc_mode/l)
+   ! a, which injects helicity. The moment kernels add rho a to the force of every fluid node
+   ! (lb_cuda_moments_module.f90): an acceleration, the same for both components of a
+   ! two-component flow (accLB weights it by phi^2 rho instead, a different configuration). Every
+   ! node gets the value, solid or fluid (the kernels read the fluid ones).
+   subroutine setup_abc_forcing
+      use, intrinsic :: iso_fortran_env, only: r8 => real64
+      implicit none
+      real(r8), parameter :: twopi=6.28318530717958647692528676655900577_r8
+      real(r8) :: kzero,a0,ca,cb,cc,hx,hy,hz
+      integer :: ii,jj,kk,gii,gjj,gkk
+      a0=real(abc_ampl,r8)
+      ca=real(abc_a,r8)
+      cb=real(abc_b,r8)
+      cc=real(abc_c,r8)
+      kzero=twopi*real(abc_mode,r8)
+      do kk=1,nz
+         gkk=nz*coords(3)+kk
+         hz=real(gkk-1,r8)/real(lz,r8)
+         do jj=1,ny
+            gjj=ny*coords(2)+jj
+            hy=real(gjj-1,r8)/real(ly,r8)
+            do ii=1,nx
+               gii=nx*coords(1)+ii
+               hx=real(gii-1,r8)/real(lx,r8)
+               ABCx(ii,jj,kk)=real(a0*(ca*sin(kzero*hz)+cc*cos(kzero*hy)),kind=db)
+               ABCy(ii,jj,kk)=real(a0*(cb*sin(kzero*hx)+ca*cos(kzero*hz)),kind=db)
+               ABCz(ii,jj,kk)=real(a0*(cc*sin(kzero*hy)+cb*cos(kzero*hx)),kind=db)
+            enddo
+         enddo
+      enddo
+   end subroutine setup_abc_forcing
+#endif
 
     ! Minimum-image displacement in the periodic box; aaa holds 1/lx, 1/ly, 1/lz, or 0 along a
     ! non-periodic direction (no image there).
