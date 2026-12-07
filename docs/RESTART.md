@@ -40,6 +40,16 @@ run 1:  nsteps = 10000, lwriterestart = .true.            -> output/restart.raw 
 run 2:  nsteps = 10000, lrestart = .true., lwriterestart = .true.   -> continues to step 20000
 ```
 
+**A restart is not `lreadinit`.** `lrestart` continues a run exactly: the file holds every array
+the next steps read (both buffers where needed), the step counter, the frame counters, the
+phase-mass target and the parameters it checks. `lreadinit` (README, "Initial Conditions") starts
+a new run from macroscopic RAW fields: `p*`, the velocity and `phi` are read, the second-order
+moments are set to the equilibrium `u_a u_b` of the velocity read in both buffers (O10-B,
+2026-12), and everything else starts as a fresh run (no non-equilibrium stress, no half-force
+terms, no wall ghosts, no phase-mass target, step 0). A run started by `lreadinit` from the frames
+of another run therefore does not continue it bit for bit (a `vel` frame after step 0 holds
+`u + F/(2 rho)`); use `lrestart` for that.
+
 The restart file is replaced atomically: it is written to `output/restart.raw.tmp`, its size is
 checked, and the temporary file is renamed onto `output/restart.raw` (libc `rename`). A failed
 write stops the run and leaves the previous `restart.raw` untouched; the temporary file is left in
@@ -213,6 +223,12 @@ variable):
 | 54-55 | `mu_max`, `Ks` | `MONOD` |
 | 56-60 | `abc_ampl`, `abc_a`, `abc_b`, `abc_c`, `abc_mode` (the ABC forcing, recomputed from them at every start) | `MULTIHIT` (since O9, 2026-12: an addition to format 2, written only by `MULTIHIT` builds; an earlier reader refuses such a file with F11, and a `MULTIHIT` file without them is refused with X16, or continued with `lrestart_exact = .false.`) |
 
+Before O9 the forcing arrays of `MULTIHIT` were allocated but never set: a run of such a build
+applied whatever the memory held (zero on fresh pages, other values under `MALLOC_PERTURB_`), so
+it cannot be reproduced, and its file, continued with `lrestart_exact = .false.`, continues with
+the ABC forcing of the inputs given, not with the forcing of the earlier run. The files of every
+other build are unchanged by O9: ids 56-60 are written only by `MULTIHIT` builds.
+
 Id 6 (an order-independent geometry hash in the design) is retired: two solid sets with the same
 count, sum and sum of squares of their global indices collided, so the mask itself is stored.
 Inputs used only by the initial condition (`radius`, `center`, `uwall`), `wettab_b` (never read)
@@ -317,14 +333,12 @@ build without `ASYNCMPI` and `openbc = 1`.
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one
 Taylor-Green split (instrumented and plain), builds without `ASYNCMPI`, D3Q19 and D3Q15
-(compiled), D3Q27 without `HIGHORDER` beyond one Taylor-Green test, `openbc = 1` (the open-face
-planes are interior nodes and their `phi` is held by array 401; values checked by X8, no test
-input), `BCPHIFLUX` (inflow saved as scalar 2; compiled), `BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`,
+(compiled), D3Q27 without `HIGHORDER` beyond one Taylor-Green test, `BCPHIFLUX` (inflow saved as scalar 2; compiled), `BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`,
 `BUOYANCY_FORCING`, `IMPOSED_PRESSURE_GRADIENT`, `WETTABILITY` (no state of their own
 by reading; `REPULSIVE_FLUX` compiled), `SMAGORINSKI` beyond Taylor-Green (no state
 of its own: the eddy viscosity is recomputed from the moments in every step; the constant is
 checked by X14), `CAPILLARYWAVE` (its first rate after a restart is 0 by design), multi-node runs
-other than the Taylor-Green runs of the C++ backend (bit 16) in section 7, `lweakscaling`,
+other than those of section 7, `lweakscaling`,
 `lreadinit` (the restart replaces the read fields), F16 on an MPI-IO data read
 (short transfers are detected by `MPI_Get_count`, but not provoked in a test), X8. The benchmark
 references at a restart are computed from the initial condition without the pre-loop wall ghosts
@@ -369,6 +383,7 @@ correction interval).
 | refusals F1-F13, F15, F17 and F16 (open and forced read failure; not on an MPI-IO data read), X1-X7, X9-X16 (X8 not tested), on one and two ranks | exit status 2, exactly the expected `RESTART` lines, every file of the run directory unchanged; `lrestart_exact = .false.` continues with one `RESTART NOT EXACT` line per difference | the `v1.1.2` migration: refused by default, read with its warnings with `.false.`, next file format 2 |
 | `SMAGORINSKI` (Taylor-Green, 1 rank and 1x1x2) | - | split runs: restart file, every `.dat` file and frames byte-identical; scalar 4 written and read; a file with another `smago_c2` refused (X14), continued with one `RESTART NOT EXACT` line with `lrestart_exact = .false.`; a `SMAGORINSKI` file refused by a build without it (X4) |
 | `MULTIHIT` (one component, `32^3`, ABC forcing; jobs o9_J1 1372173, o9_J2 1372178, 2026-12) | another `abc_ampl` refused (X16, exit 2); a `MULTIHIT` file of an earlier build refused (X16, the five parameters not in the file) and continued with `lrestart_exact = .false.`; a file of this build refused by an earlier reader (F11, scalar id 56) | split 250 + 250 byte-identical to 500 steps; 2x2x1 and 1x1x2 byte-identical to 1 rank; the field is recomputed from the recorded inputs at every start |
+| integration of 2026-12-07 (O8, O10, PHASE_BUDGET, O9; jobs r4_C 1372217, r4_D 1372218, r4_E 1372219) | - | split runs byte-identical to the uninterrupted ones: two components and one component, FP64 and FP32, the generic start, Taylor-Green `FUSED_MOMENTS` FP32, `lreadinit` without `radius` continued without `radius`, open faces with obstacles and `lreadinit` (`obcw`, the planes of `openbc = 1` included) on 1 rank and 2x2x1, `MULTIHIT` on 1 rank; two nodes, 8 ranks: the generic two-component start `64^3` (2x2x2) and `obcw` (2x2x2) split 100 + 100 byte-identical to 200 steps; checkpoints of `25b694a` (generic two components, Taylor-Green FP32) continued by the integrated build byte-identical to their continuation by `25b694a` |
 | GPU backend of the fused kernel (build bit 16): Taylor-Green `64^3` D3Q19 single precision, 104 + 96 steps, 1 rank and 1x1x2 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Restart) | - | split runs within each backend: restart file and `taylorgreen.dat` byte-identical; a switch of the backend refused in both directions (X4c), run directory unchanged, continued with one `RESTART NOT EXACT` line and the warning with `lrestart_exact = .false.`; files of `ce12305` continued exactly by the default build, byte-identical (jobs 1371587, 1371589) |
 | halo exchange of the moments in the C++ backend (no build bit: the same bits as the OpenACC exchange): Taylor-Green `64^3` D3Q19 single precision, 104 + 96 steps, 1 rank, 1x1x2 and 2x2x1 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Restart) | - | split runs with the backend path, a file of the backend path continued by the OpenACC path of the same build, files of `0ad8a02` (`cuda_cpp`) continued by `e13c673` and the reverse: exact, restart file and `taylorgreen.dat` byte-identical to the uninterrupted runs; `cuda_fortran` <-> `cuda_cpp` still refused (X4c) (jobs 1371624 on `82140ec`, 1371645 on `e13c673`, 1371674 on `a7b176b`) |
 | device fields of the C++ backend (no build bit: the context downloads the buffers before the write and uploads them after the load, the bytes the OpenACC data region moved): Taylor-Green `64^3` D3Q19 single precision with a body force, checkpoints at the even step 104 and at the odd step 105 (time limit), continued to steps 200 and 199 (time limit), `lrestart_full` `.true.` and `.false.`, 1 rank, 1x1x2 and 2x2x1 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Restart) | - | split runs within the new build, files of `61fbe19` (`cuda_cpp`) continued by the new build and the reverse: exact, restart file and `taylorgreen.dat` byte-identical to the uninterrupted runs of both builds and to the same procedure on `61fbe19`; `cuda_fortran` <-> `cuda_cpp` still refused (X4c), run directory unchanged, continued with `lrestart_exact = .false.` (jobs 1371700 on `6385250`, 1371723 on `e48c887`); time-limit exits after an even number of steps (FLOP half: 104 steps; 96 from 104; 94 from the odd checkpoint 105) and an odd one, `lrestart_full` on and off, 1 rank, 1x1x2, 2x2x1, crossed with `61fbe19`: byte-identical (job 1371734 on `908d330`) |
