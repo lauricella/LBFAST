@@ -97,12 +97,28 @@
 #undef TWOCOMPONENT
 #undef DENSRATIO
 #undef INTERFACE_INCOMP
+#undef CSF
 #endif
 
 #ifdef TAYLORGREEN
 #undef TWOCOMPONENT
 #undef DENSRATIO
 #undef INTERFACE_INCOMP
+#undef CSF
+#endif
+
+/* CSF (the capillary force of the continuum-surface-force model) and DENSRATIO (the variable
+   density of the two components) act on the phase field and exist only with TWOCOMPONENT: in a
+   one-component build of the default backend, CSF failed at link (undefined reference to
+   compute_csf_force_kernel) and DENSRATIO at compile (NVFORTRAN-S-0520 on rho_b), and the C++
+   backend accepted CSF without using it. The one-component selectors above switch them off with
+   TWOCOMPONENT; any other one-component build that keeps them stops here, in make and in CMake.
+   These checks come after the selectors, so that the changes of a selector are applied first. */
+#if defined(CSF) && !defined(TWOCOMPONENT)
+#error CSF needs TWOCOMPONENT: switch CSF off in a one-component build (noCSF in defines.h, -DCSF=OFF with CMake)
+#endif
+#if defined(DENSRATIO) && !defined(TWOCOMPONENT)
+#error DENSRATIO needs TWOCOMPONENT: switch DENSRATIO off in a one-component build (noDENSRATIO in defines.h, -DDENSRATIO=OFF with CMake)
 #endif
 
 #ifdef DENSRATIO
