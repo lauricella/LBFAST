@@ -185,6 +185,12 @@ REFUSALS = (
     ("refusal_lreadinit_radius", {"lreadinit": ".true."}, ("radius",),
      ("ERROR: input: radius (fluid) is required and must be > 0",
       "ERROR: input: 1 problem(s) in the input file, stop")),
+    # a non-periodic axis in a build without INTERNAL_OBSTACLES (this case's build): no boundary
+    # model, nothing would write the halo beyond the faces (O8a)
+    ("refusal_nonperiodic", {"pbc_y": "0"}, (),
+     ("ERROR: input: pbc_x, pbc_y, pbc_z (simulation) must be 1 in a build without "
+      "INTERNAL_OBSTACLES",
+      "ERROR: input: 1 problem(s) in the input file, stop")),
 )
 
 
@@ -201,8 +207,8 @@ def check_refusals(case_dir, binary, input_name):
         missing = [line for line in lines if not any(row.startswith(line) for row in log)]
         if code == 0 or missing:
             raise RuntimeError("{}: status {}, missing lines {}".format(leg, code, missing))
-    return ("refusals of an incomplete input, of a missing isfluid.raw and of lreadinit "
-            "without radius")
+    return ("refusals of an incomplete input, of a missing isfluid.raw, of lreadinit "
+            "without radius and of a non-periodic axis without INTERNAL_OBSTACLES")
 
 
 def check_lreadinit(case_dir, binary, input_name):

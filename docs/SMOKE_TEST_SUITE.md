@@ -17,7 +17,7 @@ produces finite diagnostics, and follows the expected initial physical trend.
 | Lamb oscillation | `40^3` | 20 | Finite ellipsoidal interface dimensions and bounded deformation. |
 | Taylor--Green | `32^3` | 30 | At least three finite samples and decreasing kinetic energy. |
 | Forced Poiseuille | `16 x 8 x 16` | 100 | Positive, symmetric force-generated flow and zero velocity on solid planes. |
-| Ordinary run without `DOBENCHMARK` | `48 x 32 x 32` | 20 | Finite RAW frames, moving droplets, sum of `phi` of the last frame within `5e-3` (relative, an empirical regression bound) of that of the first; refusals of an incomplete input and of `lreadinit` without `radius`; the same case from `lreadinit` files with finite frames. |
+| Ordinary run without `DOBENCHMARK` | `48 x 32 x 32` | 20 | Finite RAW frames, moving droplets, sum of `phi` of the last frame within `5e-3` (relative, an empirical regression bound) of that of the first; refusals of an incomplete input, of `lreadinit` without `radius` and of a non-periodic axis (this build has no `INTERNAL_OBSTACLES`); the same case from `lreadinit` files with finite frames. |
 | Build systems | `32^3` (Laplace) | 20 | `make` and CMake compile the same sources with the same flags, and their executables write byte-identical output, restart and RAW files included. |
 
 The build-system case runs `tests/check_build_systems.py` on the Laplace
@@ -54,13 +54,17 @@ been shown quantitatively to be the only cause: the contributions of
 advection, diffusion and sharpening to the change of `S` have not been measured
 separately.
 
-After its restart split (below), the same binary runs three refusals, each
+After its restart split (below), the same binary runs four refusals, each
 in its own directory below the case: `refusal_parameters`, an input without
 `visc1`, `radius` and `sigma` and with `stamp = 0` and `pbc_x = 2`, must stop
 with a nonzero status and print the five `ERROR: input:` lines and their
 count; `refusal_isfluid`, `lreadisfluid = .true.` without `isfluid.raw`, must
 stop and name the missing file; `refusal_lreadinit_radius`, `lreadinit =
-.true.` without `radius`, must stop with the `radius` line. With two
+.true.` without `radius`, must stop with the `radius` line;
+`refusal_nonperiodic`, `pbc_y = 0` in this build without `INTERNAL_OBSTACLES`,
+must stop with the line that asks for periodic axes (a non-periodic face has
+no boundary condition without `INTERNAL_OBSTACLES`, and nothing would write
+the halo beyond it). With two
 components `radius` is required also with `lreadinit`: the second-order
 moments of the generic condition, which contain its Laplace pressure divided
 by `radius`, are kept after the files are read (without the check the run was

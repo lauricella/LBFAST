@@ -749,6 +749,14 @@ contains
        'every_time_check (simulation) must be >= 1 when time_limit > 0')
       if(pbc_x/=0 .and. pbc_x/=1 .or. pbc_y/=0 .and. pbc_y/=1 .or. pbc_z/=0 .and. pbc_z/=1) &
        call input_error('pbc_x, pbc_y, pbc_z (simulation) must be 0 or 1')
+#ifndef INTERNAL_OBSTACLES
+      ! A non-periodic axis has a boundary model only with INTERNAL_OBSTACLES (solid face planes,
+      ! the walls of LB_int_boundary and the open faces of openbc = 1). Without it nothing fills
+      ! the halo beyond such a face, and the kernels read whatever memory it holds (O8a).
+      if(pbc_x==0 .or. pbc_y==0 .or. pbc_z==0)call input_error( &
+       'pbc_x, pbc_y, pbc_z (simulation) must be 1 in a build without INTERNAL_OBSTACLES: a '// &
+       'non-periodic face has no boundary condition without it')
+#endif
       if(nplanes<0)call input_error('nplanes (simulation) must be >= 0')
       do l=1,nplanes
         select case(ndir(l))
