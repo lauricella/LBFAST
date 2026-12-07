@@ -204,6 +204,22 @@ ordinary run: the parameters come from the input only (see
 and the initial condition is the generic one of `init_conditions_module.f90`
 (two droplets of radius `radius` moving towards each other; with one
 component, two spheres that carry the velocity) or the files of `lreadinit`.
+
+**Initial state and stored moments.** Every initial condition stores the
+moments of an equilibrium: `p*`, the velocity `u` and the second-order Hermite
+coefficients `a2_ab = u_a u_b` (the stored moments 5-10 are
+`sum_l (c_la c_lb - cs^2 delta_ab) f_l`, whose equilibrium has no `p*` term). The
+stored velocity is the first moment `sum_l c_l f_l`; the kernels add half of the
+force to it, and the corresponding term to `a2`, inside every step (Guo
+forcing), so with a force acting at step 0 the velocity of the forcing scheme
+is `u + F/(2 rho)`, as for every benchmark. Frame 0 writes the stored velocity;
+the later `vel` frames write the velocity after the first half of the force of
+their step, `u + F/(2 rho)`.
+The non-equilibrium stress of the initial velocity gradients is not included:
+it builds up in the first steps. Until 2026-12 the generic condition stored
+`u u + cs^2 p*` on the diagonal (the raw second moment of the equilibrium), an
+isotropic non-equilibrium stress `cs^2 p*` that decayed as `(1 - omega)^n`
+(O10-A); the benchmark conditions were already at equilibrium.
 A selector needs `DOBENCHMARK`, at most one selector can be defined, and
 `POISEUILLESTARTREST` needs `POISEUILLE`: otherwise `defines.h` stops the build
 with `#error`, in `make` and in CMake.
@@ -374,13 +390,23 @@ required filenames are:
 | `w.raw` | Velocity component along `z`. |
 | `phi.raw` | Phase-field variable, required only for two-component simulations. |
 
-The files set `p*`, the velocity and `phi` only. The initial condition of the
-build runs first (without `DOBENCHMARK` the generic one, with `DOBENCHMARK` that
-of the benchmark), and the second-order moments keep its values: they are not
-those of the fields read. Without `DOBENCHMARK` they come from the two droplets
-of radius `radius`; with two components they include the droplets' Laplace
-pressure, so `radius` is required (see
-[Required Parameters, Defaults and Checks](#required-parameters-defaults-and-checks)).
+The files set `p*`, the velocity and `phi`; the second-order moments are then
+set to the equilibrium of the velocity read, `a2_ab = u_a u_b`, in both buffers
+(see "Initial state and stored moments" above). `u.raw`, `v.raw`, `w.raw` are
+taken as the stored first moment, as the analytic conditions define it.
+`lreadinit` is a start from macroscopic fields at equilibrium, not an exact
+restart: the RAW files hold neither the non-equilibrium part of the moments
+(the stress of the velocity gradients, the half-force terms) nor the wall
+ghosts and the phase-mass target of a running case, and a `vel` frame after
+step 0 holds `u + F/(2 rho)` (above), so a run started from the frames of
+another run does not continue it bit for bit (with a force, its stored velocity
+starts half a force step ahead); use `lrestart` and `output/restart.raw` for
+that ([`docs/RESTART.md`](docs/RESTART.md)). Until
+2026-12 (O10-B) the second-order moments kept the values of the analytic initial
+condition of the build (without `DOBENCHMARK` those of the two droplets of
+radius `radius`), unrelated to the fields read. The analytic initial condition
+still runs first, and its other fields (the auxiliary fields of the phase,
+zero) are kept.
 
 ### Periodic Boundary Conditions
 
@@ -547,13 +573,15 @@ Required parameters have no default and must be given in the input:
   (0 or positive);
 - with `REPULSIVE_FLUX`, `A_rep`, `cosOppT` and `q_th`;
 - without `DOBENCHMARK`, `radius` (positive): the size of the two droplets of
-  the generic initial condition. With two components it is required also with
-  `lreadinit = .true.`: the files do not hold the second-order moments, which
-  keep the values of the generic condition, and these contain the Laplace
-  pressure of its droplets, divided by `radius` (see below). With one component
-  and `lreadinit = .true.` it is optional. With `lrestart = .true.` it is
-  optional in every build: the restart file replaces every field the generic
-  condition sets (moments and `phi`, both buffers) before any of them is read.
+  the generic initial condition. With `lreadinit = .true.` or
+  `lrestart = .true.` it is optional in every build: the files of `lreadinit`
+  set `p*`, the velocity and `phi`, and the second-order moments are set from
+  the velocity read; the restart file replaces every field the generic
+  condition sets (moments and `phi`, both buffers). Nothing computed from
+  `radius` survives. (From O7 to O10-B, 2026-12, with two components `radius`
+  was required with `lreadinit` too, because the second-order moments of the
+  generic condition, which held the Laplace pressure of its droplets divided by
+  `radius`, were kept.)
 
 With `DOBENCHMARK`, `nsteps`, `lx`, `ly`, `lz` and `radius` take the defaults
 of the benchmark block of `LBFAST.f90` (`100`, `MYSIDE`, `MYSIDE/4`) when the

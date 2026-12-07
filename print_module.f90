@@ -1008,8 +1008,11 @@ contains
    ! Reads an initial state from rho.raw, u.raw, v.raw, w.raw and, with TWOCOMPONENT, phi.raw in
    ! the working directory (each lx*ly*lz 4-byte reals in Fortran order) into hfields components
    ! 1 to 4 and phifields component 1 of hfields_flip and phifields_flip (flop==1) or of the flop
-   ! arrays, then copies them to the other pair. Components 5 to 10 (second-order moments) are
-   ! not set here. With one rank read_init_serial reads the files, otherwise read_init_parallel.
+   ! arrays, sets components 5 to 10 (second-order moments) to the equilibrium of the velocity read
+   ! (equilibrium_second_moments), then copies them to the other pair. With one rank
+   ! read_init_serial reads the files, otherwise read_init_parallel. lreadinit is therefore a start
+   ! from macroscopic fields at equilibrium, not an exact restart: the files hold no
+   ! non-equilibrium part of the moments (README.md, lreadinit).
    subroutine driver_read_init_raw(iframe)
 
       implicit none
@@ -1032,6 +1035,14 @@ contains
         endif
       endif
       
+      ! the second-order moments of the fields read (until 2026-12, O10-B, they kept the values of
+      ! the analytic initial condition of the build, unrelated to the files)
+      if(flop==1)then
+        call equilibrium_second_moments(hfields_flip)
+      else
+        call equilibrium_second_moments(hfields_flop)
+      endif
+
       ! the phase field exists (is allocated) only with TWOCOMPONENT; an unallocated array must not
       ! be referenced (gfortran stops in this assignment, nvfortran skips it)
       if(flop==1)then
@@ -1048,6 +1059,39 @@ contains
 
 
    end subroutine driver_read_init_raw
+
+   ! Second-order moments at equilibrium on every owned node of the buffer hfields_s: the stored
+   ! moments 5-10 are the Hermite coefficients a2_ab = sum_l (c_la c_lb - cs^2 delta_ab) f_l, whose
+   ! equilibrium is u_a u_b (no p* term), computed from the stored components 2-4 (the velocity
+   ! as read, rounded to the storage kind). The halo is filled later by the exchanges.
+   subroutine equilibrium_second_moments(hfields_s)
+      implicit none
+      real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: hfields_s
+      integer :: ii,jj,kk,xblock,yblock,zblock,myblock
+      real(kind=db) :: u,v,w
+      do k=1,nz
+        zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
+        do j=1,ny
+          yblock=(j+2*TILE_DIMy-1)/TILE_DIMy
+          do i=1,nx
+            xblock=(i+2*TILE_DIMx-1)/TILE_DIMx
+            myblock=(xblock-1)+(yblock-1)*nxblock+(zblock-1)*nxyblock+1
+            ii=i-xblock*TILE_DIMx+2*TILE_DIMx
+            jj=j-yblock*TILE_DIMy+2*TILE_DIMy
+            kk=k-zblock*TILE_DIMz+2*TILE_DIMz
+            u=real(hfields_s(ii,jj,kk,2,myblock),kind=db)
+            v=real(hfields_s(ii,jj,kk,3,myblock),kind=db)
+            w=real(hfields_s(ii,jj,kk,4,myblock),kind=db)
+            hfields_s(ii,jj,kk,5,myblock)=real(u*u,kind=strdb)
+            hfields_s(ii,jj,kk,6,myblock)=real(v*v,kind=strdb)
+            hfields_s(ii,jj,kk,7,myblock)=real(w*w,kind=strdb)
+            hfields_s(ii,jj,kk,8,myblock)=real(u*v,kind=strdb)
+            hfields_s(ii,jj,kk,9,myblock)=real(u*w,kind=strdb)
+            hfields_s(ii,jj,kk,10,myblock)=real(v*w,kind=strdb)
+          enddo
+        enddo
+      enddo
+   end subroutine equilibrium_second_moments
    
    subroutine read_isfluid_serial(iframe)
 

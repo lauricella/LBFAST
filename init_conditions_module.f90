@@ -172,9 +172,14 @@ contains
                  rhophi_loc = 1.0_db
 #endif                
 #ifdef TWOCOMPONENT
-                ! Laplace pressure inside the droplets
-                tempphi2 = tempphi*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)
-				loc_press = loc_press + tempphi2
+                ! Laplace pressure inside the droplets. Only with radius > 0: a run that does not
+                ! need radius (lrestart, lreadinit, or a benchmark build, whose condition replaces
+                ! this one) may leave it at 0, and the division then gave Inf and 0/0 = NaN here,
+                ! discarded later but computed (and trapped by a floating-point exception mask).
+                if(radius>ZERO)then
+                  tempphi2 = tempphi*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)
+				  loc_press = loc_press + tempphi2
+                endif
 #endif
 				 
 			    ! crisp velocity: uniform inside each core (phi~1 region)
@@ -185,9 +190,21 @@ contains
                 hfields_flip(ii,jj,kk,2,myblock)=real(loc_u,kind=strdb)
                 hfields_flip(ii,jj,kk,3,myblock)=real(loc_v,kind=strdb) 
                 hfields_flip(ii,jj,kk,4,myblock)=real(loc_w,kind=strdb) 
-                hfields_flip(ii,jj,kk,5,myblock)=real(loc_u*loc_u+cssq*loc_press,kind=strdb)
-                hfields_flip(ii,jj,kk,6,myblock)=real(loc_v*loc_v+cssq*loc_press,kind=strdb)
-                hfields_flip(ii,jj,kk,7,myblock)=real(loc_w*loc_w+cssq*loc_press,kind=strdb)
+                ! Second-order moments at equilibrium. The stored moments 5-10 are the Hermite
+                ! coefficients a2_ab = sum_l (c_la c_lb - cs^2 delta_ab) f_l (lb_cuda_moments_module.f90),
+                ! whose equilibrium is u_a u_b, with no p* term: u u + cs^2 p* delta_ab is the raw
+                ! moment sum_l c_la c_lb f_l of the equilibrium, which the kernels never store. Until
+                ! 2026-12 (O10-A) 5-7 held u u + cs^2 p*, an isotropic non-equilibrium stress cs^2 p*
+                ! that decayed as (1 - omega)^n from the first step. u, v, w are taken as stored
+                ! (rounded to the storage kind), so the state is the equilibrium of the stored
+                ! velocity; the stored velocity is the first moment sum_l c_l f_l, to which the kernels
+                ! add the half force inside every step (README.md, "Initial state and stored moments").
+                loc_u=real(hfields_flip(ii,jj,kk,2,myblock),kind=db)
+                loc_v=real(hfields_flip(ii,jj,kk,3,myblock),kind=db)
+                loc_w=real(hfields_flip(ii,jj,kk,4,myblock),kind=db)
+                hfields_flip(ii,jj,kk,5,myblock)=real(loc_u*loc_u,kind=strdb)
+                hfields_flip(ii,jj,kk,6,myblock)=real(loc_v*loc_v,kind=strdb)
+                hfields_flip(ii,jj,kk,7,myblock)=real(loc_w*loc_w,kind=strdb)
                 hfields_flip(ii,jj,kk,8,myblock)=real(loc_u*loc_v,kind=strdb)
                 hfields_flip(ii,jj,kk,9,myblock)=real(loc_u*loc_w,kind=strdb)
                 hfields_flip(ii,jj,kk,10,myblock)=real(loc_v*loc_w,kind=strdb)                
