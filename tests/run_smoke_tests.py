@@ -180,6 +180,10 @@ REFUSALS = (
       "ERROR: input: 5 problem(s) in the input file, stop")),
     ("refusal_isfluid", {"lreadisfluid": ".true."}, (),
      ("ERROR: input: isfluid.raw (read with lreadisfluid = .true.) does not exist",)),
+    # a radius given but not positive (O13)
+    ("refusal_radius", {"radius": "-5.0"}, (),
+     ("ERROR: input: radius (fluid) is required and must be > 0 and finite",
+      "ERROR: input: 1 problem(s) in the input file, stop")),
     # a non-periodic axis in a build without INTERNAL_OBSTACLES (this case's build): no boundary
     # model, nothing would write the halo beyond the faces (O8a)
     ("refusal_nonperiodic", {"pbc_y": "0"}, (),
@@ -202,8 +206,8 @@ def check_refusals(case_dir, binary, input_name):
         missing = [line for line in lines if not any(row.startswith(line) for row in log)]
         if code == 0 or missing:
             raise RuntimeError("{}: status {}, missing lines {}".format(leg, code, missing))
-    return ("refusals of an incomplete input, of a missing isfluid.raw and of a non-periodic "
-            "axis without INTERNAL_OBSTACLES")
+    return ("refusals of an incomplete input, of a missing isfluid.raw, of a negative radius and "
+            "of a non-periodic axis without INTERNAL_OBSTACLES")
 
 
 def lreadinit_fields(size):
@@ -341,6 +345,50 @@ def set_input(text, **values):
     return text
 
 
+def check_no_fp_exception(log, what):
+    """nvfortran reports at STOP the IEEE flags that are signaling. The serial build has no MPI
+    library (whose initialization raises invalid and divide-by-zero), so any of these flags is raised
+    by LBFAST itself. Other compilers word the report differently; then nothing is checked."""
+    flags = sorted(set(re.findall(r"ieee_(invalid|divide_by_zero|overflow) is signaling",
+                                  log.read_text(errors="replace"))))
+    if flags:
+        raise RuntimeError("{}: IEEE {} signaling at the end of the run".format(what, ", ".join(flags)))
+
+
+# Refusals of radius in the benchmark builds (O13): LAPLACE needs it only when its droplet is the
+# initial state (a fresh run); LAMBTEST uses it in every run (the theoretical period of the final
+# comparison), so a restart without a valid radius is refused too, with the run directory unchanged.
+RADIUS_REFUSALS = {
+    "laplace_csf": (False, "ERROR: input: radius (fluid) must be > 0 and finite: it is the radius "
+                           "of the benchmark droplet of the initial state"),
+    "lamb_oscillation": (True, "ERROR: input: radius (fluid) must be > 0 and finite: it is the "
+                               "equivalent radius of the droplet of LAMBTEST"),
+}
+
+
+def check_radius_refusals(name, case_dir, binary, input_name, steps):
+    restart, line = RADIUS_REFUSALS[name]
+    text = (case_dir / input_name).read_text()
+    directory = case_dir / "radius_refusal"
+    if directory.exists():
+        shutil.rmtree(str(directory))
+    if restart:
+        shutil.copytree(str(case_dir / "restart_leg1"), str(directory))
+        deck = set_input(text, nsteps=steps, lrestart=".true.", radius="0.0")
+    else:
+        directory.mkdir()
+        deck = set_input(text, radius="0.0")
+    (directory / input_name).write_text(deck)
+    before = checksums(directory)
+    log = case_dir / "radius_refusal.log"
+    code = command([str(binary), input_name], directory, log)
+    found = any(row.startswith(line) for row in log.read_text(errors="replace").splitlines())
+    if code == 0 or not found or checksums(directory) != before:
+        raise RuntimeError("radius refusal: status {}, message {}, files unchanged {}".format(
+            code, found, checksums(directory) == before))
+    return "radius = 0 refused{}".format(" at a restart" if restart else " in a fresh run")
+
+
 def check_restart_split(name, case_dir, binary, input_name):
     n1, n2, data_name = SPLITS[name]
     text = (case_dir / input_name).read_text()
@@ -358,10 +406,17 @@ def check_restart_split(name, case_dir, binary, input_name):
             # radius is not required at a restart: the file replaces every field that the
             # generic initial condition computes from it (O7), so LEG2 runs without it
             leg_text = remove_input(leg_text, "radius")
+        if leg == "restart_leg2" and name == "laplace_csf":
+            # nor in a benchmark build whose diagnostics do not use it (O13): the sphere of the
+            # initial condition is replaced by the file, and LEG2 with radius = 0 must neither
+            # divide by it nor change anything
+            leg_text = set_input(leg_text, radius="0.0")
         (directory / input_name).write_text(leg_text)
         code = command([str(binary), input_name], directory, directory / "run.log")
         if code:
             raise RuntimeError("restart split: {} exited with status {}".format(leg, code))
+        if leg == "restart_leg2" and name == "laplace_csf":
+            check_no_fp_exception(directory / "run.log", "restart split: LEG2 with radius = 0")
     for directory in (case_dir, case_dir / "restart_leg1", case_dir / "restart_leg2"):
         if (directory / "output" / "restart.raw.tmp").exists():
             raise RuntimeError("restart split: restart.raw.tmp left in " + str(directory))
@@ -382,6 +437,10 @@ def check_restart_split(name, case_dir, binary, input_name):
     detail = "restart split {}+{} identical ({})".format(n1, n2, " ".join(names))
     if name == "generic_no_benchmark":
         detail += ", LEG2 without radius"
+    if name == "laplace_csf":
+        detail += ", LEG2 with radius = 0 (no division by zero)"
+    if name in RADIUS_REFUSALS:
+        detail += ", " + check_radius_refusals(name, case_dir, binary, input_name, n2)
     if name == "taylor_green":
         directory = case_dir / "restart_refusal"
         if directory.exists():
