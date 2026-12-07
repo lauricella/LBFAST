@@ -124,7 +124,10 @@ CMake writes the chosen values, in the layout of the user block, to
 enclosed in `#ifndef LBFAST_CMAKE_CONFIG ... #else #include "lbfast_config.h"
 #endif`, and these builds define `LBFAST_CMAKE_CONFIG`. The derived macros
 that follow the block (for instance `LAPLACE` selecting `TWOCOMPONENT`, or
-`FUSED_MOMENTS`) are applied in both modes.
+`FUSED_MOMENTS`) are applied in both modes, and so are its checks: with
+`TWOCOMPONENT=OFF`, `CSF` and `DENSRATIO` must be `OFF` too, as in the example
+above, or the build stops with the `#error` of `defines.h` that names the macro
+(`TAYLORGREEN=ON` and `POISEUILLE=ON` switch them off themselves).
 
 The macros not given on the command line take their value from `defines.h`
 when the build directory is configured for the first time. Later edits of
