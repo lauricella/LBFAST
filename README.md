@@ -455,7 +455,15 @@ the face plane of every node of the first fluid plane, on all its rows along a
 periodic transverse axis (until 2026-12 the rows on the transverse boundaries
 of a periodic axis were skipped, and kept the no-slip links of the wall there:
 O8b, B2); the zero-gradient copy of `phi` covers the same rows of the face
-plane. Known limitation (O12, 2026-12, not corrected): at a node next to two
+plane. On the first fluid plane of a face,
+each population arriving from the face plane is replaced by the equilibrium of
+the face state (`p*` and velocity, imposed or copied by the type) plus the
+relaxed non-equilibrium part of the node, `Pi_neq = a2 - u u` of its stored
+Hermite moments, and every change of a population changes the moments by
+`f (1, c, c c - cs^2 I)`. Until 2026-12 (O10-C) the condition took
+`Pi_neq = a2 - cs^2 p* I - u u` (raw-moment convention) and removed the wall
+populations with `f c c` from `a2`, leaving `- cs^2 f` on its diagonal for every
+replaced link. Known limitation (O12, 2026-12, not corrected): at a node next to two
 non-periodic faces (an edge of the domain) both face conditions replace all the
 links from solid nodes, so the replacement is applied twice, and next to a wall
 of the geometry (`isfluid.raw`) the open condition also replaces the links from
