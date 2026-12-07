@@ -782,10 +782,24 @@ contains
        call input_error('A_rep, cosOppT and q_th (fluid) are required with REPULSIVE_FLUX')
 #endif
 #ifndef DOBENCHMARK
-      ! the generic initial condition (initial_conditions_all): two droplets of radius `radius`
+      ! The generic initial condition (initial_conditions_all: two droplets of radius `radius`)
+      ! runs in every build without DOBENCHMARK, also with lreadinit, before the files are read.
+      ! The files set p*, u, v, w and phi; the second-order moments (hfields 5 to 10) keep the
+      ! values of the generic condition (driver_read_init_raw). With two components these values
+      ! hold the Laplace pressure of the droplets, p* = phi 2 sigma/(radius rho cs^2), a division
+      ! by radius, so radius is required with lreadinit too (without it the moments were infinite
+      ! and the run NaN). With one component radius only shapes the velocity of the two spheres,
+      ! whose u*u stays in the second-order moment and is finite for any finite radius (0, the
+      ! initial value, included): with lreadinit it is not required.
+#ifdef TWOCOMPONENT
+      if(.not.(radius>ZERO))call input_error( &
+       'radius (fluid) is required and must be > 0: it is the size of the two droplets of the '// &
+       'generic initial condition, whose second-order moments are kept also with lreadinit')
+#else
       if(.not.lreadinit .and. .not.(radius>ZERO))call input_error( &
        'radius (fluid) is required and must be > 0: it is the size of the two droplets of the '// &
        'generic initial condition (no DOBENCHMARK, lreadinit = .false.)')
+#endif
 #endif
       if(ninput_errors>0)then
         if(myrank==0)then

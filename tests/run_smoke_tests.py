@@ -180,6 +180,11 @@ REFUSALS = (
       "ERROR: input: 5 problem(s) in the input file, stop")),
     ("refusal_isfluid", {"lreadisfluid": ".true."}, (),
      ("ERROR: input: isfluid.raw (read with lreadisfluid = .true.) does not exist",)),
+    # two components: radius is required also with lreadinit, since the second-order moments of
+    # the generic condition (a division by radius) are kept after the files are read
+    ("refusal_lreadinit_radius", {"lreadinit": ".true."}, ("radius",),
+     ("ERROR: input: radius (fluid) is required and must be > 0",
+      "ERROR: input: 1 problem(s) in the input file, stop")),
 )
 
 
@@ -196,7 +201,47 @@ def check_refusals(case_dir, binary, input_name):
         missing = [line for line in lines if not any(row.startswith(line) for row in log)]
         if code == 0 or missing:
             raise RuntimeError("{}: status {}, missing lines {}".format(leg, code, missing))
-    return "refusals of an incomplete input and of a missing isfluid.raw"
+    return ("refusals of an incomplete input, of a missing isfluid.raw and of lreadinit "
+            "without radius")
+
+
+def check_lreadinit(case_dir, binary, input_name):
+    """The same case started from RAW files (lreadinit = .true., radius given): p* = 0, the
+    fluid at rest and a sphere of phi of radius 8 at the centre of the grid of the input. The
+    run must end with status 0, every frame must be finite, and frame 0 of phi (PRINTPHI) must
+    be phi.raw itself. With radius absent the run was NaN from frame 1 (O7)."""
+    text = (case_dir / input_name).read_text()
+    size = [int(re.search(r"(?im)^[ \t]*{}[ \t]*=[ \t]*(\d+)".format(name), text).group(1))
+            for name in ("lx", "ly", "lz")]
+    directory = case_dir / "lreadinit"
+    if directory.exists():
+        shutil.rmtree(str(directory))
+    directory.mkdir()
+    (directory / input_name).write_text(set_input(text, lreadinit=".true."))
+    phi = array("f")
+    for k in range(1, size[2] + 1):
+        for j in range(1, size[1] + 1):
+            for i in range(1, size[0] + 1):
+                distance = math.sqrt((i - size[0] / 2.0) ** 2 + (j - size[1] / 2.0) ** 2 +
+                                     (k - size[2] / 2.0) ** 2)
+                phi.append(0.5 + 0.5 * math.tanh(2.0 * (8.0 - distance) / 4.0))
+    zero = array("f", bytes(4 * len(phi)))
+    for name, values in (("rho.raw", zero), ("u.raw", zero), ("v.raw", zero), ("w.raw", zero),
+                         ("phi.raw", phi)):
+        (directory / name).write_bytes(values.tobytes())
+    code = command([str(binary), input_name], directory, directory / "run.log")
+    if code:
+        raise RuntimeError("lreadinit: status {}".format(code))
+    frames = sorted((directory / "output").glob("out_*.raw"))
+    phi_frames = sorted((directory / "output").glob("out_rho_*.raw"))
+    if len(phi_frames) < 2:
+        raise RuntimeError("lreadinit: fewer than two frames of phi")
+    for path in frames:
+        if not all(math.isfinite(value) for value in raw_values(path)):
+            raise RuntimeError("lreadinit: non-finite value in " + path.name)
+    if phi_frames[0].read_bytes() != phi.tobytes():
+        raise RuntimeError("lreadinit: frame 0 of phi differs from phi.raw")
+    return "lreadinit with radius: {} finite frames, frame 0 = phi.raw".format(len(frames))
 
 
 CASES = (
@@ -392,6 +437,7 @@ def main():
                     detail += "; " + check_restart_split(name, case_dir, binary, input_name)
                 if macro is None:
                     detail += "; " + check_refusals(case_dir, binary, input_name)
+                    detail += "; " + check_lreadinit(case_dir, binary, input_name)
                 status = "PASS"
             except Exception as error:
                 detail = str(error)
