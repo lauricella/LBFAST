@@ -359,11 +359,19 @@ required filenames are:
 
 | File | Field |
 |---|---|
-| `rho.raw` | Density field. |
+| `rho.raw` | `p*`, the zeroth moment (pressure-like variable, the quantity of the `rho` output frames of one-component runs), not the density. |
 | `u.raw` | Velocity component along `x`. |
 | `v.raw` | Velocity component along `y`. |
 | `w.raw` | Velocity component along `z`. |
 | `phi.raw` | Phase-field variable, required only for two-component simulations. |
+
+The files set `p*`, the velocity and `phi` only. The initial condition of the
+build runs first (without `DOBENCHMARK` the generic one, with `DOBENCHMARK` that
+of the benchmark), and the second-order moments keep its values: they are not
+those of the fields read. Without `DOBENCHMARK` they come from the two droplets
+of radius `radius`; with two components they include the droplets' Laplace
+pressure, so `radius` is required (see
+[Required Parameters, Defaults and Checks](#required-parameters-defaults-and-checks)).
 
 ### Periodic Boundary Conditions
 
@@ -498,8 +506,12 @@ Required parameters have no default and must be given in the input:
 - with two components, `visc2`, `tau_diff`, `width` (positive) and `sigma`
   (0 or positive);
 - with `REPULSIVE_FLUX`, `A_rep`, `cosOppT` and `q_th`;
-- without `DOBENCHMARK` and with `lreadinit = .false.`, `radius` (positive): the
-  size of the two droplets of the generic initial condition.
+- without `DOBENCHMARK`, `radius` (positive): the size of the two droplets of
+  the generic initial condition. With two components it is required also with
+  `lreadinit = .true.`: the files do not hold the second-order moments, which
+  keep the values of the generic condition, and these contain the Laplace
+  pressure of its droplets, divided by `radius` (see below). With one component
+  and `lreadinit = .true.` it is optional.
 
 With `DOBENCHMARK`, `nsteps`, `lx`, `ly`, `lz` and `radius` take the defaults
 of the benchmark block of `LBFAST.f90` (`100`, `MYSIDE`, `MYSIDE/4`) when the
