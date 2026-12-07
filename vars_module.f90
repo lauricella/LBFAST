@@ -1512,12 +1512,15 @@ contains
 
  end function fcut_tanh
 
-! .true. if x is a number, positive and finite: NaN fails both comparisons, +Inf the second (the
-! input checks of a length, check_input, O13).
+! .true. if x is a number, positive and finite (the input checks of a length, check_input, O13). The
+! class is tested first, with ieee_is_finite, which raises no exception: an ordered comparison with a
+! NaN raises the IEEE invalid flag, and an input NaN that no computation uses must not raise it.
 pure logical function positive_finite(x)
+   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
    real(kind=db), intent(in) :: x
-   positive_finite = x > ZERO .and. x <= huge(x)
+   positive_finite = .false.
+   if(ieee_is_finite(x))positive_finite = x > ZERO
 end function positive_finite
 
 ! Remainder of n/m in [0, m) for m > 0, as the intrinsic modulo; callable from device code.
