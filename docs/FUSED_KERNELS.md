@@ -255,24 +255,38 @@ lap phi = (2/cs^2) sum_{i/=0} w_i (phi(x+c_i) - phi(x)),
 with the weights grouped by link length, in the arithmetic kind `db`, and then
 stored in the storage kind. It is the same operator as the earlier form
 `(2/cs^2) (phi(x) (w_0 - 1) + sum_{i/=0} w_i phi(x+c_i))`, with the same
-stencil, weights and order, but rounded differently: the link form is exactly
-zero for a uniform `phi` in every precision, and in single precision the sum of
-the Laplacian over the nodes has no systematic bias, while the earlier form
-left a rounding residual of 1 to 4 ulp for a uniform field and a positive bias
-of the node sum that grew linearly in time. Two-component results therefore
-differ from those of the earlier form. In double precision the difference
-starts at the rounding level and grows quickly in the core of a drop, where
-the normal of the CSF model is computed from a gradient at the scale of its
-regularization (the place where it starts was measured; that this is the
-mechanism is an inference): about `1e-5` in `phi` after 4000 steps of a static
-drop, while the benchmark metrics change by at most `1e-5` relative. In single precision it
-is larger, where the bias of the earlier form accumulated. Neither form conserves the phase mass
-exactly: the phase update is in advective form, and it changes `sum phi` by
-`sum phi div_h u` per update, with `div_h` the discrete divergence of the
-velocity (diffusion and sharpening conserve it to rounding). A restart file
-written with the earlier form is read and continued normally (the format is
-unchanged), but the continuation follows the new arithmetic, so it is not the
-trajectory of the earlier code bit for bit.
+stencil, weights and order, rounded differently. The same expression is used
+in single and double precision. What the link form does and does not do:
+
+- It improves the arithmetic of the operator: a sum of differences is exactly
+  zero for a uniform `phi` in every precision, where the earlier form left a
+  rounding residual of 1 to 4 ulp.
+- In single precision it removes the systematic positive bias of the node sum
+  of the Laplacian, which grew linearly in time with the earlier form (100 to
+  3000 times smaller in the tests).
+- It does not make the phase update conservative. The update is in advective
+  form and changes `sum phi` by `sum phi div_h u` per update, with `div_h` the
+  discrete divergence of the velocity, with either form of the Laplacian
+  (diffusion and sharpening conserve `sum phi` to rounding).
+- It does not remove the stagnation of single-precision storage: an increment
+  of `phi` below half an ulp of the stored value is lost in the update itself,
+  whatever the Laplacian (43 to 62 % of the updates in the drop and bubble
+  tests), and a long single-precision run can stop changing `sum phi` while the
+  double-precision run goes on.
+- It changes the numerical trajectory of every two-component run, also in
+  double precision. There the difference starts at the rounding level and
+  grows quickly in the core of a drop, where the normal of the CSF model is
+  computed from a gradient at the scale of its regularization (the place where
+  it starts was measured; that this is the mechanism is an inference): about
+  `1e-5` in `phi` after 4000 steps of a static drop, while the benchmark
+  metrics change by at most `1e-5` relative. In single precision the
+  difference is larger, where the bias of the earlier form accumulated.
+
+A restart file written with the earlier form has the same format and the same
+build bits: the new code reads it, reports the restart exact, and continues it
+with the new arithmetic, so the continuation is not the trajectory of the
+earlier code bit for bit ([`RESTART.md`](RESTART.md), section 2, "Across code
+versions").
 
 These kernels now use the thread organization of the fused kernels: one thread
 per interior node of an `8 x 8 x 8` tile. Each thread loads up to two of the
