@@ -100,3 +100,31 @@ O12 work area computes, from the last frame (`out_rho` = `p*`, `p = cs^2 p*`):
   of the imposed drop over `lz - 1`;
 - inlet channel: `Q/w_in` (the mass balance of the inlet), the flux of every plane against `Q` (mass
   conservation), `G` against the gradient that the measured flux needs.
+
+## 6. Measured (2026-12-08; D3Q27 `HIGHORDER`, FP64, 16x8x32 and refinements of the same shape)
+
+| deck | before O12 | O12 |
+|---|---|---|
+| inlet channel: `Q/w_in` | 1.0115 | 0.9981 |
+| inlet channel: `G` against the gradient of the measured flux | 1.0025 | 1.0025 |
+| core balance `Q/Q_th(G)`, every steady deck | 0.998-1.001 | 0.998-1.001 |
+| pressure channel 16x8x32: `L_eff/(lz-1)` | 0.629 | 0.870 |
+
+Pressure channel in diffusive scaling (the Reynolds number `Q W/nu` constant, 0.6-0.7: the drop divided
+by 4 and the steps multiplied by 4 at each doubling; steady: the frames at half and full time agree to
+1e-5):
+
+| `L_eff/(lz-1)` | 16x8x32 | 32x8x64 | 64x8x128 | 128x8x256 |
+|---|---|---|---|---|
+| before O12 | 0.629 | 0.685 | 0.739 | 0.771 |
+| O12 | 0.870 | 0.829 | 0.813 | 0.806 |
+
+Both converge to about 0.80. The difference that refinement removes came from the edge rows (before
+O12 they took the imposed pressure on the links of the side walls). The difference that remains does
+not depend on the resolution: about 0.2 channel widths per face (the core gradient is steeper than
+the imposed drop over the face distance, and the jumps at the faces are -0.13 and -0.11 of the drop at
+the inlet and the outlet). It is a property of the pressure face, which imposes `p*` on the rebuilt
+populations with the velocity of the node, at the corner with the wall; it is not a property of the
+ownership of the links. For a pressure-driven channel the imposed drop is therefore not the drop of a
+developed Poiseuille flow over the face distance: measure the gradient in the core, or use a velocity
+inlet (mass balance within 0.2 %).
