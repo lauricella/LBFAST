@@ -110,6 +110,7 @@ Detailed build and validation guides are available in the `docs` directory:
 | [`RELEASE_NOTES_v1.0.2.md`](docs/RELEASE_NOTES_v1.0.2.md) | Technical summary of changes in `v1.0.2` relative to `v1.0.1`, including upgrade notes, validation status, and the release checklist. |
 | [`CMAKE.md`](docs/CMAKE.md) | Alternative CMake build: options and their `make` equivalents, compile-time macros from `defines.h` or from cache variables, presets and `compile_cmake.sh` for the 24-executable matrix, and the shared `lbfast_build.mk` and automatic check that keep CMake and the `Makefile` in step. |
 | [`COMPILE_SCRIPT.md`](docs/COMPILE_SCRIPT.md) | Requirements and operation of `compile.sh`, including the 24 generated lattice/precision executables, filename conventions, macro transitions, and recovery after an interrupted build. |
+| [`OPEN_BOUNDARIES.md`](docs/OPEN_BOUNDARIES.md) | Open faces (`openbc = 1`): the rebuilt populations, the ownership of the missing populations by the boundaries of their upwind node (edge lines, vertices, walls and obstacles next to open faces), the admitted and refused combinations, the zero-gradient closure of the phase field, and the balances of the channel decks with their normalization. |
 | [`PHASE_WALLS.md`](docs/PHASE_WALLS.md) | Phase field at walls: face-wall wetting closure (ASTER-LB wetting law, wall-flux closure, CSF normal ghost; qualified for the planar channel), start-up geometry check, phase-mass correction (`llagrange`) and `phase_mass.dat`, admission limits, verification, contact angles on ASTER-LB's sessile-drop deck, and the measured limits of edges, corners and internal obstacles. |
 | [`CSF_LAPLACE_VALIDATION.md`](docs/CSF_LAPLACE_VALIDATION.md) | Geometric continuum-surface-force formulation, static Laplace-pressure validation, effective surface tension, radius sweep, and reproduction instructions. |
 | [`CAPILLARY_WAVE_VALIDATION.md`](docs/CAPILLARY_WAVE_VALIDATION.md) | Planar capillary-wave configuration, theoretical frequency, phase-field kinematic and force-projection checks, automated run, and numerical result. |
@@ -477,28 +478,66 @@ defined; with `openbc = 0` these faces are no-slip walls. At start-up the code
 stops with an error if `openbc` is not `0` or `1`, or if `openbc = 1` is used
 with `BOUNCE_BACK`: the open boundaries replace the populations of the
 regularized wall, which bounce-back does not create. With `openbc = 1`, rank 0
-prints the condition applied on each face. The condition acts on the links from
-the face plane of every node of the first fluid plane, on all its rows along a
-periodic transverse axis (until 2026-12 the rows on the transverse boundaries
-of a periodic axis were skipped, and kept the no-slip links of the wall there:
-O8b, B2); the zero-gradient copy of `phi` covers the same rows of the face
-plane. On the first fluid plane of a face,
-each population arriving from the face plane is replaced by the equilibrium of
-the face state (`p*` and velocity, imposed or copied by the type) plus the
-relaxed non-equilibrium part of the node, `Pi_neq = a2 - u u` of its stored
-Hermite moments, and every change of a population changes the moments by
-`f (1, c, c c - cs^2 I)`. Until 2026-12 (O10-C) the condition took
-`Pi_neq = a2 - cs^2 p* I - u u` (raw-moment convention) and removed the wall
-populations with `f c c` from `a2`, leaving `- cs^2 f` on its diagonal for every
-replaced link. Known limitation (O12, 2026-12, not corrected): at a node next to two
-non-periodic faces (an edge of the domain) both face conditions replace all the
-links from solid nodes, so the replacement is applied twice, and next to a wall
-of the geometry (`isfluid.raw`) the open condition also replaces the links from
-that wall. Open faces are qualified for a single non-periodic axis whose
-transverse axes are periodic (uniform stream: exact velocity; velocity inlet within about
-1 % of the imposed value); channels with walls along a transverse axis and
-domains with two or three non-periodic axes are not (two open axes with
-zero-gradient faces can diverge).
+prints the condition applied on each face.
+
+On the first fluid plane of a face, a population is missing when the node it
+comes from, `y = x - c`, is solid. Since 2026-12 (O12) every missing population
+is rebuilt exactly once, with the condition of the boundaries that `y` belongs
+to: the face planes of the box that `y` lies on (one face; two on an edge line;
+three at a vertex) and the geometry, if `isfluid.raw` marks `y` solid (also on a
+face plane). The rule, by owners of the link:
+
+| owners of the link | closure of the link |
+|---|---|
+| one face | the condition of that face, as before 2026-12 |
+| a material wall among them (the geometry, at rest, or a velocity face whose velocity has no normal component, at rest or moving) | the wall holds on its whole surface, edge lines and vertices included: `p*` of the node (as on the walls of `openbc = 0`) and the wall velocity; at rest the wall population of the regularized wall stays |
+| open faces only (pressure, zero gradient, velocity faces with a normal component) | the union of their prescriptions: the imposed `p*` of a pressure face, the imposed velocity of a velocity face, the node's own `p*` and velocity otherwise |
+
+The rebuilt population is the equilibrium of the closure's `p*` and velocity plus
+the relaxed non-equilibrium part of the node, `Pi_neq = a2 - u u` of its stored
+Hermite moments (O10-C), and every change of a population changes the moments
+by `f (1, c, c c - cs^2 I)`; a population owned only by a wall or an obstacle is
+never replaced by an open condition. The result depends only on the set of
+owners, not on the order of the faces nor on the decomposition. Combinations
+without a well-defined closure are refused at start-up, before the time loop,
+with one `ERROR: input:` line per combination and exit code 6, when the run has
+a missing link that they own (no priority between the axes is introduced):
+
+| boundaries meeting at an edge or a vertex | |
+|---|---|
+| a wall and an open face (an inlet, an outlet, a pressure face), e.g. a channel with side walls | admitted: the wall holds on the edge |
+| walls with the same velocity (at rest) | admitted |
+| two walls with different velocities (a moving lid against a wall at rest, two lids) | refused (a singular corner) |
+| two open faces with compatible prescriptions (an inlet and a zero-gradient outlet, a pressure face and an inlet, two inlets with the same velocity, two pressure faces with the same `p*`) | admitted: the union |
+| two inlets with different velocities, two pressure faces with different `p*` | refused |
+
+For `phi`, every face of `openbc = 1` is a zero-gradient face: the nodes of a
+face plane take the value of the fluid node along the inward normal, a node on
+an edge line or at a vertex the value of the fluid node along the sum of the
+inward normals of its faces (the only value with a zero normal gradient on each
+face), and a node that the geometry marks solid keeps the contact-angle ghost
+of the wall. A velocity face without normal velocity is therefore a wall for the
+moments and a neutral (90 degrees) wall for `phi`: `wettab_r` other than 90
+with such a face is refused at start-up; a wall of `isfluid.raw` takes
+`wettab_r` next to open faces too. Until 2026-12 (O12) every face condition
+replaced all the missing links of the nodes of its first fluid plane: at an edge
+between two non-periodic faces the links were replaced twice (two open axes
+diverged), and next to a wall the open condition replaced the links of the
+wall; the edge lines of `phi` kept the contact-angle ghost and the face planes
+copied over the ghosts of the geometry.
+
+Qualified (2026-12, O8, O10-C, O12): one or more non-periodic axes, with
+transverse axes periodic or bounded by walls; edge lines and vertices between
+open faces and walls; obstacles touching the first fluid plane; one and two
+components; D3Q15, D3Q19, D3Q27 (with and without `HIGHORDER`); 8- and 4-byte
+reals and `MIXEDPRC` with `STRPRC 2`; decompositions that cut the faces, edges
+and vertices; exact restart. Two limits remain: the rebuilt populations carry no
+body-force term (the walls of `openbc = 0` neither: with a body force the wall
+behaves as moving at `-F/2` in the velocity convention of the fluid nodes, an
+open item); and the pressure of a pressure face is imposed on the rebuilt
+populations, not on the node, so the pressure gradient of a channel differs
+from the imposed drop over the length between the face planes (see
+`docs/OPEN_BOUNDARIES.md`).
 
 ### 2D Plane Output
 
