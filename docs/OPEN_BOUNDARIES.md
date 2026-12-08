@@ -42,10 +42,12 @@ only on the set of owners:
 Every missing population is rebuilt exactly once (by the first owning face in the order of the loops,
 which does not change the value), a population owned only by a wall or an obstacle is never replaced by
 an open condition, and the result does not depend on the order of the faces nor on the decomposition.
-The faces need one byte per node of their planes (the geometry of the face plane, halo rows included:
-`(max(nx,ny,nz)+2)^2 x 6` bytes per rank) and a table of 128 closure classes; nothing is stored per
-volume node, no population is stored, and the bulk kernels and the regularized wall are not changed.
-Runs with `openbc = 0` do not reach this code.
+The faces need two bytes per node of their planes, halo rows included (`2 (max(nx,ny,nz)+2)^2 x 6`
+bytes per rank): the geometry of the face plane, and a flag of the nodes of the first fluid plane whose
+missing links all belong to their own face alone, which take the loop of a single face (the condition of
+the face, its state computed once per node) instead of the per-link closure; and a table of 128 closure
+classes. Nothing is stored per volume node, no population is stored, and the bulk kernels and the
+regularized wall are not changed. Runs with `openbc = 0` do not reach this code.
 
 Before O12 each face loop replaced every missing population of the nodes of its first fluid plane: at
 an edge between two non-periodic faces the populations were replaced twice (`W + O^1 + O^2 - 2 W`), so

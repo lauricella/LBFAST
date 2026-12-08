@@ -53,6 +53,11 @@ module bcs3D
    !   velocity faces); ob_utype, ob_u: 1 imposed velocity ob_u, 0 velocity of the node.
    integer, dimension(6) :: ob_plane=-100
    integer(kind=1), allocatable, dimension(:,:,:) :: fgeo
+   ! ffast(:,:,f): 1 where the fluid node of the first fluid plane of face f at these transverse
+   !   indices has only links of face f alone among its missing links from the face plane, and no
+   !   missing link from another face plane (no edge line, no geometry on the face plane next to it):
+   !   the face loop then needs one comparison per link (setup_link_ownership)
+   integer(kind=1), allocatable, dimension(:,:,:) :: ffast
    integer, dimension(0:127) :: ob_owner=0,ob_ptype=0,ob_utype=0
    real(kind=db), dimension(0:127) :: ob_p=ZERO
    real(kind=db), dimension(3,0:127) :: ob_u=ZERO
@@ -72,8 +77,9 @@ contains
       if(allocated(fgeo))deallocate(fgeo)
 #ifdef INTERNAL_OBSTACLES
       if(openbc==1)then
-        allocate(fgeo(0:nmax+1,0:nmax+1,6))
+        allocate(fgeo(0:nmax+1,0:nmax+1,6),ffast(0:nmax+1,0:nmax+1,6))
         fgeo=0_1
+        ffast=0_1
         if(pbc_x==0 .and. coords(1)==0)then
           do b=0,nz+1
             do a=0,ny+1
@@ -119,8 +125,9 @@ contains
         return
       endif
 #endif
-      allocate(fgeo(1,1,6))
+      allocate(fgeo(1,1,6),ffast(1,1,6))
       fgeo=0_1
+      ffast=0_1
    end subroutine record_face_geometry
 
    !***************************************************
@@ -297,18 +304,20 @@ contains
         call barrier_world
         call doerror(6)
       endif
-      !$acc enter data copyin(ob_owner,ob_ptype,ob_utype,ob_p,ob_u,fgeo)
+      !$acc enter data copyin(ob_owner,ob_ptype,ob_utype,ob_p,ob_u,fgeo,ffast)
 #endif
    end subroutine setup_link_ownership
 
    !***************************************************
    ! count_link_classes (O12): occ(icl) += the number of missing links of class icl at the fluid
-   ! nodes of the first fluid planes of the open faces held by this rank (host, start-up).
+   ! nodes of the first fluid planes of the open faces held by this rank, and ffast (host,
+   ! start-up).
    subroutine count_link_classes(occ)
       implicit none
       integer(kind=8), dimension(0:127), intent(inout) :: occ
       integer :: f,ix,iy,iz,l,iii,jjj,kkk,fy,geo,lo(3),hi(3)
       integer, dimension(6), parameter :: fnormal=(/1,1,2,2,3,3/)
+      logical :: lfast
       do f=1,6
         if(ob_plane(f)==-100)cycle
         lo=(/1,1,1/)
@@ -324,16 +333,32 @@ contains
           do iy=lo(2),hi(2)
             do ix=lo(1),hi(1)
               if(isfluid(ix,iy,iz)/=-1)cycle
+              lfast=.true.
               do l=1,nlinks
                 iii=ix-ex(l)
                 jjj=iy-ey(l)
                 kkk=iz-ez(l)
                 if(isfluid(iii,jjj,kkk)/=0)cycle
                 fy=link_face_bits(iii,jjj,kkk)
-                if(.not.btest(fy,f-1))cycle
+                if(.not.btest(fy,f-1))then
+                  ! from another face plane only (next to an edge): not a fast node
+                  if(fy/=0)lfast=.false.
+                  cycle
+                endif
                 geo=int(fgeo_at(f,iii,jjj,kkk))
+                if(fy/=ibset(0,f-1) .or. geo/=0)lfast=.false.
                 occ(fy+64*geo)=occ(fy+64*geo)+1_8
               enddo
+              if(lfast)then
+                select case(f)
+                case(1,2)
+                  ffast(iy,iz,f)=1_1
+                case(3,4)
+                  ffast(ix,iz,f)=1_1
+                case default
+                  ffast(ix,iy,f)=1_1
+                end select
+              endif
             enddo
           enddo
         enddo
@@ -894,6 +919,7 @@ contains
      ! the planes of the faces on this rank (ob_plane, copied to scalars for the kernels)
      real(kind=db) :: presf,uf,vf,wf,uuf
      integer :: fy,icl,ob1,ob2,ob3,ob4,ob5,ob6
+     logical :: lfast
 
 
 
@@ -1055,6 +1081,15 @@ contains
 			     omega_loc=omega
 #endif		
 				 uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
+				 lfast=ffast(j,k,1)==1_1
+				 if(lfast)then
+				   ! O12 fast path: every missing link of this node from the face plane is this face's own
+				   ! (setup_link_ownership): the loop of the code before O12, with one more test
+				   presstmp=presf
+				   utmp=uf
+				   vtmp=vf
+				   wtmp=wf
+				   uu=uuf
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -1062,40 +1097,7 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
-		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
-		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
-		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
-		           fy=0
-		           if(iii==ob1)fy=fy+1
-		           if(iii==ob2)fy=fy+2
-		           if(jjj==ob3)fy=fy+4
-		           if(jjj==ob4)fy=fy+8
-		           if(kkk==ob5)fy=fy+16
-		           if(kkk==ob6)fy=fy+32
-		           if(iand(fy,1)==0) cycle
-		           icl=fy+64*int(fgeo(jjj,kkk,1))
-		           if(ob_owner(icl)/=1) cycle
-		           if(icl==1)then
-		             ! a link of this face only: the face's state, as before O12
-		             presstmp=presf
-		             utmp=uf
-		             vtmp=vf
-		             wtmp=wf
-		             uu=uuf
-		           else
-		             ! a link shared with another face or the geometry: the closure of the class
-		             presstmp=press
-		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
-		             utmp=u
-		             vtmp=v
-		             wtmp=w
-		             if(ob_utype(icl)==1)then
-		               utmp=ob_u(1,icl)
-		               vtmp=ob_u(2,icl)
-		               wtmp=ob_u(3,icl)
-		             endif
-		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
-		           endif
+		           if(iii/=ob1) cycle
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -1176,6 +1178,129 @@ contains
                    opxz=opxz + fpost*dex(l)*dez(l)
                    opyz=opyz + fpost*dey(l)*dez(l)
                  enddo
+				 else
+				 !$acc loop seq
+				 do l=1,nlinks
+		           lopp=opp(l)
+		           iii=i+ex(lopp)
+		           jjj=j+ey(lopp)
+		           kkk=k+ez(lopp)
+		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		             ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		             ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		             ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		             fy=0
+		             if(iii==ob1)fy=fy+1
+		             if(iii==ob2)fy=fy+2
+		             if(jjj==ob3)fy=fy+4
+		             if(jjj==ob4)fy=fy+8
+		             if(kkk==ob5)fy=fy+16
+		             if(kkk==ob6)fy=fy+32
+		             if(iand(fy,1)==0) cycle
+		             icl=fy+64*int(fgeo(jjj,kkk,1))
+		             if(ob_owner(icl)/=1) cycle
+		             if(icl==1)then
+		               ! a link of this face only: the face's state, as before O12
+		               presstmp=presf
+		               utmp=uf
+		               vtmp=vf
+		               wtmp=wf
+		               uu=uuf
+		             else
+		               ! a link shared with another face or the geometry: the closure of the class
+		               presstmp=press
+		               if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		               utmp=u
+		               vtmp=v
+		               wtmp=w
+		               if(ob_utype(icl)==1)then
+		                 utmp=ob_u(1,icl)
+		                 vtmp=ob_u(2,icl)
+		                 wtmp=ob_u(3,icl)
+		               endif
+		               uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		             endif
+		           feq=p(l)*(press)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+                   !F_discr = p(l)*(dex(l)*forcex &
+                   ! + dey(l)*forcey &
+                   ! + dez(l)*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress - fpost
+		           ou=ou - fpost*dex(l)
+		           ov=ov - fpost*dey(l)
+		           ow=ow - fpost*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy - fpost*dex(l)*dey(l)
+                   opxz=opxz - fpost*dex(l)*dez(l)
+                   opyz=opyz - fpost*dey(l)*dez(l)	
+		           udotc=(utmp*dex(l) + vtmp*dey(l)+ wtmp*dez(l))*invcssq
+		           feq=p(l)*(presstmp + udotc+ HALF*udotc*udotc - uu)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+#if defined(HIGHORDER) && (LATTICE == 27)
+                     feq=feq+Minv_mrt(10,l)*utmp*utmp*vtmp + &
+                             Minv_mrt(11,l)*utmp*utmp*wtmp + &
+                             Minv_mrt(12,l)*utmp*vtmp*vtmp + &
+                             Minv_mrt(13,l)*utmp*wtmp*wtmp + &
+                             Minv_mrt(14,l)*vtmp*wtmp*wtmp + &
+                             Minv_mrt(15,l)*vtmp*vtmp*wtmp + &
+                             Minv_mrt(16,l)*utmp*vtmp*wtmp + &
+                             Minv_mrt(17,l)*utmp*utmp*vtmp*vtmp + &
+                             Minv_mrt(18,l)*utmp*utmp*wtmp*wtmp + &
+                             Minv_mrt(19,l)*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(20,l)*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(21,l)*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(22,l)*utmp*utmp*vtmp*wtmp + &
+                             Minv_mrt(23,l)*utmp*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(24,l)*utmp*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(25,l)*utmp*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(26,l)*utmp*utmp*vtmp*vtmp*wtmp*wtmp
+                     fneq1=fneq1+Minv_mrt(10,l)*(TWO*pxy*utmp + pxx*vtmp) + &
+                             Minv_mrt(11,l)*(TWO*pxz*utmp + pxx*wtmp) + &
+                             Minv_mrt(12,l)*(pyy*utmp + TWO*pxy*vtmp) + &
+                             Minv_mrt(13,l)*(pzz*utmp + TWO*pxz*wtmp)+ &
+                             Minv_mrt(14,l)*(pzz*vtmp + TWO*pyz*wtmp) + &
+                             Minv_mrt(15,l)*(TWO*pyz*vtmp + pyy*wtmp) + &
+                             Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
+                             Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
+                             Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
+                             Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
+                             Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
+                             Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
+                             Minv_mrt(23,l)*(pxx*vtmp*wtmp**TWO + TWO*pxy*utmp*wtmp**TWO + FOUR*pxz*utmp*vtmp*wtmp + &
+                                              TWO*pyz*utmp**TWO*wtmp + pzz*utmp**TWO*vtmp) + &
+                             Minv_mrt(24,l)*(pxx*vtmp**TWO*wtmp + FOUR*pxy*utmp*vtmp*wtmp + TWO*pxz*utmp*vtmp**TWO + &
+                                              pyy*utmp**TWO*wtmp + TWO*pyz*utmp**TWO*vtmp) + &
+                             Minv_mrt(25,l)*(TWO*pxy*vtmp*wtmp**TWO + TWO*pxz*vtmp**TWO*wtmp + pyy*utmp*wtmp**TWO + &
+                                              FOUR*pyz*utmp*vtmp*wtmp + pzz*utmp*vtmp**TWO) + &
+                             Minv_mrt(26,l)*(pxx*vtmp**TWO*wtmp**TWO + FOUR*pxy*utmp*vtmp*wtmp**TWO + FOUR*pxz*utmp*vtmp**TWO*wtmp + &
+                                              pyy*utmp**TWO*wtmp**TWO + FOUR*pyz*utmp**TWO*vtmp*wtmp + pzz*utmp**TWO*vtmp**TWO)
+#endif
+                   ! F_discr = p(l)*(((dex(l) - utmp) + udotc * dex(l))*forcex &
+                   ! + ((dey(l) - vtmp) + udotc * dey(l))*forcey &
+                   ! + ((dez(l) - wtmp) + udotc * dez(l))*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress + fpost
+		           ou=ou + fpost*dex(l)
+	       	       ov=ov + fpost*dey(l)
+		           ow=ow + fpost*dez(l)
+		           opxx=opxx + fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy + fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz + fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy + fpost*dex(l)*dey(l)
+                   opxz=opxz + fpost*dex(l)*dez(l)
+                   opyz=opyz + fpost*dey(l)*dez(l)
+                 enddo
+				 endif
                  
 	             hfields_out(ii,jj,kk,1,myblock)=real(opress,kind=strdb)
                  hfields_out(ii,jj,kk,2,myblock)=real(ou,kind=strdb)
@@ -1300,6 +1425,15 @@ contains
 			     omega_loc=omega
 #endif		
                  uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
+                 lfast=ffast(j,k,2)==1_1
+				 if(lfast)then
+				   ! O12 fast path: every missing link of this node from the face plane is this face's own
+				   ! (setup_link_ownership): the loop of the code before O12, with one more test
+				   presstmp=presf
+				   utmp=uf
+				   vtmp=vf
+				   wtmp=wf
+				   uu=uuf
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -1307,40 +1441,7 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
-		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
-		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
-		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
-		           fy=0
-		           if(iii==ob1)fy=fy+1
-		           if(iii==ob2)fy=fy+2
-		           if(jjj==ob3)fy=fy+4
-		           if(jjj==ob4)fy=fy+8
-		           if(kkk==ob5)fy=fy+16
-		           if(kkk==ob6)fy=fy+32
-		           if(iand(fy,2)==0) cycle
-		           icl=fy+64*int(fgeo(jjj,kkk,2))
-		           if(ob_owner(icl)/=2) cycle
-		           if(icl==2)then
-		             ! a link of this face only: the face's state, as before O12
-		             presstmp=presf
-		             utmp=uf
-		             vtmp=vf
-		             wtmp=wf
-		             uu=uuf
-		           else
-		             ! a link shared with another face or the geometry: the closure of the class
-		             presstmp=press
-		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
-		             utmp=u
-		             vtmp=v
-		             wtmp=w
-		             if(ob_utype(icl)==1)then
-		               utmp=ob_u(1,icl)
-		               vtmp=ob_u(2,icl)
-		               wtmp=ob_u(3,icl)
-		             endif
-		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
-		           endif
+		           if(iii/=ob2) cycle
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -1421,6 +1522,129 @@ contains
                    opxz=opxz + fpost*dex(l)*dez(l)
                    opyz=opyz + fpost*dey(l)*dez(l)
                  enddo
+				 else
+				 !$acc loop seq
+				 do l=1,nlinks
+		           lopp=opp(l)
+		           iii=i+ex(lopp)
+		           jjj=j+ey(lopp)
+		           kkk=k+ez(lopp)
+		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		             ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		             ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		             ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		             fy=0
+		             if(iii==ob1)fy=fy+1
+		             if(iii==ob2)fy=fy+2
+		             if(jjj==ob3)fy=fy+4
+		             if(jjj==ob4)fy=fy+8
+		             if(kkk==ob5)fy=fy+16
+		             if(kkk==ob6)fy=fy+32
+		             if(iand(fy,2)==0) cycle
+		             icl=fy+64*int(fgeo(jjj,kkk,2))
+		             if(ob_owner(icl)/=2) cycle
+		             if(icl==2)then
+		               ! a link of this face only: the face's state, as before O12
+		               presstmp=presf
+		               utmp=uf
+		               vtmp=vf
+		               wtmp=wf
+		               uu=uuf
+		             else
+		               ! a link shared with another face or the geometry: the closure of the class
+		               presstmp=press
+		               if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		               utmp=u
+		               vtmp=v
+		               wtmp=w
+		               if(ob_utype(icl)==1)then
+		                 utmp=ob_u(1,icl)
+		                 vtmp=ob_u(2,icl)
+		                 wtmp=ob_u(3,icl)
+		               endif
+		               uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		             endif
+		           feq=p(l)*(press)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+                   !F_discr = p(l)*(dex(l)*forcex &
+                   ! + dey(l)*forcey &
+                   ! + dez(l)*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress - fpost
+		           ou=ou - fpost*dex(l)
+		           ov=ov - fpost*dey(l)
+		           ow=ow - fpost*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy - fpost*dex(l)*dey(l)
+                   opxz=opxz - fpost*dex(l)*dez(l)
+                   opyz=opyz - fpost*dey(l)*dez(l)	
+		           udotc=(utmp*dex(l) + vtmp*dey(l)+ wtmp*dez(l))*invcssq
+		           feq=p(l)*(presstmp + udotc+ HALF*udotc*udotc - uu)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+#if defined(HIGHORDER) && (LATTICE == 27)
+                     feq=feq+Minv_mrt(10,l)*utmp*utmp*vtmp + &
+                             Minv_mrt(11,l)*utmp*utmp*wtmp + &
+                             Minv_mrt(12,l)*utmp*vtmp*vtmp + &
+                             Minv_mrt(13,l)*utmp*wtmp*wtmp + &
+                             Minv_mrt(14,l)*vtmp*wtmp*wtmp + &
+                             Minv_mrt(15,l)*vtmp*vtmp*wtmp + &
+                             Minv_mrt(16,l)*utmp*vtmp*wtmp + &
+                             Minv_mrt(17,l)*utmp*utmp*vtmp*vtmp + &
+                             Minv_mrt(18,l)*utmp*utmp*wtmp*wtmp + &
+                             Minv_mrt(19,l)*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(20,l)*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(21,l)*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(22,l)*utmp*utmp*vtmp*wtmp + &
+                             Minv_mrt(23,l)*utmp*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(24,l)*utmp*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(25,l)*utmp*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(26,l)*utmp*utmp*vtmp*vtmp*wtmp*wtmp
+                     fneq1=fneq1+Minv_mrt(10,l)*(TWO*pxy*utmp + pxx*vtmp) + &
+                             Minv_mrt(11,l)*(TWO*pxz*utmp + pxx*wtmp) + &
+                             Minv_mrt(12,l)*(pyy*utmp + TWO*pxy*vtmp) + &
+                             Minv_mrt(13,l)*(pzz*utmp + TWO*pxz*wtmp)+ &
+                             Minv_mrt(14,l)*(pzz*vtmp + TWO*pyz*wtmp) + &
+                             Minv_mrt(15,l)*(TWO*pyz*vtmp + pyy*wtmp) + &
+                             Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
+                             Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
+                             Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
+                             Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
+                             Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
+                             Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
+                             Minv_mrt(23,l)*(pxx*vtmp*wtmp**TWO + TWO*pxy*utmp*wtmp**TWO + FOUR*pxz*utmp*vtmp*wtmp + &
+                                              TWO*pyz*utmp**TWO*wtmp + pzz*utmp**TWO*vtmp) + &
+                             Minv_mrt(24,l)*(pxx*vtmp**TWO*wtmp + FOUR*pxy*utmp*vtmp*wtmp + TWO*pxz*utmp*vtmp**TWO + &
+                                              pyy*utmp**TWO*wtmp + TWO*pyz*utmp**TWO*vtmp) + &
+                             Minv_mrt(25,l)*(TWO*pxy*vtmp*wtmp**TWO + TWO*pxz*vtmp**TWO*wtmp + pyy*utmp*wtmp**TWO + &
+                                              FOUR*pyz*utmp*vtmp*wtmp + pzz*utmp*vtmp**TWO) + &
+                             Minv_mrt(26,l)*(pxx*vtmp**TWO*wtmp**TWO + FOUR*pxy*utmp*vtmp*wtmp**TWO + FOUR*pxz*utmp*vtmp**TWO*wtmp + &
+                                              pyy*utmp**TWO*wtmp**TWO + FOUR*pyz*utmp**TWO*vtmp*wtmp + pzz*utmp**TWO*vtmp**TWO)
+#endif
+                   ! F_discr = p(l)*(((dex(l) - utmp) + udotc * dex(l))*forcex &
+                   ! + ((dey(l) - vtmp) + udotc * dey(l))*forcey &
+                   ! + ((dez(l) - wtmp) + udotc * dez(l))*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress + fpost
+		           ou=ou + fpost*dex(l)
+	       	       ov=ov + fpost*dey(l)
+		           ow=ow + fpost*dez(l)
+		           opxx=opxx + fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy + fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz + fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy + fpost*dex(l)*dey(l)
+                   opxz=opxz + fpost*dex(l)*dez(l)
+                   opyz=opyz + fpost*dey(l)*dez(l)
+                 enddo
+				 endif
                  
 	              hfields_out(ii,jj,kk,1,myblock)=real(opress,kind=strdb)
                   hfields_out(ii,jj,kk,2,myblock)=real(ou,kind=strdb)
@@ -1547,6 +1771,15 @@ contains
 			     omega_loc=omega
 #endif		
                  uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
+                 lfast=ffast(i,k,3)==1_1
+				 if(lfast)then
+				   ! O12 fast path: every missing link of this node from the face plane is this face's own
+				   ! (setup_link_ownership): the loop of the code before O12, with one more test
+				   presstmp=presf
+				   utmp=uf
+				   vtmp=vf
+				   wtmp=wf
+				   uu=uuf
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -1554,40 +1787,7 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
-		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
-		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
-		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
-		           fy=0
-		           if(iii==ob1)fy=fy+1
-		           if(iii==ob2)fy=fy+2
-		           if(jjj==ob3)fy=fy+4
-		           if(jjj==ob4)fy=fy+8
-		           if(kkk==ob5)fy=fy+16
-		           if(kkk==ob6)fy=fy+32
-		           if(iand(fy,4)==0) cycle
-		           icl=fy+64*int(fgeo(iii,kkk,3))
-		           if(ob_owner(icl)/=3) cycle
-		           if(icl==4)then
-		             ! a link of this face only: the face's state, as before O12
-		             presstmp=presf
-		             utmp=uf
-		             vtmp=vf
-		             wtmp=wf
-		             uu=uuf
-		           else
-		             ! a link shared with another face or the geometry: the closure of the class
-		             presstmp=press
-		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
-		             utmp=u
-		             vtmp=v
-		             wtmp=w
-		             if(ob_utype(icl)==1)then
-		               utmp=ob_u(1,icl)
-		               vtmp=ob_u(2,icl)
-		               wtmp=ob_u(3,icl)
-		             endif
-		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
-		           endif
+		           if(jjj/=ob3) cycle
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -1668,6 +1868,129 @@ contains
                    opxz=opxz + fpost*dex(l)*dez(l)
                    opyz=opyz + fpost*dey(l)*dez(l)
                  enddo
+				 else
+				 !$acc loop seq
+				 do l=1,nlinks
+		           lopp=opp(l)
+		           iii=i+ex(lopp)
+		           jjj=j+ey(lopp)
+		           kkk=k+ez(lopp)
+		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		             ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		             ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		             ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		             fy=0
+		             if(iii==ob1)fy=fy+1
+		             if(iii==ob2)fy=fy+2
+		             if(jjj==ob3)fy=fy+4
+		             if(jjj==ob4)fy=fy+8
+		             if(kkk==ob5)fy=fy+16
+		             if(kkk==ob6)fy=fy+32
+		             if(iand(fy,4)==0) cycle
+		             icl=fy+64*int(fgeo(iii,kkk,3))
+		             if(ob_owner(icl)/=3) cycle
+		             if(icl==4)then
+		               ! a link of this face only: the face's state, as before O12
+		               presstmp=presf
+		               utmp=uf
+		               vtmp=vf
+		               wtmp=wf
+		               uu=uuf
+		             else
+		               ! a link shared with another face or the geometry: the closure of the class
+		               presstmp=press
+		               if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		               utmp=u
+		               vtmp=v
+		               wtmp=w
+		               if(ob_utype(icl)==1)then
+		                 utmp=ob_u(1,icl)
+		                 vtmp=ob_u(2,icl)
+		                 wtmp=ob_u(3,icl)
+		               endif
+		               uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		             endif
+		           feq=p(l)*(press)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+                   !F_discr = p(l)*(dex(l)*forcex &
+                   ! + dey(l)*forcey &
+                   ! + dez(l)*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress - fpost
+		           ou=ou - fpost*dex(l)
+		           ov=ov - fpost*dey(l)
+		           ow=ow - fpost*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy - fpost*dex(l)*dey(l)
+                   opxz=opxz - fpost*dex(l)*dez(l)
+                   opyz=opyz - fpost*dey(l)*dez(l)	
+		           udotc=(utmp*dex(l) + vtmp*dey(l)+ wtmp*dez(l))*invcssq
+		           feq=p(l)*(presstmp + udotc+ HALF*udotc*udotc - uu)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+#if defined(HIGHORDER) && (LATTICE == 27)
+                     feq=feq+Minv_mrt(10,l)*utmp*utmp*vtmp + &
+                             Minv_mrt(11,l)*utmp*utmp*wtmp + &
+                             Minv_mrt(12,l)*utmp*vtmp*vtmp + &
+                             Minv_mrt(13,l)*utmp*wtmp*wtmp + &
+                             Minv_mrt(14,l)*vtmp*wtmp*wtmp + &
+                             Minv_mrt(15,l)*vtmp*vtmp*wtmp + &
+                             Minv_mrt(16,l)*utmp*vtmp*wtmp + &
+                             Minv_mrt(17,l)*utmp*utmp*vtmp*vtmp + &
+                             Minv_mrt(18,l)*utmp*utmp*wtmp*wtmp + &
+                             Minv_mrt(19,l)*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(20,l)*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(21,l)*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(22,l)*utmp*utmp*vtmp*wtmp + &
+                             Minv_mrt(23,l)*utmp*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(24,l)*utmp*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(25,l)*utmp*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(26,l)*utmp*utmp*vtmp*vtmp*wtmp*wtmp
+                     fneq1=fneq1+Minv_mrt(10,l)*(TWO*pxy*utmp + pxx*vtmp) + &
+                             Minv_mrt(11,l)*(TWO*pxz*utmp + pxx*wtmp) + &
+                             Minv_mrt(12,l)*(pyy*utmp + TWO*pxy*vtmp) + &
+                             Minv_mrt(13,l)*(pzz*utmp + TWO*pxz*wtmp)+ &
+                             Minv_mrt(14,l)*(pzz*vtmp + TWO*pyz*wtmp) + &
+                             Minv_mrt(15,l)*(TWO*pyz*vtmp + pyy*wtmp) + &
+                             Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
+                             Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
+                             Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
+                             Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
+                             Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
+                             Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
+                             Minv_mrt(23,l)*(pxx*vtmp*wtmp**TWO + TWO*pxy*utmp*wtmp**TWO + FOUR*pxz*utmp*vtmp*wtmp + &
+                                              TWO*pyz*utmp**TWO*wtmp + pzz*utmp**TWO*vtmp) + &
+                             Minv_mrt(24,l)*(pxx*vtmp**TWO*wtmp + FOUR*pxy*utmp*vtmp*wtmp + TWO*pxz*utmp*vtmp**TWO + &
+                                              pyy*utmp**TWO*wtmp + TWO*pyz*utmp**TWO*vtmp) + &
+                             Minv_mrt(25,l)*(TWO*pxy*vtmp*wtmp**TWO + TWO*pxz*vtmp**TWO*wtmp + pyy*utmp*wtmp**TWO + &
+                                              FOUR*pyz*utmp*vtmp*wtmp + pzz*utmp*vtmp**TWO) + &
+                             Minv_mrt(26,l)*(pxx*vtmp**TWO*wtmp**TWO + FOUR*pxy*utmp*vtmp*wtmp**TWO + FOUR*pxz*utmp*vtmp**TWO*wtmp + &
+                                              pyy*utmp**TWO*wtmp**TWO + FOUR*pyz*utmp**TWO*vtmp*wtmp + pzz*utmp**TWO*vtmp**TWO)
+#endif
+                   ! F_discr = p(l)*(((dex(l) - utmp) + udotc * dex(l))*forcex &
+                   ! + ((dey(l) - vtmp) + udotc * dey(l))*forcey &
+                   ! + ((dez(l) - wtmp) + udotc * dez(l))*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress + fpost
+		           ou=ou + fpost*dex(l)
+	       	       ov=ov + fpost*dey(l)
+		           ow=ow + fpost*dez(l)
+		           opxx=opxx + fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy + fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz + fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy + fpost*dex(l)*dey(l)
+                   opxz=opxz + fpost*dex(l)*dez(l)
+                   opyz=opyz + fpost*dey(l)*dez(l)
+                 enddo
+				 endif
 
 	             hfields_out(ii,jj,kk,1,myblock)=real(opress,kind=strdb)
                  hfields_out(ii,jj,kk,2,myblock)=real(ou,kind=strdb)
@@ -1791,6 +2114,15 @@ contains
 			     omega_loc=omega
 #endif		
                  uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
+                 lfast=ffast(i,k,4)==1_1
+				 if(lfast)then
+				   ! O12 fast path: every missing link of this node from the face plane is this face's own
+				   ! (setup_link_ownership): the loop of the code before O12, with one more test
+				   presstmp=presf
+				   utmp=uf
+				   vtmp=vf
+				   wtmp=wf
+				   uu=uuf
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -1798,40 +2130,7 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
-		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
-		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
-		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
-		           fy=0
-		           if(iii==ob1)fy=fy+1
-		           if(iii==ob2)fy=fy+2
-		           if(jjj==ob3)fy=fy+4
-		           if(jjj==ob4)fy=fy+8
-		           if(kkk==ob5)fy=fy+16
-		           if(kkk==ob6)fy=fy+32
-		           if(iand(fy,8)==0) cycle
-		           icl=fy+64*int(fgeo(iii,kkk,4))
-		           if(ob_owner(icl)/=4) cycle
-		           if(icl==8)then
-		             ! a link of this face only: the face's state, as before O12
-		             presstmp=presf
-		             utmp=uf
-		             vtmp=vf
-		             wtmp=wf
-		             uu=uuf
-		           else
-		             ! a link shared with another face or the geometry: the closure of the class
-		             presstmp=press
-		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
-		             utmp=u
-		             vtmp=v
-		             wtmp=w
-		             if(ob_utype(icl)==1)then
-		               utmp=ob_u(1,icl)
-		               vtmp=ob_u(2,icl)
-		               wtmp=ob_u(3,icl)
-		             endif
-		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
-		           endif
+		           if(jjj/=ob4) cycle
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -1912,6 +2211,129 @@ contains
                    opxz=opxz + fpost*dex(l)*dez(l)
                    opyz=opyz + fpost*dey(l)*dez(l)
                  enddo
+				 else
+				 !$acc loop seq
+				 do l=1,nlinks
+		           lopp=opp(l)
+		           iii=i+ex(lopp)
+		           jjj=j+ey(lopp)
+		           kkk=k+ez(lopp)
+		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		             ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		             ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		             ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		             fy=0
+		             if(iii==ob1)fy=fy+1
+		             if(iii==ob2)fy=fy+2
+		             if(jjj==ob3)fy=fy+4
+		             if(jjj==ob4)fy=fy+8
+		             if(kkk==ob5)fy=fy+16
+		             if(kkk==ob6)fy=fy+32
+		             if(iand(fy,8)==0) cycle
+		             icl=fy+64*int(fgeo(iii,kkk,4))
+		             if(ob_owner(icl)/=4) cycle
+		             if(icl==8)then
+		               ! a link of this face only: the face's state, as before O12
+		               presstmp=presf
+		               utmp=uf
+		               vtmp=vf
+		               wtmp=wf
+		               uu=uuf
+		             else
+		               ! a link shared with another face or the geometry: the closure of the class
+		               presstmp=press
+		               if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		               utmp=u
+		               vtmp=v
+		               wtmp=w
+		               if(ob_utype(icl)==1)then
+		                 utmp=ob_u(1,icl)
+		                 vtmp=ob_u(2,icl)
+		                 wtmp=ob_u(3,icl)
+		               endif
+		               uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		             endif
+		           feq=p(l)*(press)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+                   !F_discr = p(l)*(dex(l)*forcex &
+                   ! + dey(l)*forcey &
+                   ! + dez(l)*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress - fpost
+		           ou=ou - fpost*dex(l)
+		           ov=ov - fpost*dey(l)
+		           ow=ow - fpost*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy - fpost*dex(l)*dey(l)
+                   opxz=opxz - fpost*dex(l)*dez(l)
+                   opyz=opyz - fpost*dey(l)*dez(l)	
+		           udotc=(utmp*dex(l) + vtmp*dey(l)+ wtmp*dez(l))*invcssq
+		           feq=p(l)*(presstmp + udotc+ HALF*udotc*udotc - uu)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+#if defined(HIGHORDER) && (LATTICE == 27)
+                     feq=feq+Minv_mrt(10,l)*utmp*utmp*vtmp + &
+                             Minv_mrt(11,l)*utmp*utmp*wtmp + &
+                             Minv_mrt(12,l)*utmp*vtmp*vtmp + &
+                             Minv_mrt(13,l)*utmp*wtmp*wtmp + &
+                             Minv_mrt(14,l)*vtmp*wtmp*wtmp + &
+                             Minv_mrt(15,l)*vtmp*vtmp*wtmp + &
+                             Minv_mrt(16,l)*utmp*vtmp*wtmp + &
+                             Minv_mrt(17,l)*utmp*utmp*vtmp*vtmp + &
+                             Minv_mrt(18,l)*utmp*utmp*wtmp*wtmp + &
+                             Minv_mrt(19,l)*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(20,l)*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(21,l)*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(22,l)*utmp*utmp*vtmp*wtmp + &
+                             Minv_mrt(23,l)*utmp*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(24,l)*utmp*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(25,l)*utmp*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(26,l)*utmp*utmp*vtmp*vtmp*wtmp*wtmp
+                     fneq1=fneq1+Minv_mrt(10,l)*(TWO*pxy*utmp + pxx*vtmp) + &
+                             Minv_mrt(11,l)*(TWO*pxz*utmp + pxx*wtmp) + &
+                             Minv_mrt(12,l)*(pyy*utmp + TWO*pxy*vtmp) + &
+                             Minv_mrt(13,l)*(pzz*utmp + TWO*pxz*wtmp)+ &
+                             Minv_mrt(14,l)*(pzz*vtmp + TWO*pyz*wtmp) + &
+                             Minv_mrt(15,l)*(TWO*pyz*vtmp + pyy*wtmp) + &
+                             Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
+                             Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
+                             Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
+                             Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
+                             Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
+                             Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
+                             Minv_mrt(23,l)*(pxx*vtmp*wtmp**TWO + TWO*pxy*utmp*wtmp**TWO + FOUR*pxz*utmp*vtmp*wtmp + &
+                                              TWO*pyz*utmp**TWO*wtmp + pzz*utmp**TWO*vtmp) + &
+                             Minv_mrt(24,l)*(pxx*vtmp**TWO*wtmp + FOUR*pxy*utmp*vtmp*wtmp + TWO*pxz*utmp*vtmp**TWO + &
+                                              pyy*utmp**TWO*wtmp + TWO*pyz*utmp**TWO*vtmp) + &
+                             Minv_mrt(25,l)*(TWO*pxy*vtmp*wtmp**TWO + TWO*pxz*vtmp**TWO*wtmp + pyy*utmp*wtmp**TWO + &
+                                              FOUR*pyz*utmp*vtmp*wtmp + pzz*utmp*vtmp**TWO) + &
+                             Minv_mrt(26,l)*(pxx*vtmp**TWO*wtmp**TWO + FOUR*pxy*utmp*vtmp*wtmp**TWO + FOUR*pxz*utmp*vtmp**TWO*wtmp + &
+                                              pyy*utmp**TWO*wtmp**TWO + FOUR*pyz*utmp**TWO*vtmp*wtmp + pzz*utmp**TWO*vtmp**TWO)
+#endif
+                   ! F_discr = p(l)*(((dex(l) - utmp) + udotc * dex(l))*forcex &
+                   ! + ((dey(l) - vtmp) + udotc * dey(l))*forcey &
+                   ! + ((dez(l) - wtmp) + udotc * dez(l))*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress + fpost
+		           ou=ou + fpost*dex(l)
+	       	       ov=ov + fpost*dey(l)
+		           ow=ow + fpost*dez(l)
+		           opxx=opxx + fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy + fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz + fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy + fpost*dex(l)*dey(l)
+                   opxz=opxz + fpost*dex(l)*dez(l)
+                   opyz=opyz + fpost*dey(l)*dez(l)
+                 enddo
+				 endif
                  
 
 	             hfields_out(ii,jj,kk,1,myblock)=real(opress,kind=strdb)
@@ -2039,6 +2461,15 @@ contains
 			     omega_loc=omega
 #endif		
                  uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
+                 lfast=ffast(i,j,5)==1_1
+				 if(lfast)then
+				   ! O12 fast path: every missing link of this node from the face plane is this face's own
+				   ! (setup_link_ownership): the loop of the code before O12, with one more test
+				   presstmp=presf
+				   utmp=uf
+				   vtmp=vf
+				   wtmp=wf
+				   uu=uuf
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -2046,40 +2477,7 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
-		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
-		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
-		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
-		           fy=0
-		           if(iii==ob1)fy=fy+1
-		           if(iii==ob2)fy=fy+2
-		           if(jjj==ob3)fy=fy+4
-		           if(jjj==ob4)fy=fy+8
-		           if(kkk==ob5)fy=fy+16
-		           if(kkk==ob6)fy=fy+32
-		           if(iand(fy,16)==0) cycle
-		           icl=fy+64*int(fgeo(iii,jjj,5))
-		           if(ob_owner(icl)/=5) cycle
-		           if(icl==16)then
-		             ! a link of this face only: the face's state, as before O12
-		             presstmp=presf
-		             utmp=uf
-		             vtmp=vf
-		             wtmp=wf
-		             uu=uuf
-		           else
-		             ! a link shared with another face or the geometry: the closure of the class
-		             presstmp=press
-		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
-		             utmp=u
-		             vtmp=v
-		             wtmp=w
-		             if(ob_utype(icl)==1)then
-		               utmp=ob_u(1,icl)
-		               vtmp=ob_u(2,icl)
-		               wtmp=ob_u(3,icl)
-		             endif
-		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
-		           endif
+		           if(kkk/=ob5) cycle
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -2160,6 +2558,129 @@ contains
                    opxz=opxz + fpost*dex(l)*dez(l)
                    opyz=opyz + fpost*dey(l)*dez(l)
                  enddo
+				 else
+				 !$acc loop seq
+				 do l=1,nlinks
+		           lopp=opp(l)
+		           iii=i+ex(lopp)
+		           jjj=j+ey(lopp)
+		           kkk=k+ez(lopp)
+		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		             ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		             ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		             ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		             fy=0
+		             if(iii==ob1)fy=fy+1
+		             if(iii==ob2)fy=fy+2
+		             if(jjj==ob3)fy=fy+4
+		             if(jjj==ob4)fy=fy+8
+		             if(kkk==ob5)fy=fy+16
+		             if(kkk==ob6)fy=fy+32
+		             if(iand(fy,16)==0) cycle
+		             icl=fy+64*int(fgeo(iii,jjj,5))
+		             if(ob_owner(icl)/=5) cycle
+		             if(icl==16)then
+		               ! a link of this face only: the face's state, as before O12
+		               presstmp=presf
+		               utmp=uf
+		               vtmp=vf
+		               wtmp=wf
+		               uu=uuf
+		             else
+		               ! a link shared with another face or the geometry: the closure of the class
+		               presstmp=press
+		               if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		               utmp=u
+		               vtmp=v
+		               wtmp=w
+		               if(ob_utype(icl)==1)then
+		                 utmp=ob_u(1,icl)
+		                 vtmp=ob_u(2,icl)
+		                 wtmp=ob_u(3,icl)
+		               endif
+		               uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		             endif
+		           feq=p(l)*(press)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+                   !F_discr = p(l)*(dex(l)*forcex &
+                   ! + dey(l)*forcey &
+                   ! + dez(l)*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress - fpost
+		           ou=ou - fpost*dex(l)
+		           ov=ov - fpost*dey(l)
+		           ow=ow - fpost*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy - fpost*dex(l)*dey(l)
+                   opxz=opxz - fpost*dex(l)*dez(l)
+                   opyz=opyz - fpost*dey(l)*dez(l)	
+		           udotc=(utmp*dex(l) + vtmp*dey(l)+ wtmp*dez(l))*invcssq
+		           feq=p(l)*(presstmp + udotc+ HALF*udotc*udotc - uu)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+#if defined(HIGHORDER) && (LATTICE == 27)
+                     feq=feq+Minv_mrt(10,l)*utmp*utmp*vtmp + &
+                             Minv_mrt(11,l)*utmp*utmp*wtmp + &
+                             Minv_mrt(12,l)*utmp*vtmp*vtmp + &
+                             Minv_mrt(13,l)*utmp*wtmp*wtmp + &
+                             Minv_mrt(14,l)*vtmp*wtmp*wtmp + &
+                             Minv_mrt(15,l)*vtmp*vtmp*wtmp + &
+                             Minv_mrt(16,l)*utmp*vtmp*wtmp + &
+                             Minv_mrt(17,l)*utmp*utmp*vtmp*vtmp + &
+                             Minv_mrt(18,l)*utmp*utmp*wtmp*wtmp + &
+                             Minv_mrt(19,l)*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(20,l)*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(21,l)*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(22,l)*utmp*utmp*vtmp*wtmp + &
+                             Minv_mrt(23,l)*utmp*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(24,l)*utmp*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(25,l)*utmp*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(26,l)*utmp*utmp*vtmp*vtmp*wtmp*wtmp
+                     fneq1=fneq1+Minv_mrt(10,l)*(TWO*pxy*utmp + pxx*vtmp) + &
+                             Minv_mrt(11,l)*(TWO*pxz*utmp + pxx*wtmp) + &
+                             Minv_mrt(12,l)*(pyy*utmp + TWO*pxy*vtmp) + &
+                             Minv_mrt(13,l)*(pzz*utmp + TWO*pxz*wtmp)+ &
+                             Minv_mrt(14,l)*(pzz*vtmp + TWO*pyz*wtmp) + &
+                             Minv_mrt(15,l)*(TWO*pyz*vtmp + pyy*wtmp) + &
+                             Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
+                             Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
+                             Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
+                             Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
+                             Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
+                             Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
+                             Minv_mrt(23,l)*(pxx*vtmp*wtmp**TWO + TWO*pxy*utmp*wtmp**TWO + FOUR*pxz*utmp*vtmp*wtmp + &
+                                              TWO*pyz*utmp**TWO*wtmp + pzz*utmp**TWO*vtmp) + &
+                             Minv_mrt(24,l)*(pxx*vtmp**TWO*wtmp + FOUR*pxy*utmp*vtmp*wtmp + TWO*pxz*utmp*vtmp**TWO + &
+                                              pyy*utmp**TWO*wtmp + TWO*pyz*utmp**TWO*vtmp) + &
+                             Minv_mrt(25,l)*(TWO*pxy*vtmp*wtmp**TWO + TWO*pxz*vtmp**TWO*wtmp + pyy*utmp*wtmp**TWO + &
+                                              FOUR*pyz*utmp*vtmp*wtmp + pzz*utmp*vtmp**TWO) + &
+                             Minv_mrt(26,l)*(pxx*vtmp**TWO*wtmp**TWO + FOUR*pxy*utmp*vtmp*wtmp**TWO + FOUR*pxz*utmp*vtmp**TWO*wtmp + &
+                                              pyy*utmp**TWO*wtmp**TWO + FOUR*pyz*utmp**TWO*vtmp*wtmp + pzz*utmp**TWO*vtmp**TWO)
+#endif
+                   ! F_discr = p(l)*(((dex(l) - utmp) + udotc * dex(l))*forcex &
+                   ! + ((dey(l) - vtmp) + udotc * dey(l))*forcey &
+                   ! + ((dez(l) - wtmp) + udotc * dez(l))*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress + fpost
+		           ou=ou + fpost*dex(l)
+	       	       ov=ov + fpost*dey(l)
+		           ow=ow + fpost*dez(l)
+		           opxx=opxx + fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy + fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz + fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy + fpost*dex(l)*dey(l)
+                   opxz=opxz + fpost*dex(l)*dez(l)
+                   opyz=opyz + fpost*dey(l)*dez(l)
+                 enddo
+				 endif
                  
 	             hfields_out(ii,jj,kk,1,myblock)=real(opress,kind=strdb)
                  hfields_out(ii,jj,kk,2,myblock)=real(ou,kind=strdb)
@@ -2284,6 +2805,15 @@ contains
 #endif		
 
                  uuf=HALF*(uf*uf + vf*vf+ wf*wf)*invcssq
+                 lfast=ffast(i,j,6)==1_1
+				 if(lfast)then
+				   ! O12 fast path: every missing link of this node from the face plane is this face's own
+				   ! (setup_link_ownership): the loop of the code before O12, with one more test
+				   presstmp=presf
+				   utmp=uf
+				   vtmp=vf
+				   wtmp=wf
+				   uu=uuf
 				 !$acc loop seq
 				 do l=1,nlinks
 		           lopp=opp(l)
@@ -2291,40 +2821,7 @@ contains
 		           jjj=j+ey(lopp)
 		           kkk=k+ez(lopp)
 		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
-		           ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
-		           ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
-		           ! rebuilds it only if the class names this face as owner (setup_link_ownership)
-		           fy=0
-		           if(iii==ob1)fy=fy+1
-		           if(iii==ob2)fy=fy+2
-		           if(jjj==ob3)fy=fy+4
-		           if(jjj==ob4)fy=fy+8
-		           if(kkk==ob5)fy=fy+16
-		           if(kkk==ob6)fy=fy+32
-		           if(iand(fy,32)==0) cycle
-		           icl=fy+64*int(fgeo(iii,jjj,6))
-		           if(ob_owner(icl)/=6) cycle
-		           if(icl==32)then
-		             ! a link of this face only: the face's state, as before O12
-		             presstmp=presf
-		             utmp=uf
-		             vtmp=vf
-		             wtmp=wf
-		             uu=uuf
-		           else
-		             ! a link shared with another face or the geometry: the closure of the class
-		             presstmp=press
-		             if(ob_ptype(icl)==1)presstmp=ob_p(icl)
-		             utmp=u
-		             vtmp=v
-		             wtmp=w
-		             if(ob_utype(icl)==1)then
-		               utmp=ob_u(1,icl)
-		               vtmp=ob_u(2,icl)
-		               wtmp=ob_u(3,icl)
-		             endif
-		             uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
-		           endif
+		           if(kkk/=ob6) cycle
 		           feq=p(l)*(press)
 		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
 		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
@@ -2405,6 +2902,129 @@ contains
                    opxz=opxz + fpost*dex(l)*dez(l)
                    opyz=opyz + fpost*dey(l)*dez(l)
                  enddo
+				 else
+				 !$acc loop seq
+				 do l=1,nlinks
+		           lopp=opp(l)
+		           iii=i+ex(lopp)
+		           jjj=j+ey(lopp)
+		           kkk=k+ez(lopp)
+		           if(isfluid(iii,jjj,kkk).ne.0) cycle 
+		             ! O12: the link belongs to the boundaries of its upwind node (iii,jjj,kkk):
+		             ! the face planes it lies on (bits fy) and the geometry (fgeo); this loop
+		             ! rebuilds it only if the class names this face as owner (setup_link_ownership)
+		             fy=0
+		             if(iii==ob1)fy=fy+1
+		             if(iii==ob2)fy=fy+2
+		             if(jjj==ob3)fy=fy+4
+		             if(jjj==ob4)fy=fy+8
+		             if(kkk==ob5)fy=fy+16
+		             if(kkk==ob6)fy=fy+32
+		             if(iand(fy,32)==0) cycle
+		             icl=fy+64*int(fgeo(iii,jjj,6))
+		             if(ob_owner(icl)/=6) cycle
+		             if(icl==32)then
+		               ! a link of this face only: the face's state, as before O12
+		               presstmp=presf
+		               utmp=uf
+		               vtmp=vf
+		               wtmp=wf
+		               uu=uuf
+		             else
+		               ! a link shared with another face or the geometry: the closure of the class
+		               presstmp=press
+		               if(ob_ptype(icl)==1)presstmp=ob_p(icl)
+		               utmp=u
+		               vtmp=v
+		               wtmp=w
+		               if(ob_utype(icl)==1)then
+		                 utmp=ob_u(1,icl)
+		                 vtmp=ob_u(2,icl)
+		                 wtmp=ob_u(3,icl)
+		               endif
+		               uu=HALF*(utmp*utmp + vtmp*vtmp+ wtmp*wtmp)*invcssq
+		             endif
+		           feq=p(l)*(press)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+                   !F_discr = p(l)*(dex(l)*forcex &
+                   ! + dey(l)*forcey &
+                   ! + dez(l)*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress - fpost
+		           ou=ou - fpost*dex(l)
+		           ov=ov - fpost*dey(l)
+		           ow=ow - fpost*dez(l)
+		           opxx=opxx - fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy - fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz - fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy - fpost*dex(l)*dey(l)
+                   opxz=opxz - fpost*dex(l)*dez(l)
+                   opyz=opyz - fpost*dey(l)*dez(l)	
+		           udotc=(utmp*dex(l) + vtmp*dey(l)+ wtmp*dez(l))*invcssq
+		           feq=p(l)*(presstmp + udotc+ HALF*udotc*udotc - uu)
+		           fneq1=p(l)*(HALF/(cssq*cssq))*( (dex(l)*dex(l)-cssq)*pxx &
+		            + (dey(l)*dey(l)-cssq)*pyy + (dez(l)*dez(l)-cssq)*pzz &
+	                + TWO*(dex(l)*dey(l))*pxy + TWO*(dex(l)*dez(l))*pxz &
+		            + TWO*(dey(l)*dez(l))*pyz)
+#if defined(HIGHORDER) && (LATTICE == 27)
+                     feq=feq+Minv_mrt(10,l)*utmp*utmp*vtmp + &
+                             Minv_mrt(11,l)*utmp*utmp*wtmp + &
+                             Minv_mrt(12,l)*utmp*vtmp*vtmp + &
+                             Minv_mrt(13,l)*utmp*wtmp*wtmp + &
+                             Minv_mrt(14,l)*vtmp*wtmp*wtmp + &
+                             Minv_mrt(15,l)*vtmp*vtmp*wtmp + &
+                             Minv_mrt(16,l)*utmp*vtmp*wtmp + &
+                             Minv_mrt(17,l)*utmp*utmp*vtmp*vtmp + &
+                             Minv_mrt(18,l)*utmp*utmp*wtmp*wtmp + &
+                             Minv_mrt(19,l)*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(20,l)*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(21,l)*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(22,l)*utmp*utmp*vtmp*wtmp + &
+                             Minv_mrt(23,l)*utmp*utmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(24,l)*utmp*utmp*vtmp*vtmp*wtmp + &
+                             Minv_mrt(25,l)*utmp*vtmp*vtmp*wtmp*wtmp + &
+                             Minv_mrt(26,l)*utmp*utmp*vtmp*vtmp*wtmp*wtmp
+                     fneq1=fneq1+Minv_mrt(10,l)*(TWO*pxy*utmp + pxx*vtmp) + &
+                             Minv_mrt(11,l)*(TWO*pxz*utmp + pxx*wtmp) + &
+                             Minv_mrt(12,l)*(pyy*utmp + TWO*pxy*vtmp) + &
+                             Minv_mrt(13,l)*(pzz*utmp + TWO*pxz*wtmp)+ &
+                             Minv_mrt(14,l)*(pzz*vtmp + TWO*pyz*wtmp) + &
+                             Minv_mrt(15,l)*(TWO*pyz*vtmp + pyy*wtmp) + &
+                             Minv_mrt(16,l)*(pyz*utmp + pxz*vtmp + pxy*wtmp) + &
+                             Minv_mrt(17,l)*(pxx*vtmp**TWO + FOUR*pxy*utmp*vtmp + pyy*utmp**TWO) + &
+                             Minv_mrt(18,l)*(pxx*wtmp**TWO + FOUR*pxz*utmp*wtmp + pzz*utmp**TWO) + &
+                             Minv_mrt(19,l)*(pyy*wtmp**TWO + FOUR*pyz*vtmp*wtmp + pzz*vtmp**TWO) + &
+                             Minv_mrt(20,l)*(pxy*wtmp**TWO + TWO*pxz*vtmp*wtmp + TWO*pyz*utmp*wtmp + pzz*utmp*vtmp) + &
+                             Minv_mrt(21,l)*(TWO*pxy*vtmp*wtmp + pxz*vtmp**TWO + pyy*utmp*wtmp + TWO*pyz*utmp*vtmp) + &
+                             Minv_mrt(22,l)*(pxx*vtmp*wtmp + TWO*pxy*utmp*wtmp + TWO*pxz*utmp*vtmp + pyz*utmp**TWO) + &
+                             Minv_mrt(23,l)*(pxx*vtmp*wtmp**TWO + TWO*pxy*utmp*wtmp**TWO + FOUR*pxz*utmp*vtmp*wtmp + &
+                                              TWO*pyz*utmp**TWO*wtmp + pzz*utmp**TWO*vtmp) + &
+                             Minv_mrt(24,l)*(pxx*vtmp**TWO*wtmp + FOUR*pxy*utmp*vtmp*wtmp + TWO*pxz*utmp*vtmp**TWO + &
+                                              pyy*utmp**TWO*wtmp + TWO*pyz*utmp**TWO*vtmp) + &
+                             Minv_mrt(25,l)*(TWO*pxy*vtmp*wtmp**TWO + TWO*pxz*vtmp**TWO*wtmp + pyy*utmp*wtmp**TWO + &
+                                              FOUR*pyz*utmp*vtmp*wtmp + pzz*utmp*vtmp**TWO) + &
+                             Minv_mrt(26,l)*(pxx*vtmp**TWO*wtmp**TWO + FOUR*pxy*utmp*vtmp*wtmp**TWO + FOUR*pxz*utmp*vtmp**TWO*wtmp + &
+                                              pyy*utmp**TWO*wtmp**TWO + FOUR*pyz*utmp**TWO*vtmp*wtmp + pzz*utmp**TWO*vtmp**TWO)
+#endif
+                   ! F_discr = p(l)*(((dex(l) - utmp) + udotc * dex(l))*forcex &
+                   ! + ((dey(l) - vtmp) + udotc * dey(l))*forcey &
+                   ! + ((dez(l) - wtmp) + udotc * dez(l))*forcez)/(cssq*rhophi_loc)
+		           fpost=feq + (ONE-omega_loc)*fneq1 !+ HALF*(F_discr)	
+		           opress=opress + fpost
+		           ou=ou + fpost*dex(l)
+	       	       ov=ov + fpost*dey(l)
+		           ow=ow + fpost*dez(l)
+		           opxx=opxx + fpost*(dex(l)*dex(l)-cssq)
+                   opyy=opyy + fpost*(dey(l)*dey(l)-cssq)
+                   opzz=opzz + fpost*(dez(l)*dez(l)-cssq)
+                   opxy=opxy + fpost*dex(l)*dey(l)
+                   opxz=opxz + fpost*dex(l)*dez(l)
+                   opyz=opyz + fpost*dey(l)*dez(l)
+                 enddo
+				 endif
                  
 	              hfields_out(ii,jj,kk,1,myblock)=real(opress,kind=strdb)
                   hfields_out(ii,jj,kk,2,myblock)=real(ou,kind=strdb)
