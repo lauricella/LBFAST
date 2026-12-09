@@ -81,6 +81,21 @@ refused (a wall of `isfluid.raw` on a periodic axis takes `wettab_r` next to ope
 of `openbc = 0` (the face-wall law of a single face, the gradient ghost of `v1.1.2` at edges and
 corners, the link closure of `phase_link_closure`) are not changed.
 
+What the `wettab_r` refusal excludes (checked on 2026-12-09, job 1372509, two components, the `obcw`
+deck of O8 with y made non-periodic; before O12 every one of these runs started):
+
+| configuration with `openbc = 1` and `wettab_r = 60` | before O12 | now | |
+|---|---|---|---|
+| a velocity face at rest, its plane free of geometry | runs; `phi` zero-gradient on that face, so its angle is 90 degrees whatever `wettab_r` | refused | necessary: no contact-angle closure exists on such a face; the run was silently wrong |
+| the same face plane covered by `isfluid.raw` on part of its nodes | runs, the uncovered nodes neutral | refused | necessary, for the uncovered nodes |
+| the same face plane covered by `isfluid.raw` on all its nodes | runs; the face copies overwrote the contact-angle ghosts of the geometry | refused | stricter than necessary: since O12 every node of such a plane keeps the ghost of the geometry and every link is a wall link, so the face condition acts nowhere; the same geometry with that axis periodic (the walls of `isfluid.raw` on its end planes) runs, with the contact angle on the walls |
+| zero-gradient or pressure faces, velocity faces with a normal velocity, `wettab_r = 90` | runs | runs | not concerned (`obcw`, `obc_s060`, the open-face channels) |
+
+No configuration qualified before O12 is excluded: the qualified wetting configurations have `openbc =
+0` (`docs/PHASE_WALLS.md` section 5), and the qualified decks with `openbc = 1` (`obc_s060` of the
+phase-wall qualification and `obcw` of O8, both with zero-gradient faces and `wettab_r = 60`) run as
+before (`obc_s060` byte-identical to `85ad42d`, single open axis).
+
 ## 5. Channel metrics
 
 The validation decks of the open faces (from accLB's comparison of 2026-10-01): flow along z between
