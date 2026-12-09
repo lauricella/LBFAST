@@ -49,6 +49,19 @@ the face, its state computed once per node) instead of the per-link closure; and
 classes. Nothing is stored per volume node, no population is stored, and the bulk kernels and the
 regularized wall are not changed. Runs with `openbc = 0` do not reach this code.
 
+The single-face loop (commit `87024a3`) is an optimization of the per-link closure (`fc5fec4`): the rule
+and the values are the same, but the compiler contracts multiply-adds differently in the restructured
+loops, so the two versions differ at the level of rounding. Measured on an A30 (jobs 1372230, 1372231):
+largest difference of the restart arrays 5.4e-15 of each field's maximum after 2000 steps (pressure
+channel) and 5.3e-15 after 200 steps (`obcw`, two components); against `85ad42d` on a single open axis
+with two components (where `fc5fec4` is bit-identical to `85ad42d`) 1.1e-13 after 300 steps, while the
+one-component single-axis stream stays byte-identical. Accuracy and stability are unchanged (the
+node-by-node oracle of every case within 1.2e-13, the channel balances identical to the digits of
+section 6, the uniform streams exact). Within one build the results are reproducible: decompositions,
+split restarts and `MALLOC_PERTURB_` give identical files, so the exact restart holds. Cost of the two
+versions against `85ad42d` (step time, 64x64x256 pressure channel / 128^3 open box): `fc5fec4` +5.5 % /
++9.7 %, with the single-face loop +1.1 % / +5.6 %.
+
 Before O12 each face loop replaced every missing population of the nodes of its first fluid plane: at
 an edge between two non-periodic faces the populations were replaced twice (`W + O^1 + O^2 - 2 W`), so
 two open axes diverged, and next to a wall the open condition replaced the wall's populations (the
