@@ -419,6 +419,11 @@ contains
       character(len=mxdevrep) :: sinit,snow
       character(len=24) :: pci
       character(len=1000) :: line
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+      character(len=*), parameter :: visible_name='ROCR_VISIBLE_DEVICES'
+#else
+      character(len=*), parameter :: visible_name='CUDA_VISIBLE_DEVICES'
+#endif
 
       if(.not. ldevice_report)return
       n=min(ndev,mxdevrep)
@@ -448,16 +453,23 @@ contains
       enddo
       write(pci,'(z4.4,a,z2.2,a,z2.2,a)')info%pci_domain,':',info%pci_bus,':',info%pci_device,'.0'
       cvd=' '
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+      ! HIP on AMD: the devices of the process come from ROCR_VISIBLE_DEVICES (the select_gpu wrapper of
+      ! LUMI sets it to SLURM_LOCALID) and HIP_VISIBLE_DEVICES, both reported
+      cvd=renv('ROCR_VISIBLE_DEVICES')
+      cvd=trim(cvd)//' HIP_VISIBLE_DEVICES='//renv('HIP_VISIBLE_DEVICES')
+#else
       call get_environment_variable('CUDA_VISIBLE_DEVICES',cvd,ln,st)
       if(st==1)cvd='unset'
       if(st==0 .and. ln==0)cvd='empty'
+#endif
       host='serial'
 #ifdef MPI
       host=' '
       call MPI_Get_processor_name(host,ln,ierr)
 #endif
       line='device report '//trim(stage)//': rank '//i2s(myrank)//' node_rank '//i2s(node_rank)// &
-       ' pid '//i2s(int(c_getpid()))//' host '//trim(host)//' CUDA_VISIBLE_DEVICES='//trim(cvd)// &
+       ' pid '//i2s(int(c_getpid()))//' host '//trim(host)//' '//visible_name//'='//trim(cvd)// &
        ' ndev '//i2s(ndev)//' device '//i2s(int(cur))//' uuid '//trim(uuid)//' pci '//trim(pci)// &
        ' contexts_after_MPI_Init '//trim(sinit)//' contexts_now '//trim(snow)// &
        ' driver_mapped_at_start '//i2s(int(dev_mapped_start))//' driver_mapped_after_MPI_Init '// &
@@ -482,6 +494,19 @@ contains
          s=trim(b)
       end function i2s
 
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+      ! value of an environment variable for the report ("unset", "empty")
+      function renv(name) result(v)
+         implicit none
+         character(len=*), intent(in) :: name
+         character(len=96) :: v
+         integer :: l,s
+         v=' '
+         call get_environment_variable(name,v,l,s)
+         if(s==1)v='unset'
+         if(s==0 .and. l==0)v='empty'
+      end function renv
+#endif
    end subroutine device_report
 #endif
 !

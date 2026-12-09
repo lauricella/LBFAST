@@ -19,10 +19,25 @@
 !------------------------------------------------------------------------------------------------
 module backend_interface
 
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
    use iso_c_binding
 
    implicit none
+
+   ! Names of the C++ backend in the messages of the host code: the build option, the label of its
+   ! printouts and the runtime whose versions lbfast_backend_versions returns (the CUDA runtime also
+   ! for HIP on the NVIDIA platform, where HIP is a layer over it)
+#if defined(LBFAST_HIP_CPP)
+   character(len=*), parameter :: lbfast_cpp_name='hip_cpp', lbfast_cpp_label='C++ HIP backend'
+#if defined(LBFAST_HIP_NVIDIA)
+   character(len=*), parameter :: lbfast_cpp_runtime='CUDA'
+#else
+   character(len=*), parameter :: lbfast_cpp_runtime='HIP'
+#endif
+#else
+   character(len=*), parameter :: lbfast_cpp_name='cuda_cpp', lbfast_cpp_label='C++ CUDA backend'
+   character(len=*), parameter :: lbfast_cpp_runtime='CUDA'
+#endif
 
    ! Number of neighbour directions of the halo exchange (mpi_module.f90: nlinksmpi)
    integer, parameter :: lbfast_halo_ndir=26

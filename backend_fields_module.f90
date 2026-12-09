@@ -51,7 +51,7 @@
 !------------------------------------------------------------------------------------------------
 module backend_fields
 
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
    use iso_c_binding
    use vars, only: nx,ny,nz,nxblock,nyblock,nzblock,strdb,isf,printdb,lprint, &
     nxskip,nyskip,nzskip,stepskip,hfields_flip,hfields_flop,isfluid,forces
@@ -150,7 +150,7 @@ contains
       nsolid_all=nsolid
 #endif
       if(nsolid_all>0)then
-         write(msg,'(a,i0,a)')'ERROR: LBFAST_BACKEND=cuda_cpp supports no solid node (isfluid = 0); ', &
+         write(msg,'(3a,i0,a)')'ERROR: LBFAST_BACKEND=',lbfast_cpp_name,' supports no solid node (isfluid = 0); ', &
           nsolid_all,' found (for instance in isfluid.raw): use the default backend'
          call doerror(6,trim(msg))
       endif
@@ -227,11 +227,11 @@ contains
       lsetup=.true.
 
       if(myrank==0)then
-         write(6,'(a)')'C++ CUDA backend: device fields owned by the backend context (hfields_flip, '// &
+         write(6,'(2a)')lbfast_cpp_label,': device fields owned by the backend context (hfields_flip, '// &
           'hfields_flop, isfluid, forces zero-filled'//trim(merge(', rhoprint, velprint',repeat(' ',20),lprint))// &
           '); none in OpenACC'
          if(lprobe .or. lpoison_host .or. lpoison_device .or. lreport)then
-            write(6,'(a,l1,a,l1,a,l1,a,l1)')'C++ CUDA backend: fields diagnostics: probe ',lprobe, &
+            write(6,'(2a,l1,a,l1,a,l1,a,l1)')lbfast_cpp_label,': fields diagnostics: probe ',lprobe, &
              ', poisoning of the host arrays ',lpoison_host,', poisoning of forces on the GPU ', &
              lpoison_device,', report ',lreport
          endif
@@ -421,7 +421,7 @@ contains
       istat=lbfast_ctx_memory(ctx,fb,fr,tot)
       if(istat/=0)call fail_status('lbfast_ctx_memory',istat)
       if(myrank==0)then
-         write(6,'(3a,f10.2,a,f10.2,a,f10.2,a)')'C++ CUDA backend: device memory ',when,': fields ', &
+         write(6,'(4a,f10.2,a,f10.2,a,f10.2,a)')lbfast_cpp_label,': device memory ',when,': fields ', &
           real(fb,8)/2.0d0**20,' MiB, GPU in use ',real(tot-fr,8)/2.0d0**20,' MiB of ', &
           real(tot,8)/2.0d0**20,' MiB (rank 0)'
          call flush(6)
@@ -446,7 +446,7 @@ contains
             c=now-a-b
             if(.not. lmarked(2))c=now-a
             if(all(now==0))cycle
-            write(6,'(5a,3(a,i0,a,f0.2,a,i0,a,f0.2,a))')'C++ CUDA backend: transfers of ', &
+            write(6,'(6a,3(a,i0,a,f0.2,a,i0,a,f0.2,a))')lbfast_cpp_label,': transfers of ', &
              trim(field_label(f)),' (',kname(k),'):', &
              ' setup H2D ',a(1),' (',real(a(2),8)/2.0d0**20,' MiB) D2H ',a(3),' (',real(a(4),8)/2.0d0**20,' MiB);', &
              ' time loop H2D ',b(1),' (',real(b(2),8)/2.0d0**20,' MiB) D2H ',b(3),' (',real(b(4),8)/2.0d0**20,' MiB);', &

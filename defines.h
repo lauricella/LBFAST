@@ -131,8 +131,13 @@
 
 /* Build features. A condition of the sources names the feature it needs, not the compiler flag or
    the backend that provides it (docs/CUDA_CPP_BACKEND.md, "Build features"). They are derived here
-   from the GPU backend (LBFAST_CUDA_CPP, defined by make and CMake with LBFAST_BACKEND=cuda_cpp)
-   and from the compiler (_OPENACC, defined by nvfortran -acc):
+   from the GPU backend (LBFAST_CUDA_CPP, defined by make and CMake with LBFAST_BACKEND=cuda_cpp;
+   LBFAST_HIP_CPP, with LBFAST_BACKEND=hip_cpp) and from the compiler (_OPENACC, defined by
+   nvfortran -acc):
+     LBFAST_CPP_BACKEND     one of the C++ backends (cuda_cpp or hip_cpp): the device memory, the
+                            fused kernel and the halo exchange of the moments are in backends/,
+                            behind the C interface; every condition of the Fortran sources that is
+                            the same for the two uses this name;
      LBFAST_GPU             the build runs on a GPU: the default backend (OpenACC and CUDA
                             Fortran) or the C++ backend;
      LBFAST_CUDA_FORTRAN    the CUDA Fortran modules lb_cuda_*.f90 are part of the build (the
@@ -144,15 +149,21 @@
                             OpenACC data region of the integrator (the default backend; the C++
                             backend owns the device memory of its fields).
    _OPENACC itself marks the OpenACC runtime and its API: acc_* calls, directives, host_data. */
-#if defined(_OPENACC) || defined(LBFAST_CUDA_CPP)
+#if defined(LBFAST_CUDA_CPP) && defined(LBFAST_HIP_CPP)
+#error "LBFAST_CUDA_CPP and LBFAST_HIP_CPP are both defined: LBFAST_BACKEND selects one backend."
+#endif
+#if defined(LBFAST_CUDA_CPP) || defined(LBFAST_HIP_CPP)
+#define LBFAST_CPP_BACKEND
+#endif
+#if defined(_OPENACC) || defined(LBFAST_CPP_BACKEND)
 #define LBFAST_GPU
 #endif
-#if defined(LBFAST_GPU) && !defined(LBFAST_CUDA_CPP)
+#if defined(LBFAST_GPU) && !defined(LBFAST_CPP_BACKEND)
 #define LBFAST_CUDA_FORTRAN
 #endif
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
 #define LBFAST_DEVICE_API
 #endif
-#if defined(_OPENACC) && !defined(LBFAST_CUDA_CPP)
+#if defined(_OPENACC) && !defined(LBFAST_CPP_BACKEND)
 #define LBFAST_OPENACC_FIELDS
 #endif

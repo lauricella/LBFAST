@@ -59,6 +59,20 @@ LBFAST_NVCC_FLAGS = -std=c++17
 LBFAST_NVCC_RELEASE_GPU_OPTS = -lineinfo -Xptxas -v -maxrregcount=64
 LBFAST_NVCC_DEBUG_GPU_OPTS = -G -Xptxas -v -maxrregcount=64
 
+# LBFAST_BACKEND=hip_cpp (docs/CUDA_CPP_BACKEND.md, "HIP backend"): the same sources compiled as HIP
+# (macro LBFAST_HIP_CPP). Platform amd (the default): HIPCC (hipcc, or amdclang++/CC -xhip) with
+# -x hip and the target HIP_OFFLOAD_ARCH (gfx90a, MI250X), multiply-adds contracted as hipcc does by
+# default (stated here), the resource report of every kernel (VGPR, SGPR, spills, LDS) in place of
+# ptxas -v; the link adds the shared HIP runtime libamdhip64 of HIP_LIBDIR (no static HIP runtime: the
+# run-time environment provides the library). Platform nvidia (a verification build of the HIP code
+# on NVIDIA GPUs): NVCC with the HIP headers of HIP_INCLUDE (HIP for NVIDIA, hipother), the options
+# of cuda_cpp and the static CUDA runtime.
+LBFAST_HIP_FLAGS = -std=c++17 -ffp-contract=fast-honor-pragmas
+LBFAST_HIP_RELEASE_GPU_OPTS = -Rpass-analysis=kernel-resource-usage
+LBFAST_HIP_DEBUG_GPU_OPTS = -g -Rpass-analysis=kernel-resource-usage
+LBFAST_HIP_LIBS = -lamdhip64
+LBFAST_HIP_NVIDIA_FLAGS = -x cu -D__HIP_PLATFORM_NVIDIA__ -Xcompiler -Wno-deprecated-declarations
+
 # Flags common to all Fortran sources; the OpenACC flag, used at compile and link time by the
 # default backend only (LBFAST_BACKEND=cuda_cpp builds without OpenACC); the extra flag of the CUDA
 # Fortran sources lb_cuda_*.f90; the information flag of the GPU compilations. Without OpenACC the

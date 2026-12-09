@@ -1,5 +1,5 @@
 #include "defines.h"
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
 #include "backends/lbfast_backend_check.h"
 #endif
 !------------------------------------------------------------------------------------------------
@@ -19,7 +19,7 @@
 !------------------------------------------------------------------------------------------------
 module backend_driver
 
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
    use vars
    use iso_c_binding
 #ifdef _NVML
@@ -31,7 +31,8 @@ module backend_driver
    ! backends/lbfast_backend.h) on the device fields of the backend context (backend_fields_module.f90),
    ! named by identifier; scalars are passed by value. No device address of a field reaches the
    ! Fortran code but in the interface probe.
-   use backend_interface, only: lbfast_backend_versions,lbfast_fused_lb_setup, &
+   use backend_interface, only: lbfast_cpp_name,lbfast_cpp_label,lbfast_cpp_runtime, &
+    lbfast_backend_versions,lbfast_fused_lb_setup, &
     lbfast_fused_lb_last_pointers,lbfast_fused_lb_last_scalars,lbfast_fused_lb_step, &
     lbfast_backend_status_text,lbfast_ctx_synchronize,lbfast_field_info,lbfast_field_device_address, &
     lbfast_field_probe_read,lbfast_field_probe_write,lbfast_field_hfields_flip,lbfast_field_hfields_flop, &
@@ -235,13 +236,13 @@ contains
       if(.not. lfused_set)then
         istat = lbfast_backend_versions(cver,rver)
         if(myrank==0)then
-          write(6,'(a,i0,a,i0)')'C++ CUDA backend (LBFAST_BACKEND=cuda_cpp): compiled with CUDA ',cver, &
-           ', CUDA runtime ',rver
+          write(6,'(6a,i0,3a,i0)')lbfast_cpp_label,' (LBFAST_BACKEND=',lbfast_cpp_name,'): compiled with ', &
+           lbfast_cpp_runtime,' ',cver,', ',lbfast_cpp_runtime,' runtime ',rver
           call flush(6)
         endif
-        if(istat /= 0 .or. rver < cver)call doerror(6,'the C++ CUDA backend was compiled '// &
-         'with a newer CUDA toolkit than the CUDA runtime linked')
-        if(pbc_x /= 1 .or. pbc_y /= 1 .or. pbc_z /= 1)call doerror(6,'LBFAST_BACKEND=cuda_cpp is '// &
+        if(istat /= 0 .or. rver < cver)call doerror(6,'the '//lbfast_cpp_label//' was compiled '// &
+         'with a newer '//lbfast_cpp_runtime//' toolkit than the '//lbfast_cpp_runtime//' runtime linked')
+        if(pbc_x /= 1 .or. pbc_y /= 1 .or. pbc_z /= 1)call doerror(6,'LBFAST_BACKEND='//lbfast_cpp_name//' is '// &
          'verified only on fully periodic domains (pbc_x = pbc_y = pbc_z = 1); use the default backend')
         istat = lbfast_fused_lb_setup(int(nbytesf,c_int))
         if(istat /= 0)call doerror(6,'the fused collide-and-stream kernel needs more shared '// &
@@ -270,7 +271,7 @@ contains
         istat = lbfast_fused_lb_last_pointers(probe_addr)
         call cuda_cpp_probe_launch(probe_addr)
         istat = lbfast_fused_lb_last_scalars(scalars)
-        write(6,'(a,i0,a,4(1x,z8.8))')'cuda_cpp probe rank ',myrank, &
+        write(6,'(a,i0,a,4(1x,z8.8))')lbfast_cpp_name//' probe rank ',myrank, &
          ': scalars received by the launcher (omega, fx, fy, fz; bits)',transfer(scalars,0_c_int32_t,4)
         call flush(6)
       endif
@@ -372,7 +373,7 @@ contains
         ! cudaMemoryTypeDevice = 2
         if(ierr(n) == 0 .and. mtype(n) == 2 .and. mdev(n) == mydev .and. addr(n) /= hostaddr(n))naddr=naddr+1
       enddo
-      write(6,'(a,i0,a,i0,a,4(1x,z16),a,4(1x,z16),a,4(1x,i0),a,4(1x,i0))')'cuda_cpp probe rank ',myrank, &
+      write(6,'(a,i0,a,i0,a,4(1x,z16),a,4(1x,z16),a,4(1x,i0),a,4(1x,i0))')lbfast_cpp_name//' probe rank ',myrank, &
        ': fields of the context on GPU device memory of this rank ',naddr,'/4; device',addr,'; host', &
        hostaddr,'; memory type',mtype,'; device',mdev
       ! 2. reads by the backend against the host copies indexed in Fortran
@@ -400,7 +401,7 @@ contains
       origb=vb
       origf=vf
       origi=ivi
-      write(6,'(a,i0,a,8(i0,a))')'cuda_cpp probe rank ',myrank, &
+      write(6,'(a,i0,a,8(i0,a))')lbfast_cpp_name//' probe rank ',myrank, &
        ': reads by the backend equal to the host copies: hfields_flip ',nra,'/',nph, &
        ', hfields_flop ',nrb,'/',nph,', forces ',nrf,'/',npf,', isfluid ',nri,'/',nnod
       ! 3. sentinel writes by the backend on the GPU: hfields_flop and forces at all components of
@@ -450,7 +451,7 @@ contains
        transfer(saveb,0_c_int32_t,size(saveb)))
       nstray=nstray+count(transfer(forces,0_c_int32_t,size(forces)) /= transfer(savef,0_c_int32_t,size(savef)))
       nstray=nstray+count(isfluid /= savei)
-      write(6,'(a,i0,5(a,i0),a)')'cuda_cpp probe rank ',myrank, &
+      write(6,'(a,i0,5(a,i0),a)')lbfast_cpp_name//' probe rank ',myrank, &
        ': writes by the backend on the GPU: host copies unchanged before the download ',nhost,'/', &
        nph+npf+nnod,', sentinels at the Fortran indices after the download ',nsent,'/',nph+npf+nnod, &
        ', other elements changed ',nstray,' (whole arrays)'
@@ -486,15 +487,15 @@ contains
       isfluid=savei
       deallocate(saveb,savef,savei)
       call fields_poison_host_again()
-      write(6,'(a,i0,a,i0,a,i0,a,16(1x,i0))')'cuda_cpp probe rank ',myrank, &
+      write(6,'(a,i0,a,i0,a,i0,a,16(1x,i0))')lbfast_cpp_name//' probe rank ',myrank, &
        ': original values back on the GPU ',nrest,'/',nph+npf+nnod,'; status of the C calls',ierr
       lok=naddr == 4 .and. nra == nph .and. nrb == nph .and. nrf == npf .and. nri == nnod .and. &
        nhost == nph+npf+nnod .and. nsent == nph+npf+nnod .and. nstray == 0 .and. &
        nrest == nph+npf+nnod .and. all(ierr == 0)
-      write(6,'(a,i0,a,a)')'cuda_cpp probe rank ',myrank,': interface before the time loop ', &
+      write(6,'(a,i0,a,a)')lbfast_cpp_name//' probe rank ',myrank,': interface before the time loop ', &
        merge('PASS','FAIL',lok)
       call flush(6)
-      if(.not. lok)call doerror(6,'cuda_cpp probe failed (see the lines above)')
+      if(.not. lok)call doerror(6,lbfast_cpp_name//' probe failed (see the lines above)')
    contains
       ! array block and local indices of the node pos(1:3), as the fused kernel computes them
       subroutine probe_tile(pos,myblock,ii,jj,kk)
@@ -526,10 +527,10 @@ contains
       integer :: nsame
 
       nsame=count(addr == cpp_probe_addr)
-      write(6,'(a,i0,a,i0,a,a)')'cuda_cpp probe rank ',myrank,': launcher received the probe addresses ', &
+      write(6,'(a,i0,a,i0,a,a)')lbfast_cpp_name//' probe rank ',myrank,': launcher received the probe addresses ', &
        nsame,'/4 at its first call: ',merge('PASS','FAIL',nsame == 4)
       call flush(6)
-      if(nsame /= 4)call doerror(6,'cuda_cpp probe failed: the launcher received other addresses')
+      if(nsame /= 4)call doerror(6,lbfast_cpp_name//' probe failed: the launcher received other addresses')
 
    end subroutine cuda_cpp_probe_launch
 #endif

@@ -31,7 +31,7 @@ program threadsafeLB
 #ifdef _OPENACC
    use openacc
 #endif
-#if defined(LBFAST_CUDA_CPP)
+#if defined(LBFAST_CPP_BACKEND)
    ! tile checks and number of array blocks of the C++ backend, in standard Fortran
    use backend_driver, only : setup_cuda=>setup_tiles
 #elif defined(LBFAST_CUDA_FORTRAN)

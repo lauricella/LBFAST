@@ -7,7 +7,8 @@
    without internal obstacles (FUSED_MOMENTS), no BOUNCE_BACK and no SMAGORINSKI, 8 x 8 x 8 tiles.
    Any other configuration stops the build with one of the messages below. This file is included
    after defines.h by backends/cuda/lbfast_fused_cuda.cu and by lb_cuda_driver_module.f90, so
-   the message appears whichever of the two is compiled first. */
+   the message appears whichever of the two is compiled first. The HIP backend (LBFAST_BACKEND=hip_cpp,
+   macro LBFAST_HIP_CPP) shares the sources and the scope of the CUDA one; its messages follow. */
 #ifdef LBFAST_CUDA_CPP
 #if LATTICE != 19
 #error "LBFAST_BACKEND=cuda_cpp supports only LATTICE 19 (D3Q19) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
@@ -25,5 +26,25 @@
 #error "LBFAST_BACKEND=cuda_cpp needs GPUTILEX, GPUTILEY and GPUTILEZ defined as 8 in defines.h."
 #elif GPUTILEX != 8 || GPUTILEY != 8 || GPUTILEZ != 8
 #error "LBFAST_BACKEND=cuda_cpp needs 8 x 8 x 8 tiles (GPUTILEX, GPUTILEY, GPUTILEZ = 8)."
+#endif
+#endif
+
+#ifdef LBFAST_HIP_CPP
+#if LATTICE != 19
+#error "LBFAST_BACKEND=hip_cpp supports only LATTICE 19 (D3Q19) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+#endif
+#if PRC != 4 || defined(MIXEDPRC)
+#error "LBFAST_BACKEND=hip_cpp supports only single precision (PRC 4, noMIXEDPRC) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+#endif
+#if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || defined(MULTIHIT) || !defined(FUSED_MOMENTS)
+#error "LBFAST_BACKEND=hip_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
+#endif
+#if defined(BOUNCE_BACK) || defined(SMAGORINSKI)
+#error "LBFAST_BACKEND=hip_cpp does not support BOUNCE_BACK or SMAGORINSKI so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+#endif
+#if !defined(GPUTILEX) || !defined(GPUTILEY) || !defined(GPUTILEZ)
+#error "LBFAST_BACKEND=hip_cpp needs GPUTILEX, GPUTILEY and GPUTILEZ defined as 8 in defines.h."
+#elif GPUTILEX != 8 || GPUTILEY != 8 || GPUTILEZ != 8
+#error "LBFAST_BACKEND=hip_cpp needs 8 x 8 x 8 tiles (GPUTILEX, GPUTILEY, GPUTILEZ = 8)."
 #endif
 #endif

@@ -35,10 +35,10 @@ endif()
 
 project(LBFAST VERSION 1.1.0 LANGUAGES C Fortran)
 
-# nvfortran builds every backend; gfortran (GNU) only LBFAST_BACKEND=cuda_cpp (checked below)
+# nvfortran builds every backend; gfortran (GNU) only LBFAST_BACKEND=cuda_cpp or hip_cpp (checked below)
 if(NOT CMAKE_Fortran_COMPILER_ID MATCHES "^(NVHPC|GNU)$")
   message(FATAL_ERROR "LBFAST needs nvfortran from the NVIDIA HPC SDK (or gfortran for "
-    "LBFAST_BACKEND=cuda_cpp); CMake found ${CMAKE_Fortran_COMPILER_ID} (${CMAKE_Fortran_COMPILER}). "
+    "LBFAST_BACKEND=cuda_cpp or hip_cpp); CMake found ${CMAKE_Fortran_COMPILER_ID} (${CMAKE_Fortran_COMPILER}). "
     "Select it with -DCMAKE_Fortran_COMPILER=nvfortran in a new build directory.")
 endif()
 
@@ -64,15 +64,40 @@ set(LBFAST_EXTRA_DEFINES "" CACHE STRING
   "Additional macros for every source, e.g. BOUNCE_BACK;GETPOWER or NAME=value")
 set(LBFAST_EXE_NAME "main.x" CACHE STRING "Name of the executable")
 set(LBFAST_BACKEND "cuda_fortran" CACHE STRING
-  "GPU backend of the fused collide-and-stream kernel: cuda_fortran (default) or cuda_cpp (docs/CUDA_CPP_BACKEND.md)")
-set_property(CACHE LBFAST_BACKEND PROPERTY STRINGS cuda_fortran cuda_cpp)
-if(NOT LBFAST_BACKEND MATCHES "^(cuda_fortran|cuda_cpp)$")
-  message(FATAL_ERROR "LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '${LBFAST_BACKEND}'.")
+  "GPU backend of the fused collide-and-stream kernel: cuda_fortran (default), cuda_cpp or hip_cpp (docs/CUDA_CPP_BACKEND.md)")
+set_property(CACHE LBFAST_BACKEND PROPERTY STRINGS cuda_fortran cuda_cpp hip_cpp)
+if(NOT LBFAST_BACKEND MATCHES "^(cuda_fortran|cuda_cpp|hip_cpp)$")
+  message(FATAL_ERROR "LBFAST_BACKEND must be cuda_fortran (the default), cuda_cpp or hip_cpp, not '${LBFAST_BACKEND}'.")
 endif()
-if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU" AND NOT LBFAST_BACKEND STREQUAL "cuda_cpp")
-  message(FATAL_ERROR "gfortran builds only LBFAST_BACKEND=cuda_cpp; the default backend needs "
+if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU" AND NOT LBFAST_BACKEND MATCHES "^(cuda_cpp|hip_cpp)$")
+  message(FATAL_ERROR "gfortran builds only LBFAST_BACKEND=cuda_cpp or hip_cpp; the default backend needs "
     "nvfortran (OpenACC and CUDA Fortran). Add -DLBFAST_BACKEND=cuda_cpp, or select nvfortran in a "
     "new build directory.")
+endif()
+# hip_cpp: the sources of cuda_cpp compiled as HIP. Platform amd (the default): the CMake HIP language
+# (CMake >= 3.21, CMAKE_HIP_COMPILER a clang of ROCm) for HIP_OFFLOAD_ARCH, linked with libamdhip64;
+# platform nvidia (verification build): the CUDA language with the HIP headers of HIP_INCLUDE.
+set(LBFAST_HIP_PLATFORM "amd" CACHE STRING "Platform of LBFAST_BACKEND=hip_cpp: amd (default) or nvidia")
+set_property(CACHE LBFAST_HIP_PLATFORM PROPERTY STRINGS amd nvidia)
+set(HIP_OFFLOAD_ARCH "gfx90a" CACHE STRING "AMD target of LBFAST_BACKEND=hip_cpp (gfx90a: MI250X)")
+set(HIP_INCLUDE "" CACHE PATH "Headers of HIP for NVIDIA (hip/hip_runtime.h, hip/nvidia_detail/), LBFAST_HIP_PLATFORM=nvidia")
+set(LBFAST_HIP_LINK_OPTIONS "" CACHE STRING "Extra link options of hip_cpp on AMD, e.g. an rpath to the HIP runtime")
+set(LBFAST_CUDA_LANGUAGE OFF)
+if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+  set(LBFAST_CUDA_LANGUAGE ON)
+elseif(LBFAST_BACKEND STREQUAL "hip_cpp")
+  if(NOT LBFAST_HIP_PLATFORM MATCHES "^(amd|nvidia)$")
+    message(FATAL_ERROR "LBFAST_HIP_PLATFORM must be amd (the default) or nvidia, not '${LBFAST_HIP_PLATFORM}'.")
+  endif()
+  if(LBFAST_HIP_PLATFORM STREQUAL "nvidia")
+    set(LBFAST_CUDA_LANGUAGE ON)
+    if(NOT EXISTS "${HIP_INCLUDE}/hip/nvidia_detail/nvidia_hip_runtime.h")
+      message(FATAL_ERROR "LBFAST_HIP_PLATFORM=nvidia needs HIP_INCLUDE, a directory holding hip/hip_runtime.h "
+        "and hip/nvidia_detail/ (HIP for NVIDIA); HIP_INCLUDE='${HIP_INCLUDE}'.")
+    endif()
+  elseif(CMAKE_VERSION VERSION_LESS 3.21)
+    message(FATAL_ERROR "LBFAST_BACKEND=hip_cpp on AMD needs CMake >= 3.21 (HIP language); this is ${CMAKE_VERSION}.")
+  endif()
 endif()
 option(LBFAST_NVTX
   "NVTX ranges in the host functions of the C++ backend (LBFAST_BACKEND=cuda_cpp), for Nsight Systems, as make LBFAST_NVTX=1" OFF)
@@ -119,7 +144,8 @@ foreach(var IN ITEMS LBFAST_C_SOURCES LBFAST_NVML_C_SOURCES LBFAST_NVML_F_SOURCE
     LBFAST_DEBUG_GPU_OPTS LBFAST_DEBUG_CHECKS LBFAST_CUDA_CPP_SOURCES
     LBFAST_CUDA_CPP_HEADERS LBFAST_NVCC_FLAGS LBFAST_NVCC_RELEASE_GPU_OPTS
     LBFAST_CXX_RUNTIME_LIBS LBFAST_NVCC_DEBUG_GPU_OPTS LBFAST_GNU_FFLAGS LBFAST_GNU_RELEASE_OPT LBFAST_GNU_DEBUG_OPT
-    LBFAST_GNU_DEBUG_CHECKS)
+    LBFAST_GNU_DEBUG_CHECKS LBFAST_HIP_FLAGS LBFAST_HIP_RELEASE_GPU_OPTS LBFAST_HIP_DEBUG_GPU_OPTS LBFAST_HIP_LIBS
+    LBFAST_HIP_NVIDIA_FLAGS)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "${var} is missing from lbfast_build.mk")
   endif()
@@ -131,12 +157,14 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   set(gpu_opts ${LBFAST_DEBUG_GPU_OPTS})
   set(checks ${LBFAST_DEBUG_CHECKS})
   set(nvcc_gpu_opts ${LBFAST_NVCC_DEBUG_GPU_OPTS})
+  set(hip_gpu_opts ${LBFAST_HIP_DEBUG_GPU_OPTS})
 else()
   set(opt ${LBFAST_RELEASE_OPT})
   set(link_opt ${LBFAST_RELEASE_LINK_OPT})
   set(gpu_opts ${LBFAST_RELEASE_GPU_OPTS})
   set(checks "")
   set(nvcc_gpu_opts ${LBFAST_NVCC_RELEASE_GPU_OPTS})
+  set(hip_gpu_opts ${LBFAST_HIP_RELEASE_GPU_OPTS})
 endif()
 # gfortran: its own flags (lbfast_build.mk, LBFAST_GNU_*) for the Fortran sources and the link
 if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
@@ -162,7 +190,7 @@ endif()
 # does. The executable is linked by the Fortran compiler with the static CUDA
 # runtime of the toolkit of the CUDA compiler (CUDA::cudart_static, below);
 # CMake must not add a second copy of it.
-if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+if(LBFAST_CUDA_LANGUAGE)
   if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
     set(CMAKE_CUDA_COMPILER nvcc)
   endif()
@@ -184,6 +212,18 @@ if(LBFAST_BACKEND STREQUAL "cuda_cpp")
   foreach(kind IN ITEMS IMPLICIT HOST_IMPLICIT)
     set(CMAKE_CUDA_${kind}_LINK_DIRECTORIES "")
     set(CMAKE_CUDA_${kind}_LINK_LIBRARIES "")
+  endforeach()
+elseif(LBFAST_BACKEND STREQUAL "hip_cpp")
+  # hip_cpp on AMD: the HIP language for HIP_OFFLOAD_ARCH, flags only from lbfast_build.mk; the Fortran
+  # compiler links with libamdhip64 (below), without the implicit libraries of the HIP compiler
+  set(CMAKE_HIP_ARCHITECTURES "${HIP_OFFLOAD_ARCH}")
+  enable_language(HIP)
+  foreach(cfg IN ITEMS RELEASE DEBUG RELWITHDEBINFO MINSIZEREL)
+    set(CMAKE_HIP_FLAGS_${cfg} "")
+  endforeach()
+  foreach(kind IN ITEMS IMPLICIT HOST_IMPLICIT)
+    set(CMAKE_HIP_${kind}_LINK_DIRECTORIES "")
+    set(CMAKE_HIP_${kind}_LINK_LIBRARIES "")
   endforeach()
 endif()
 
@@ -284,6 +324,11 @@ endif()
 set(backend_definitions "")
 if(LBFAST_BACKEND STREQUAL "cuda_cpp")
   set(backend_definitions LBFAST_CUDA_CPP)
+elseif(LBFAST_BACKEND STREQUAL "hip_cpp")
+  set(backend_definitions LBFAST_HIP_CPP)
+  if(LBFAST_HIP_PLATFORM STREQUAL "nvidia")
+    list(APPEND backend_definitions LBFAST_HIP_NVIDIA)
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -291,7 +336,7 @@ endif()
 # ---------------------------------------------------------------------------
 set(c_sources ${LBFAST_C_SOURCES})
 set(f_sources ${LBFAST_F_SOURCES})
-if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+if(LBFAST_BACKEND MATCHES "^(cuda_cpp|hip_cpp)$")
   # no CUDA Fortran source in the C++ build
   list(FILTER f_sources EXCLUDE REGEX "^lb_cuda_")
 endif()
@@ -305,7 +350,7 @@ endif()
 # backend compiles and links with OpenACC and gives every Fortran source the
 # GPU options; cuda_cpp builds no CUDA Fortran source and gives the Fortran
 # sources no GPU option.
-if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+if(LBFAST_BACKEND MATCHES "^(cuda_cpp|hip_cpp)$")
   set(acc_flags "")
   set(fortran_flags ${fortran_opt} ${fortran_common} ${fortran_checks})
   set(cuda_fortran_flags ${opt} ${LBFAST_FFLAGS} "-gpu=cc${GPUCC},${gpu_opts}" ${LBFAST_INFO} ${checks})
@@ -418,16 +463,30 @@ endforeach()
 
 add_executable(lbfast ${c_sources})
 target_link_libraries(lbfast PRIVATE ${fortran_targets})
-if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+if(LBFAST_BACKEND MATCHES "^(cuda_cpp|hip_cpp)$")
   target_sources(lbfast PRIVATE ${LBFAST_CUDA_CPP_SOURCES})
   set(cuda_header_deps ${header_deps})
   foreach(header IN LISTS LBFAST_CUDA_CPP_HEADERS)
     list(APPEND cuda_header_deps "${CMAKE_CURRENT_SOURCE_DIR}/${header}")
   endforeach()
+  if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+    set(backend_compile_options ${LBFAST_NVCC_FLAGS} ${nvcc_gpu_opts})
+  elseif(LBFAST_HIP_PLATFORM STREQUAL "nvidia")
+    # -x cu of LBFAST_HIP_NVIDIA_FLAGS is the language CMake already gives the .cu sources
+    set(hip_nv_flags ${LBFAST_HIP_NVIDIA_FLAGS})
+    list(REMOVE_ITEM hip_nv_flags -x cu)
+    set(backend_compile_options ${hip_nv_flags} "-I${HIP_INCLUDE}" ${LBFAST_NVCC_FLAGS} ${nvcc_gpu_opts})
+  else()
+    set_source_files_properties(${LBFAST_CUDA_CPP_SOURCES} PROPERTIES LANGUAGE HIP)
+    set(backend_compile_options ${LBFAST_HIP_FLAGS} ${hip_gpu_opts})
+  endif()
   set_source_files_properties(${LBFAST_CUDA_CPP_SOURCES} PROPERTIES
-    COMPILE_OPTIONS "${LBFAST_NVCC_FLAGS};${nvcc_gpu_opts}"
+    COMPILE_OPTIONS "${backend_compile_options}"
     COMPILE_DEFINITIONS "${backend_definitions}"
     OBJECT_DEPENDS "${cuda_header_deps}")
+  if(LBFAST_NVTX AND LBFAST_BACKEND STREQUAL "hip_cpp")
+    message(FATAL_ERROR "LBFAST_NVTX is a CUDA option; it is not available with LBFAST_BACKEND=hip_cpp.")
+  endif()
   if(LBFAST_NVTX)
     # header-only NVTX 3 of the CUDA toolkit, which needs libdl
     set_property(SOURCE ${LBFAST_CUDA_CPP_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS LBFAST_NVTX)
@@ -449,7 +508,18 @@ if(LBFAST_NVML)
   set_property(SOURCE ${LBFAST_NVML_C_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS _NVML)
   set_property(SOURCE ${LBFAST_NVML_C_SOURCES} APPEND PROPERTY OBJECT_DEPENDS ${header_deps})
 endif()
-if(LBFAST_BACKEND STREQUAL "cuda_cpp")
+if(LBFAST_BACKEND STREQUAL "hip_cpp" AND LBFAST_HIP_PLATFORM STREQUAL "amd")
+  # linked by the Fortran compiler with the shared HIP runtime (libamdhip64 of ROCM_PATH or of the HIP
+  # compiler's installation)
+  get_filename_component(hip_compiler_dir "${CMAKE_HIP_COMPILER}" DIRECTORY)
+  find_library(LBFAST_AMDHIP64 amdhip64 HINTS "$ENV{ROCM_PATH}/lib" "${hip_compiler_dir}/../lib"
+    "${hip_compiler_dir}/../../lib" REQUIRED)
+  target_link_options(lbfast PRIVATE ${fortran_link_opt} ${fortran_checks} ${LBFAST_HIP_LINK_OPTIONS})
+  target_link_libraries(lbfast PRIVATE "${LBFAST_AMDHIP64}")
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_link_libraries(lbfast PRIVATE ${LBFAST_CXX_RUNTIME_LIBS})
+  endif()
+elseif(LBFAST_BACKEND MATCHES "^(cuda_cpp|hip_cpp)$")
   # linked by the Fortran compiler without -cuda, with the static CUDA runtime of the toolkit of
   # the CUDA compiler (CMAKE_CUDA_RUNTIME_LIBRARY is None, so this is the only copy)
   find_package(CUDAToolkit REQUIRED)

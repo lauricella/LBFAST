@@ -70,7 +70,7 @@
 !------------------------------------------------------------------------------------------------
 module backend_halo
 
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
    use iso_c_binding
    use vars, only: strdb,nx,ny,nz,lx,ly,lz,nxblock,nyblock,nzblock,nxyblock,nblocks,nhfields, &
     TILE_DIMx,TILE_DIMy,TILE_DIMz,step
@@ -254,22 +254,22 @@ contains
       lsetup=.true.
 
       if(myrank==0)then
-         write(6,'(5a,i0,a,i0,a)')'C++ CUDA backend: halo exchange of the moments by the ', &
+         write(6,'(6a,i0,a,i0,a)')lbfast_cpp_label,': halo exchange of the moments by the ', &
           trim(path_name(ipath)),' path (LBFAST_CUDA_CPP_HALOS=',trim(path_name(ipath)),'); rank 0: ', &
           nsend,' MPI directions, ',nperiodic,' periodic copies'
          if(lprobe .or. lpoison_before .or. lpoison_after .or. lserial)then
-            write(6,'(a,l1,a,l1,a,l1,a,l1)')'C++ CUDA backend: halo diagnostics: probe ',lprobe, &
+            write(6,'(2a,l1,a,l1,a,l1,a,l1)')lbfast_cpp_label,': halo diagnostics: probe ',lprobe, &
              ', poisoning before ',lpoison_before,', poisoning after ',lpoison_after, &
              ', periodic copies after MPI_Waitall ',lserial
          endif
          if(lprobe)then
             istat=lbfast_ctx_stream(fields_ctx(),ctx_stream)
 #ifdef _OPENACC
-            write(6,'(a,i0,a,i0)')'C++ CUDA backend: CUDA stream of the OpenACC synchronous queue ', &
+            write(6,'(2a,i0,a,i0)')lbfast_cpp_label,': CUDA stream of the OpenACC synchronous queue ', &
              transfer(acc_queue_cuda_stream(-1_c_long_long),0_c_intptr_t), &
              ', stream of the backend context ',ctx_stream
 #else
-            write(6,'(a,i0)')'C++ CUDA backend: stream of the backend context ',ctx_stream
+            write(6,'(2a,i0)')lbfast_cpp_label,': stream of the backend context ',ctx_stream
 #endif
          endif
          call flush(6)
@@ -287,11 +287,11 @@ contains
       if(lpending .or. nhreqs/=0)call doerror(6,'ERROR: halo exchange of the moments finalized '// &
        'with MPI requests pending')
       if(myrank==0 .and. lpoison_before)then
-         write(6,'(a,i0,a)')'C++ CUDA backend: halo poisoning before the exchange: ',npoison_before, &
+         write(6,'(2a,i0,a)')lbfast_cpp_label,': halo poisoning before the exchange: ',npoison_before, &
           ' exchanges, every node of the first halo layer written by each (rank 0)'
       endif
       if(myrank==0 .and. lpoison_after)then
-         write(6,'(a,i0,a)')'C++ CUDA backend: halo poisoning after the exchange: ',npoison_after, &
+         write(6,'(2a,i0,a)')lbfast_cpp_label,': halo poisoning after the exchange: ',npoison_after, &
           ' exchanges followed by the poisoning of the corners, the deeper halo tiles and the buffers'
       endif
       istat=lbfast_halo_destroy(hb)

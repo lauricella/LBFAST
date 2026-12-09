@@ -42,7 +42,7 @@ module prints
     lsizes,skip_lsizes,skip_myoffset,skip_gsizes,read_isfluid_parallel, &
     write_file_raw_par_isfluid,read_init_parallel,bcast_world_iarr,barrier_world, &
     restart_abort,sum_world_i8arr,min_world_i8,pbc_x,pbc_y,pbc_z,proc_x,proc_y,proc_z
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
    ! C++ backend: the output arrays are computed by the backend from its device fields
    use backend_fields, only : fields_print
 #endif
@@ -821,7 +821,7 @@ contains
       implicit none
       
       integer, intent(in) :: iframe
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       ! C++ backend: the identifier of a buffer of the moments in the backend context
       integer, intent(in) :: hfields_s
 #else
@@ -842,7 +842,7 @@ contains
 #ifdef FUSED_MOMENTS
       lupd=lprint_moments_update
 #endif
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       ! C++ backend: the same arrays computed on the GPU by the backend (lbfast_print_moments) from
       ! the buffer of the moments named by hfields_s, then downloaded into rhoprint and velprint
       call fields_print(hfields_s,lupd)
@@ -1512,7 +1512,7 @@ contains
       ! the bit keeps its meaning.
       if(lplc)restart_build_bits=ibset(restart_build_bits,15)
 #endif
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       ! bit 16: the GPU backend of the fused collide-and-stream kernel, set for the C++ CUDA backend
       ! (LBFAST_BACKEND=cuda_cpp, docs/CUDA_CPP_BACKEND.md). The two backends give the same
       ! operations rounded differently (nvcc and nvfortran contract multiply-adds differently), so a
@@ -1573,7 +1573,7 @@ contains
 #endif
 
    end subroutine restart_id_list
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
 
    ! C++ backend: true when the restart file this run writes holds arrays of the other buffer of the
    ! moments (ids 2xx, with lrestart_full), whose host copy write_restart then needs
@@ -1902,7 +1902,7 @@ contains
       if(rb==8)allocate(buf8(nx,ny,nz))
 
       ! host copies of the buffers the file holds
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       ! C++ backend: hnew and hold are already host copies: the integrator downloads them from the
       ! device fields before this call (restart_other_buffer tells whether hold is written)
 #else
@@ -2881,7 +2881,7 @@ contains
         endif
       enddo
 #endif
-#ifndef LBFAST_CUDA_CPP
+#ifndef LBFAST_CPP_BACKEND
       ! (C++ backend: the integrator uploads hflip and hflop to the device fields after this call)
       !$acc update device(hflip,hflop)
 #endif

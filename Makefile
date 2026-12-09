@@ -34,8 +34,10 @@ SHELL=/bin/sh
 GPUCC ?= all
 
 # GPU backend of the fused collide-and-stream kernel (docs/CUDA_CPP_BACKEND.md):
-# cuda_fortran, the default, or cuda_cpp, the C++ CUDA backend of backends/,
-# given on the command line: make nvfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp.
+# cuda_fortran, the default, cuda_cpp, the C++ CUDA backend of backends/, or
+# hip_cpp, the same sources compiled as HIP (experimental), given on the command
+# line: make nvfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp,
+# make gfortran-mpi LBFAST_BACKEND=hip_cpp HIP_OFFLOAD_ARCH=gfx90a (or ftn-mpi on LUMI).
 # cuda_cpp compiles LBFAST_CUDA_CPP_SOURCES with NVCC and defines
 # LBFAST_CUDA_CPP for every source; configurations it does not support stop
 # the build (backends/lbfast_backend_check.h).
@@ -59,6 +61,35 @@ CUDA_LIBDIR ?= $(abspath $(shell $(NVCC) --dryrun -c -x cu /dev/null -o /dev/nul
 LINK_GPU =
 LINK_LIBS = -L$(CUDA_LIBDIR) $(LBFAST_CUDART_LIBS) $(if $(LBFAST_DEBUG_LINK),$(LBFAST_CXX_RUNTIME_LIBS))
 CUDART_CHECK = cudart-check
+else ifeq ($(LBFAST_BACKEND),hip_cpp)
+# hip_cpp: the sources of cuda_cpp compiled as HIP (LBFAST_HIP_CPP) by HIPCC for the AMD target
+# HIP_OFFLOAD_ARCH and linked with libamdhip64 of HIP_LIBDIR (from ROCM_PATH, or hipconfig --path);
+# LBFAST_HIP_PLATFORM=nvidia compiles them with NVCC and the HIP headers of HIP_INCLUDE for an NVIDIA
+# GPU (verification build, LBFAST_HIP_NVIDIA) and links the static CUDA runtime as cuda_cpp.
+LBFAST_HIP_PLATFORM ?= amd
+HIP_OFFLOAD_ARCH ?= gfx90a
+HIPCC ?= hipcc
+BACKEND_OBJS = $(LBFAST_CUDA_CPP_SOURCES:.cu=.o)
+BACKEND_ACC =
+HOST_GREL =
+HOST_GDBG = $(LBFAST_DEBUG_CHECKS)
+F_SOURCES = $(filter-out lb_cuda_%.f90,$(LBFAST_F_SOURCES))
+LINK_GPU =
+ifeq ($(LBFAST_HIP_PLATFORM),amd)
+BACKEND_DEFS = -DLBFAST_HIP_CPP
+HIP_PATH_DIR ?= $(if $(ROCM_PATH),$(ROCM_PATH),$(shell hipconfig --path 2>/dev/null))
+HIP_LIBDIR ?= $(HIP_PATH_DIR)/lib
+LINK_LIBS = -L$(HIP_LIBDIR) $(LBFAST_HIP_LIBS) $(if $(LBFAST_DEBUG_LINK),$(LBFAST_CXX_RUNTIME_LIBS))
+CUDART_CHECK = hiprt-check
+else ifeq ($(LBFAST_HIP_PLATFORM),nvidia)
+BACKEND_DEFS = -DLBFAST_HIP_CPP -DLBFAST_HIP_NVIDIA
+HIP_INCLUDE ?=
+CUDA_LIBDIR ?= $(abspath $(shell $(NVCC) --dryrun -c -x cu /dev/null -o /dev/null 2>&1 | sed -n 's/^\#\$$ TOP=//p' | head -1)/lib64)
+LINK_LIBS = -L$(CUDA_LIBDIR) $(LBFAST_CUDART_LIBS) $(if $(LBFAST_DEBUG_LINK),$(LBFAST_CXX_RUNTIME_LIBS))
+CUDART_CHECK = cudart-check hipnv-check
+else
+$(error LBFAST_HIP_PLATFORM must be amd (the default) or nvidia, not '$(LBFAST_HIP_PLATFORM)')
+endif
 else ifeq ($(LBFAST_BACKEND),cuda_fortran)
 BACKEND_DEFS =
 BACKEND_OBJS =
@@ -70,11 +101,11 @@ LINK_GPU = $(LBFAST_LDFLAGS) -gpu=cc$(GPUCC),$(LBFAST_LINK_GPU_OPTS) $(LBFAST_IN
 LINK_LIBS =
 CUDART_CHECK =
 else
-$(error LBFAST_BACKEND must be cuda_fortran (the default) or cuda_cpp, not '$(LBFAST_BACKEND)')
+$(error LBFAST_BACKEND must be cuda_fortran (the default), cuda_cpp or hip_cpp, not '$(LBFAST_BACKEND)')
 endif
 # The debug targets tell their link (the sub-make, through the environment) that it is a debug
 # build: with cuda_cpp it adds the C++ run time (LBFAST_CXX_RUNTIME_LIBS); no effect otherwise.
-nvfortran-debug nvfortran-mpi-debug gfortran-debug gfortran-mpi-debug: export LBFAST_DEBUG_LINK = 1
+nvfortran-debug nvfortran-mpi-debug gfortran-debug gfortran-mpi-debug ftn-mpi-debug: export LBFAST_DEBUG_LINK = 1
 # nvcc code generation for GPUCC: all architectures, or the SASS of one
 # compute capability (GPUCC=80: sm_80)
 NVCC_ARCH = $(if $(filter all,$(GPUCC)),-arch=all,-arch=compute_$(GPUCC) -code=sm_$(GPUCC))
@@ -99,8 +130,21 @@ LDREL = $(LBFAST_RELEASE_LINK_OPT) $(BACKEND_ACC) $(LINK_GPU)
 FDBG  = $(LBFAST_DEBUG_OPT) $(LBFAST_FFLAGS) $(BACKEND_ACC) $(BACKEND_DEFS)
 GDBG  = -gpu=cc$(GPUCC),$(LBFAST_DEBUG_GPU_OPTS) $(LBFAST_INFO) $(LBFAST_DEBUG_CHECKS)
 LDDBG = $(LBFAST_DEBUG_LINK_OPT) $(BACKEND_ACC) $(LINK_GPU) $(LBFAST_DEBUG_CHECKS)
+# NVCCFLAGS of the targets: the flags of the compiler of the backend (nvcc for cuda_cpp and for
+# hip_cpp on the NVIDIA platform, HIPCC for hip_cpp on AMD)
+ifeq ($(LBFAST_BACKEND)$(LBFAST_HIP_PLATFORM),hip_cppamd)
+BACKEND_CXX = $(HIPCC)
+NVREL = $(LBFAST_RELEASE_OPT) -x hip --offload-arch=$(HIP_OFFLOAD_ARCH) $(LBFAST_HIP_FLAGS) $(LBFAST_HIP_RELEASE_GPU_OPTS) $(BACKEND_DEFS)
+NVDBG = $(LBFAST_DEBUG_OPT) -x hip --offload-arch=$(HIP_OFFLOAD_ARCH) $(LBFAST_HIP_FLAGS) $(LBFAST_HIP_DEBUG_GPU_OPTS) $(BACKEND_DEFS)
+else ifeq ($(LBFAST_BACKEND),hip_cpp)
+BACKEND_CXX = $(NVCC)
+NVREL = $(LBFAST_RELEASE_OPT) $(LBFAST_HIP_NVIDIA_FLAGS) -I$(HIP_INCLUDE) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_RELEASE_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
+NVDBG = $(LBFAST_DEBUG_OPT) $(LBFAST_HIP_NVIDIA_FLAGS) -I$(HIP_INCLUDE) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_DEBUG_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
+else
+BACKEND_CXX = $(NVCC)
 NVREL = $(LBFAST_RELEASE_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_RELEASE_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
 NVDBG = $(LBFAST_DEBUG_OPT) $(LBFAST_NVCC_FLAGS) $(LBFAST_NVCC_DEBUG_GPU_OPTS) $(NVCC_ARCH) $(BACKEND_DEFS) $(NVTX_DEFS)
+endif
 
 # Object lists from lbfast_build.mk; lb_cuda_*.o are compiled with FCUDAFLAGS
 C_OBJS      = $(LBFAST_C_SOURCES:.c=.o)
@@ -218,9 +262,10 @@ GNU_LDDBG = $(LBFAST_GNU_DEBUG_OPT) $(LBFAST_GNU_DEBUG_CHECKS)
 .PHONY: gnu-check
 gfortran gfortran-debug: GNUFC=gfortran
 gfortran-mpi gfortran-mpi-debug: GNUFC=mpif90
+ftn-mpi ftn-mpi-debug: GNUFC=ftn
 gnu-check:
-	@test "$(LBFAST_BACKEND)" = cuda_cpp || { \
-	  echo "Error: the gfortran targets build only LBFAST_BACKEND=cuda_cpp; the default backend"; \
+	@test "$(LBFAST_BACKEND)" = cuda_cpp || test "$(LBFAST_BACKEND)" = hip_cpp || { \
+	  echo "Error: the gfortran targets build only LBFAST_BACKEND=cuda_cpp or hip_cpp; the default backend"; \
 	  echo "needs nvfortran (OpenACC and CUDA Fortran)."; exit 1; }
 	@$(GNUFC) --version 2>/dev/null | head -1 | grep -q 'GNU Fortran' || { \
 	  echo "Error: $(GNUFC) does not call gfortran: load a gfortran and, for the MPI targets, an MPI"; \
@@ -266,6 +311,29 @@ gfortran-mpi-debug: gnu-check
 	TYPE=seq \
 	EX=$(EXP) BINROOT=$(BINROOT) seq
 
+# ftn-mpi, ftn-mpi-debug: the Cray compiler wrappers of PrgEnv-gnu (LUMI): ftn (gfortran with the
+# Fortran module mpi of Cray MPICH) and cc, with the GNU flags of the gfortran targets; the wrappers add
+# the MPI library and, with craype-accel-amd-gfx90a, its GPU transport library. LBFAST_BACKEND=hip_cpp.
+ftn-mpi: gnu-check
+	$(MAKE) CC=cc \
+	FC=ftn \
+	CFLAGS="$(LBFAST_GNU_RELEASE_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
+	FFLAGS="$(GNU_FREL) -DMPI -I$(CURDIR) " \
+	LDFLAGS="$(GNU_LDREL) -DMPI -I$(CURDIR) -o" \
+	TYPE=seq \
+	EX=$(EXP) BINROOT=$(BINROOT) seq
+
+ftn-mpi-debug: gnu-check
+	$(MAKE) CC=cc \
+	FC=ftn \
+	CFLAGS="$(LBFAST_GNU_DEBUG_OPT) -I$(CURDIR) " \
+	NVCCFLAGS="$(NVDBG) -I$(CURDIR) " \
+	FFLAGS="$(GNU_FDBG) -DMPI -I$(CURDIR) " \
+	LDFLAGS="$(GNU_LDDBG) -DMPI -I$(CURDIR) -o" \
+	TYPE=seq \
+	EX=$(EXP) BINROOT=$(BINROOT) seq
+
 nvfortran-nvml-mpi: nvml-check
 	$(MAKE) CC=mpicc \
 	FC=mpif90 \
@@ -285,6 +353,20 @@ seqnvml: $(CUDART_CHECK) $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS)
 	$(FC) $(LDFLAGS) $(EX) $(C_OBJS) $(BACKEND_OBJS) $(NVML_C_OBJS) $(NVML_F_OBJS) $(F_OBJS) \
 	-L$(NVML_LIB) -lnvidia-ml $(strip $(NVTX_LIBS) $(LINK_LIBS))
 
+# hip_cpp on AMD: stop before the link when libamdhip64 is not where HIP_LIBDIR points; on NVIDIA when
+# HIP_INCLUDE does not hold the headers of HIP for NVIDIA
+.PHONY: hiprt-check hipnv-check
+hiprt-check:
+	@test -f "$(HIP_LIBDIR)/libamdhip64.so" || { \
+	  echo "Error: libamdhip64.so not found in HIP_LIBDIR=$(HIP_LIBDIR)"; \
+	  echo "Load the rocm module (ROCM_PATH) or set HIP_LIBDIR to the lib directory of the HIP runtime."; \
+	  exit 1; }
+hipnv-check:
+	@test -f "$(HIP_INCLUDE)/hip/nvidia_detail/nvidia_hip_runtime.h" || { \
+	  echo "Error: HIP_INCLUDE=$(HIP_INCLUDE) does not hold hip/hip_runtime.h and hip/nvidia_detail/"; \
+	  echo "(HIP for NVIDIA: the headers of HIP and of hipother); LBFAST_HIP_PLATFORM=nvidia needs them."; \
+	  exit 1; }
+
 # cuda_cpp: stop before the link when the static CUDA runtime is not where CUDA_LIBDIR points
 .PHONY: cudart-check
 cudart-check:
@@ -296,9 +378,9 @@ cudart-check:
 $(C_OBJS): %.o: %.c
 	$(CC) $(CFLAGS) -c $<
 
-ifeq ($(LBFAST_BACKEND),cuda_cpp)
+ifneq ($(filter cuda_cpp hip_cpp,$(LBFAST_BACKEND)),)
 $(BACKEND_OBJS): %.o: %.cu $(LBFAST_HEADERS) $(LBFAST_CUDA_CPP_HEADERS)
-	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+	$(BACKEND_CXX) $(NVCCFLAGS) -c $< -o $@
 endif
 
 $(NVML_C_OBJS): %.o: %.c $(LBFAST_HEADERS)

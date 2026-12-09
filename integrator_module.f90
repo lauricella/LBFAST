@@ -2,7 +2,7 @@
 ! HF_FLIP and HF_FLOP name the two buffers of the moments in the calls of the halo exchange and of
 ! the fused kernel: the arrays, or with the C++ backend their identifiers in the backend context
 ! (backend_fields_module.f90), which owns their device memory
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
 #define HF_FLIP lbfast_field_hfields_flip
 #define HF_FLOP lbfast_field_hfields_flop
 #else
@@ -28,7 +28,7 @@ module integrator_module
            c_send_buffmpi,c_recv_buffmpi,c_nbuffmpi_send,c_nbuffmpi_recv, &
            exchange_phifields_sendrecv,exchange_phifields_intpbc,exchange_phifields_wait, &
            exchange_auxfields_sendrecv,exchange_auxfields_intpbc,exchange_auxfields_wait, &
-#ifndef LBFAST_CUDA_CPP
+#ifndef LBFAST_CPP_BACKEND
            exchange_hfields_sendrecv,exchange_hfields_intpbc,exchange_hfields_wait, &
 #endif
            exchange_forces_sendrecv,exchange_forces_intpbc,exchange_forces_wait, &
@@ -75,12 +75,12 @@ module integrator_module
 #endif
 #endif
 #endif
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
    ! the step of the fused kernel and the interface probe of the C++ backend, in standard Fortran
    ! (backend_driver_module.f90), under the names the calls use
    use backend_driver, only : fused_lb_cuda=>fused_LB_backend,cuda_cpp_probe
 #endif
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
    ! C++ backend: the halo exchange of the moments goes through backend_halo_module.f90, which runs
    ! it in the backend; the calls below keep their names and places (docs/CUDA_CPP_BACKEND.md)
    use backend_halo, only : exchange_hfields_sendrecv=>halo_hfields_sendrecv, &
@@ -145,7 +145,7 @@ contains
       flip=mod(step,2)+1     
       flop = 3 - flip
  
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       ! C++ backend: hfields_flip, hfields_flop, isfluid, forces and the output arrays rhoprint and
       ! velprint are device fields of a context of the backend, created here
       ! (backend_fields_module.f90), which owns their device memory. No OpenACC data region exists
@@ -330,7 +330,7 @@ contains
 #else
          call restart_load(iframe,iframe2D,step0,hfields_flip,hfields_flop)
 #endif
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
          ! C++ backend: the loaded state to the device fields (the bytes that restart_load updates
          ! on the device in the default build)
          call fields_upload(HF_FLIP,lbfast_transfer_productive)
@@ -366,7 +366,7 @@ contains
 	  if(ldiagnostic)call end_timing2("LB","ex_phifields_wait")
 #endif
  
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       ! halo exchange of the moments of the C++ backend: path, buffers and tables (once)
       call halo_hfields_setup
 #endif
@@ -381,7 +381,7 @@ contains
 	  call exchange_hfields_wait(HF_FLIP)
 	  if(ldiagnostic)call end_timing2("LB","ex_hfields_wait")	  
 
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       ! interface probe of the C++ backend, only when the environment variable LBFAST_CUDA_CPP_PROBE
       ! is 1 (docs/CUDA_CPP_BACKEND.md); the state of the run is unchanged
       call cuda_cpp_probe()
@@ -428,7 +428,7 @@ contains
 #endif
       ! global step of the state in the flip buffers (0, or the step of the restart file)
       step=step0
-#ifndef LBFAST_CUDA_CPP
+#ifndef LBFAST_CPP_BACKEND
       !$acc update device(step)
 #else
       ! (C++ backend: no device code reads step, flip or flop; they are not updated on the device,
@@ -494,7 +494,7 @@ contains
          ! step, flip and flop are passed to the kernels with host_data use_device, so their device
          ! copies are updated at every step. The field buffers are not indexed by flip and flop: each
          ! call passes hfields_flip/hfields_flop (and the phi buffers) explicitly.
-#ifndef LBFAST_CUDA_CPP
+#ifndef LBFAST_CPP_BACKEND
          !$acc wait
          !$acc update device(step,flip,flop)
          !$acc wait
@@ -849,7 +849,7 @@ contains
          step=step+1
          flip=mod(step,2)+1     
          flop = 3 - flip
-#ifndef LBFAST_CUDA_CPP
+#ifndef LBFAST_CPP_BACKEND
          !$acc wait
          !$acc update device(step,flip,flop)
          !$acc wait
@@ -1183,7 +1183,7 @@ contains
 	 
       enddo
 110   continue      
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       call fields_loop_mark(2)
 #endif
       ts2=current_time()
@@ -1199,7 +1199,7 @@ contains
 #ifdef TWOCOMPONENT
             call write_restart(iframe,iframe2D,step,hfields_flip,hfields_flop,phifields_flip,phifields_flop)
 #else      
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
             ! C++ backend: host copies of the newest buffer and, when the file holds it, of the other
             call fields_download(HF_FLIP,lbfast_transfer_productive)
             if(restart_other_buffer())call fields_download(HF_FLOP,lbfast_transfer_productive)
@@ -1210,7 +1210,7 @@ contains
 #ifdef TWOCOMPONENT
             call write_restart(iframe,iframe2D,step,hfields_flop,hfields_flip,phifields_flop,phifields_flip)
 #else      
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
             call fields_download(HF_FLOP,lbfast_transfer_productive)
             if(restart_other_buffer())call fields_download(HF_FLIP,lbfast_transfer_productive)
 #endif
@@ -1239,7 +1239,7 @@ contains
 #if defined(TAYLORGREEN) || defined(LAMBTEST) || defined(LAPLACE) || defined(CAPILLARYWAVE)
       call close_benchmark(142) 
 #endif
-#ifdef LBFAST_CUDA_CPP
+#ifdef LBFAST_CPP_BACKEND
       ! release of the halo exchange of the backend: every MPI request has been completed; then
       ! of the context of the device fields, which the exchange uses
       call halo_hfields_finalize
