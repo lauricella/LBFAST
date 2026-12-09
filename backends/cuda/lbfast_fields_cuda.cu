@@ -13,7 +13,7 @@
 #include "backends/lbfast_backend.h"
 #include "backends/cuda/lbfast_ctx_cuda.h"
 
-#include <cuda_runtime.h>
+#include "backends/common/lbfast_gpu_runtime.h"
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -21,8 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef LBFAST_CUDA_CPP
-#error "backends/cuda/lbfast_fields_cuda.cu is built only with LBFAST_BACKEND=cuda_cpp (macro LBFAST_CUDA_CPP)."
+#if !defined(LBFAST_CUDA_CPP) && !defined(LBFAST_HIP_CPP)
+#error "backends/cuda/lbfast_fields_cuda.cu is built only with LBFAST_BACKEND=cuda_cpp or hip_cpp (macro LBFAST_CUDA_CPP or LBFAST_HIP_CPP)."
 #endif
 
 namespace lbfast_cuda_fields {
@@ -49,7 +49,7 @@ struct Field {
 /* the context; calloc'ed, so every member starts at zero */
 struct Ctx {
   lbfast_ctx_desc d;
-  cudaStream_t stream;
+  gpuStream_t stream;
   int own_stream;
   int attached;
   Field f[LBFAST_NFIELDS + 1];
@@ -59,7 +59,7 @@ struct Ctx {
 static const char *field_name[LBFAST_NFIELDS + 1] = {"", "hfields_flip", "hfields_flop", "isfluid",
                                                         "forces", "rhoprint", "velprint"};
 
-static int fail(cudaError_t err, const char *fmt, ...)
+static int fail(gpuError_t err, const char *fmt, ...)
 {
   char text[512];
   va_list ap;
@@ -72,9 +72,9 @@ static int fail(cudaError_t err, const char *fmt, ...)
 
 /* a failure of a call of the CUDA runtime: its status is reported, its pending error cleared so
    that a later cudaGetLastError (the launch checks) does not report it again */
-static int fail_rt(cudaError_t err, const char *fmt, ...)
+static int fail_rt(gpuError_t err, const char *fmt, ...)
 {
-  (void)cudaGetLastError();
+  (void)gpuGetLastError();
   char text[512];
   va_list ap;
   va_start(ap, fmt);
@@ -129,7 +129,7 @@ static void field_size(const lbfast_ctx_desc *d, int field, int64_t *bytes, int 
 
 static int null_ctx(const char *what)
 {
-  return fail(cudaErrorInvalidResourceHandle, "device fields: %s with a null context (no successful "
+  return fail(gpuErrorInvalidResourceHandle, "device fields: %s with a null context (no successful "
               "lbfast_ctx_create, or after lbfast_ctx_destroy)", what);
 }
 
@@ -138,10 +138,10 @@ static int check_field(Ctx *c, int field, const char *what, bool need_alloc)
 {
   if (c == nullptr) return null_ctx(what);
   if (field < 1 || field > LBFAST_NFIELDS)
-    return fail(cudaErrorInvalidValue, "device fields: %s of an unknown field %d (1 to %d)", what, field,
+    return fail(gpuErrorInvalidValue, "device fields: %s of an unknown field %d (1 to %d)", what, field,
                 LBFAST_NFIELDS);
   if (need_alloc && c->f[field].ptr == nullptr)
-    return fail(cudaErrorInvalidValue, "device fields: %s of field %d (%s), which is not allocated", what, field,
+    return fail(gpuErrorInvalidValue, "device fields: %s of field %d (%s), which is not allocated", what, field,
                 field_name[field]);
   return 0;
 }
@@ -204,38 +204,38 @@ extern "C" int lbfast_ctx_create(const lbfast_ctx_desc *desc, intptr_t *ctx)
   lbfast_backend_set_detail("");
   if (ctx != nullptr) *ctx = 0;
   if (desc == nullptr || ctx == nullptr)
-    return fail(cudaErrorInvalidValue, "device fields: lbfast_ctx_create needs a descriptor and a handle");
+    return fail(gpuErrorInvalidValue, "device fields: lbfast_ctx_create needs a descriptor and a handle");
   char msg[400];
-  if (!check_desc(desc, msg, sizeof(msg))) return fail(cudaErrorInvalidValue, "context descriptor: %s", msg);
+  if (!check_desc(desc, msg, sizeof(msg))) return fail(gpuErrorInvalidValue, "context descriptor: %s", msg);
   const int sel = lbfast_device_selected();
   if (sel >= 0 && desc->device != sel)
-    return fail(cudaErrorInvalidDevice, "device fields: a context on GPU %d, but GPU %d is the one selected for "
+    return fail(gpuErrorInvalidDevice, "device fields: a context on GPU %d, but GPU %d is the one selected for "
                 "this process (lbfast_device_select)", desc->device, sel);
-  cudaError_t err = cudaSetDevice(desc->device);
-  if (err != cudaSuccess) return fail_rt(err, "device fields: cudaSetDevice(%d)", desc->device);
+  gpuError_t err = gpuSetDevice(desc->device);
+  if (err != gpuSuccess) return fail_rt(err, "device fields: " LBFAST_GPU_PREFIX "SetDevice(%d)", desc->device);
   int dev = -1;
-  err = cudaGetDevice(&dev);
-  if (err != cudaSuccess) return fail_rt(err, "device fields: cudaGetDevice");
+  err = gpuGetDevice(&dev);
+  if (err != gpuSuccess) return fail_rt(err, "device fields: " LBFAST_GPU_PREFIX "GetDevice");
   if (dev != desc->device)
-    return fail(cudaErrorInvalidDevice, "device fields: the current GPU is %d, the rank uses GPU %d", dev,
+    return fail(gpuErrorInvalidDevice, "device fields: the current GPU is %d, the rank uses GPU %d", dev,
                 desc->device);
   Ctx *c = static_cast<Ctx *>(calloc(1, sizeof(Ctx)));
-  if (c == nullptr) return fail(cudaErrorMemoryAllocation, "device fields: host allocation of the context");
+  if (c == nullptr) return fail(gpuErrorMemoryAllocation, "device fields: host allocation of the context");
   c->d = *desc;
   if (desc->stream_mode == 1) {
-    err = cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking);
-    if (err == cudaSuccess) c->own_stream = 1;
+    err = gpuStreamCreateWithFlags(&c->stream, gpuStreamNonBlocking);
+    if (err == gpuSuccess) c->own_stream = 1;
   } else {
-    c->stream = reinterpret_cast<cudaStream_t>(desc->stream);
+    c->stream = reinterpret_cast<gpuStream_t>(desc->stream);
   }
   void *p = nullptr;
-  if (err == cudaSuccess) {
-    err = cudaMalloc(&p, sizeof(unsigned long long));
-    if (err == cudaSuccess) c->count = static_cast<unsigned long long *>(p);
+  if (err == gpuSuccess) {
+    err = gpuMalloc(&p, sizeof(unsigned long long));
+    if (err == gpuSuccess) c->count = static_cast<unsigned long long *>(p);
   }
-  if (err != cudaSuccess) {
-    (void)cudaGetLastError();
-    if (c->own_stream) cudaStreamDestroy(c->stream);
+  if (err != gpuSuccess) {
+    (void)gpuGetLastError();
+    if (c->own_stream) (void)gpuStreamDestroy(c->stream);
     free(c);
     return fail(err, "device fields: creation of the context (stream mode %d)", desc->stream_mode);
   }
@@ -248,28 +248,28 @@ extern "C" int lbfast_ctx_destroy(intptr_t ctx)
   Ctx *c = ctx_of(ctx);
   if (c == nullptr) return 0;
   if (c->attached > 0)
-    return fail(cudaErrorNotPermitted, "device fields: lbfast_ctx_destroy with %d halo exchange(s) still "
+    return fail(gpuErrorNotPermitted, "device fields: lbfast_ctx_destroy with %d halo exchange(s) still "
                 "created from the context (destroy them first)", c->attached);
-  cudaError_t err = cudaStreamSynchronize(c->stream);
+  gpuError_t err = gpuStreamSynchronize(c->stream);
   for (int f = 1; f <= LBFAST_NFIELDS; ++f) {
-    const cudaError_t e = cudaFree(c->f[f].ptr);
-    if (err == cudaSuccess) err = e;
+    const gpuError_t e = gpuFree(c->f[f].ptr);
+    if (err == gpuSuccess) err = e;
   }
-  const cudaError_t e1 = cudaFree(c->count);
-  if (err == cudaSuccess) err = e1;
+  const gpuError_t e1 = gpuFree(c->count);
+  if (err == gpuSuccess) err = e1;
   if (c->own_stream) {
-    const cudaError_t e2 = cudaStreamDestroy(c->stream);
-    if (err == cudaSuccess) err = e2;
+    const gpuError_t e2 = gpuStreamDestroy(c->stream);
+    if (err == gpuSuccess) err = e2;
   }
   free(c);
-  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: release of the context");
+  return err == gpuSuccess ? 0 : fail_rt(err, "device fields: release of the context");
 }
 
 extern "C" int lbfast_ctx_attach(intptr_t ctx, int delta)
 {
   Ctx *c = ctx_of(ctx);
   if (c == nullptr) return null_ctx("lbfast_ctx_attach");
-  if (c->attached + delta < 0) return fail(cudaErrorInvalidValue, "device fields: detach without attach");
+  if (c->attached + delta < 0) return fail(gpuErrorInvalidValue, "device fields: detach without attach");
   c->attached += delta;
   return 0;
 }
@@ -278,8 +278,8 @@ extern "C" int lbfast_ctx_synchronize(intptr_t ctx, int device_wide)
 {
   Ctx *c = ctx_of(ctx);
   if (c == nullptr) return null_ctx("lbfast_ctx_synchronize");
-  const cudaError_t err = device_wide ? cudaDeviceSynchronize() : cudaStreamSynchronize(c->stream);
-  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: synchronization (%s)", device_wide ? "device" : "stream");
+  const gpuError_t err = device_wide ? gpuDeviceSynchronize() : gpuStreamSynchronize(c->stream);
+  return err == gpuSuccess ? 0 : fail_rt(err, "device fields: synchronization (%s)", device_wide ? "device" : "stream");
 }
 
 extern "C" int lbfast_ctx_stream(intptr_t ctx, intptr_t *stream)
@@ -299,8 +299,8 @@ extern "C" int lbfast_ctx_memory(intptr_t ctx, int64_t *field_bytes, int64_t *fr
   for (int f = 1; f <= LBFAST_NFIELDS; ++f)
     if (c->f[f].ptr) *field_bytes += c->f[f].bytes;
   size_t fr = 0, to = 0;
-  const cudaError_t err = cudaMemGetInfo(&fr, &to);
-  if (err != cudaSuccess) return fail_rt(err, "device fields: cudaMemGetInfo");
+  const gpuError_t err = gpuMemGetInfo(&fr, &to);
+  if (err != gpuSuccess) return fail_rt(err, "device fields: " LBFAST_GPU_PREFIX "MemGetInfo");
   *free_bytes = static_cast<int64_t>(fr);
   *total_bytes = static_cast<int64_t>(to);
   return 0;
@@ -309,7 +309,7 @@ extern "C" int lbfast_ctx_memory(intptr_t ctx, int64_t *field_bytes, int64_t *fr
 extern "C" int lbfast_field_id_table(int n, int *ids)
 {
   if (n < 0 || n > LBFAST_NFIELDS)
-    return fail(cudaErrorInvalidValue, "device fields: %d identifiers asked, %d exist", n, LBFAST_NFIELDS);
+    return fail(gpuErrorInvalidValue, "device fields: %d identifiers asked, %d exist", n, LBFAST_NFIELDS);
   const int table[LBFAST_NFIELDS] = {LBFAST_FIELD_HFIELDS_FLIP, LBFAST_FIELD_HFIELDS_FLOP,
                                          LBFAST_FIELD_ISFLUID,      LBFAST_FIELD_FORCES,
                                          LBFAST_FIELD_RHOPRINT,     LBFAST_FIELD_VELPRINT};
@@ -323,23 +323,23 @@ extern "C" int lbfast_field_alloc(intptr_t ctx, int field, int fill, int32_t bit
   int e = check_field(c, field, "lbfast_field_alloc", false);
   if (e) return e;
   if (c->f[field].ptr != nullptr)
-    return fail(cudaErrorInvalidValue, "device fields: field %d (%s) is already allocated", field, field_name[field]);
-  if (fill < 0 || fill > 2) return fail(cudaErrorInvalidValue, "device fields: fill mode %d (0, 1 or 2)", fill);
+    return fail(gpuErrorInvalidValue, "device fields: field %d (%s) is already allocated", field, field_name[field]);
+  if (fill < 0 || fill > 2) return fail(gpuErrorInvalidValue, "device fields: fill mode %d (0, 1 or 2)", fill);
   int64_t bytes = 0;
   int elem = 0;
   field_size(&c->d, field, &bytes, &elem);
   if (bytes <= 0)
-    return fail(cudaErrorInvalidValue, "device fields: field %d (%s) has no element (no output grid)", field,
+    return fail(gpuErrorInvalidValue, "device fields: field %d (%s) has no element (no output grid)", field,
                 field_name[field]);
   /* the allocation goes through a local pointer and is stored only when everything succeeded */
   void *p = nullptr;
-  cudaError_t err = cudaMalloc(&p, static_cast<size_t>(bytes));
-  if (err != cudaSuccess) {
+  gpuError_t err = gpuMalloc(&p, static_cast<size_t>(bytes));
+  if (err != gpuSuccess) {
     return fail_rt(err, "device fields: allocation of field %d (%s), %lld bytes", field, field_name[field],
                    static_cast<long long>(bytes));
   }
   if (fill == 1) {
-    err = cudaMemsetAsync(p, 0, static_cast<size_t>(bytes), c->stream);
+    err = gpuMemsetAsync(p, 0, static_cast<size_t>(bytes), c->stream);
   } else if (fill == 2) {
     if (elem == 1)
       fields_fill_kernel<int8_t><<<blocks_for(bytes), kThreads, 0, c->stream>>>(static_cast<int8_t *>(p), bytes,
@@ -347,12 +347,12 @@ extern "C" int lbfast_field_alloc(intptr_t ctx, int field, int fill, int32_t bit
     else
       fields_fill_kernel<unsigned int><<<blocks_for(bytes / 4), kThreads, 0, c->stream>>>(
           static_cast<unsigned int *>(p), bytes / 4, static_cast<unsigned int>(bits));
-    err = cudaGetLastError();
+    err = gpuGetLastError();
   }
-  if (err == cudaSuccess) err = cudaStreamSynchronize(c->stream);
-  if (err != cudaSuccess) {
-    (void)cudaGetLastError();
-    cudaFree(p);
+  if (err == gpuSuccess) err = gpuStreamSynchronize(c->stream);
+  if (err != gpuSuccess) {
+    (void)gpuGetLastError();
+    (void)gpuFree(p);
     return fail(err, "device fields: initialization of field %d (%s), fill mode %d", field, field_name[field], fill);
   }
   c->f[field].ptr = p;
@@ -366,12 +366,12 @@ extern "C" int lbfast_field_free(intptr_t ctx, int field)
   Ctx *c = ctx_of(ctx);
   const int e = check_field(c, field, "lbfast_field_free", true);
   if (e) return e;
-  cudaError_t err = cudaStreamSynchronize(c->stream);
-  const cudaError_t e2 = cudaFree(c->f[field].ptr);
-  if (err == cudaSuccess) err = e2;
+  gpuError_t err = gpuStreamSynchronize(c->stream);
+  const gpuError_t e2 = gpuFree(c->f[field].ptr);
+  if (err == gpuSuccess) err = e2;
   c->f[field].ptr = nullptr;
   c->f[field].bytes = 0;
-  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: release of field %d (%s)", field, field_name[field]);
+  return err == gpuSuccess ? 0 : fail_rt(err, "device fields: release of field %d (%s)", field, field_name[field]);
 }
 
 extern "C" int lbfast_field_info(intptr_t ctx, int field, int64_t *bytes, int *elem_bytes, int *memory_type,
@@ -386,9 +386,9 @@ extern "C" int lbfast_field_info(intptr_t ctx, int field, int64_t *bytes, int *e
   if (e) return e;
   *bytes = c->f[field].bytes;
   *elem_bytes = c->f[field].elem_bytes;
-  cudaPointerAttributes attr;
-  const cudaError_t err = cudaPointerGetAttributes(&attr, c->f[field].ptr);
-  if (err != cudaSuccess) return fail_rt(err, "device fields: attributes of field %d", field);
+  gpuPointerAttributes attr;
+  const gpuError_t err = gpuPointerGetAttributes(&attr, c->f[field].ptr);
+  if (err != gpuSuccess) return fail_rt(err, "device fields: attributes of field %d", field);
   *memory_type = static_cast<int>(attr.type);
   *device = attr.device;
   return 0;
@@ -402,17 +402,17 @@ static int transfer(intptr_t ctx, int field, void *host, int64_t bytes, int elem
   const int e = check_field(c, field, what, true);
   if (e) return e;
   if (kind != LBFAST_TRANSFER_PRODUCTIVE && kind != LBFAST_TRANSFER_DIAGNOSTIC)
-    return fail(cudaErrorInvalidValue, "device fields: %s with transfer kind %d", what, kind);
-  if (host == nullptr) return fail(cudaErrorInvalidValue, "device fields: %s with a null host array", what);
+    return fail(gpuErrorInvalidValue, "device fields: %s with transfer kind %d", what, kind);
+  if (host == nullptr) return fail(gpuErrorInvalidValue, "device fields: %s with a null host array", what);
   Field &f = c->f[field];
   if (bytes != f.bytes || elem_bytes != f.elem_bytes)
-    return fail(cudaErrorInvalidValue, "device fields: %s of %lld bytes of %d-byte elements into field %d (%s), "
+    return fail(gpuErrorInvalidValue, "device fields: %s of %lld bytes of %d-byte elements into field %d (%s), "
                 "which has %lld bytes of %d-byte elements", what, static_cast<long long>(bytes), elem_bytes, field,
                 field_name[field], static_cast<long long>(f.bytes), f.elem_bytes);
-  cudaError_t err = down ? cudaMemcpyAsync(host, f.ptr, static_cast<size_t>(bytes), cudaMemcpyDeviceToHost, c->stream)
-                         : cudaMemcpyAsync(f.ptr, host, static_cast<size_t>(bytes), cudaMemcpyHostToDevice, c->stream);
-  if (err == cudaSuccess) err = cudaStreamSynchronize(c->stream);
-  if (err != cudaSuccess) return fail_rt(err, "device fields: %s of field %d (%s)", what, field, field_name[field]);
+  gpuError_t err = down ? gpuMemcpyAsync(host, f.ptr, static_cast<size_t>(bytes), gpuMemcpyDeviceToHost, c->stream)
+                         : gpuMemcpyAsync(f.ptr, host, static_cast<size_t>(bytes), gpuMemcpyHostToDevice, c->stream);
+  if (err == gpuSuccess) err = gpuStreamSynchronize(c->stream);
+  if (err != gpuSuccess) return fail_rt(err, "device fields: %s of field %d (%s)", what, field, field_name[field]);
   f.n[kind][down][0] += 1;
   f.n[kind][down][1] += bytes;
   return 0;
@@ -435,7 +435,7 @@ extern "C" int lbfast_field_transfers(intptr_t ctx, int field, int kind, int64_t
   const int e = check_field(c, field, "lbfast_field_transfers", false);
   if (e) return e;
   if (kind != LBFAST_TRANSFER_PRODUCTIVE && kind != LBFAST_TRANSFER_DIAGNOSTIC)
-    return fail(cudaErrorInvalidValue, "device fields: transfer kind %d", kind);
+    return fail(gpuErrorInvalidValue, "device fields: transfer kind %d", kind);
   counts[0] = c->f[field].n[kind][0][0];
   counts[1] = c->f[field].n[kind][0][1];
   counts[2] = c->f[field].n[kind][1][0];
@@ -465,9 +465,9 @@ extern "C" int lbfast_field_fill(intptr_t ctx, int field, int32_t bits)
   else
     fields_fill_kernel<unsigned int><<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
         static_cast<unsigned int *>(f.ptr), f.bytes / 4, static_cast<unsigned int>(bits));
-  cudaError_t err = cudaGetLastError();
-  if (err == cudaSuccess) err = cudaStreamSynchronize(c->stream);
-  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: fill of field %d", field);
+  gpuError_t err = gpuGetLastError();
+  if (err == gpuSuccess) err = gpuStreamSynchronize(c->stream);
+  return err == gpuSuccess ? 0 : fail_rt(err, "device fields: fill of field %d", field);
 }
 
 /* runs a counting kernel on the counter of the context and returns its value */
@@ -475,16 +475,16 @@ template <typename Launch>
 static int counted(Ctx *c, Launch launch, int64_t *result, const char *what, int field)
 {
   *result = 0;
-  cudaError_t err = cudaMemsetAsync(c->count, 0, sizeof(unsigned long long), c->stream);
-  if (err == cudaSuccess) {
+  gpuError_t err = gpuMemsetAsync(c->count, 0, sizeof(unsigned long long), c->stream);
+  if (err == gpuSuccess) {
     launch();
-    err = cudaGetLastError();
+    err = gpuGetLastError();
   }
   unsigned long long v = 0;
-  if (err == cudaSuccess)
-    err = cudaMemcpyAsync(&v, c->count, sizeof(v), cudaMemcpyDeviceToHost, c->stream);
-  if (err == cudaSuccess) err = cudaStreamSynchronize(c->stream);
-  if (err != cudaSuccess) return fail_rt(err, "device fields: %s of field %d", what, field);
+  if (err == gpuSuccess)
+    err = gpuMemcpyAsync(&v, c->count, sizeof(v), gpuMemcpyDeviceToHost, c->stream);
+  if (err == gpuSuccess) err = gpuStreamSynchronize(c->stream);
+  if (err != gpuSuccess) return fail_rt(err, "device fields: %s of field %d", what, field);
   *result = static_cast<int64_t>(v);
   return 0;
 }
@@ -553,12 +553,12 @@ extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, f
   const bool moments_in = field_in == LBFAST_FIELD_HFIELDS_FLIP || field_in == LBFAST_FIELD_HFIELDS_FLOP;
   const bool moments_out = field_out == LBFAST_FIELD_HFIELDS_FLIP || field_out == LBFAST_FIELD_HFIELDS_FLOP;
   if (!moments_in || !moments_out || field_in == field_out)
-    return fail(cudaErrorInvalidValue, "device fields: lbfast_fused_lb_step from field %d to field %d (the two "
+    return fail(gpuErrorInvalidValue, "device fields: lbfast_fused_lb_step from field %d to field %d (the two "
                 "buffers of the moments, one each)", field_in, field_out);
   const lbfast_ctx_desc &d = c->d;
   /* the whole device first, as fused_LB_cuda before the launch of the CUDA Fortran kernel */
-  cudaError_t err = cudaDeviceSynchronize();
-  if (err != cudaSuccess) return fail_rt(err, "device fields: synchronization before the fused kernel");
+  gpuError_t err = gpuDeviceSynchronize();
+  if (err != gpuSuccess) return fail_rt(err, "device fields: synchronization before the fused kernel");
   const int nbytes = 10 * (TILE_DIMx + 2) * (TILE_DIMy + 2) * (TILE_DIMz + 2) * static_cast<int>(sizeof(store_t));
   const int st = lbfast_fused_lb_launch(
       static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), static_cast<const float *>(c->f[field_in].ptr),
@@ -566,10 +566,10 @@ extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, f
       fy, fz, d.nx, d.ny, d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, d.nx / TILE_DIMx, d.ny / TILE_DIMy,
       d.nz / TILE_DIMz, TILE_DIMx, TILE_DIMy, TILE_DIMz, nbytes, reinterpret_cast<intptr_t>(c->stream));
   if (st != 0)
-    return fail_rt(static_cast<cudaError_t>(st), "device fields: launch of the fused kernel from field %d to field %d",
+    return fail_rt(static_cast<gpuError_t>(st), "device fields: launch of the fused kernel from field %d to field %d",
                    field_in, field_out);
-  err = cudaDeviceSynchronize();
-  return err == cudaSuccess ? 0 : fail_rt(err, "device fields: synchronization after the fused kernel");
+  err = gpuDeviceSynchronize();
+  return err == gpuSuccess ? 0 : fail_rt(err, "device fields: synchronization after the fused kernel");
 }
 
 extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, float fx, float fy, float fz,
@@ -582,7 +582,7 @@ extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, 
   if (!e) e = check_field(c, LBFAST_FIELD_VELPRINT, "lbfast_print_moments", true);
   if (e) return e;
   if (field != LBFAST_FIELD_HFIELDS_FLIP && field != LBFAST_FIELD_HFIELDS_FLOP)
-    return fail(cudaErrorInvalidValue, "device fields: lbfast_print_moments of field %d, which is not a buffer of the "
+    return fail(gpuErrorInvalidValue, "device fields: lbfast_print_moments of field %d, which is not a buffer of the "
                 "moments", field);
   const lbfast_ctx_desc &d = c->d;
   const int64_t n = static_cast<int64_t>(d.nxskip) * d.nyskip * d.nzskip;
@@ -591,8 +591,8 @@ extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, 
       static_cast<float *>(c->f[LBFAST_FIELD_RHOPRINT].ptr), static_cast<float *>(c->f[LBFAST_FIELD_VELPRINT].ptr),
       d.nxskip, d.nyskip, d.nzskip, d.stepskip, d.nx, d.ny, d.nbuff, d.nxblock, d.nxblock * d.nyblock,
       moment_update, fx, fy, fz);
-  const cudaError_t err = cudaGetLastError();
-  if (err != cudaSuccess) return fail_rt(err, "device fields: launch of the output kernel on field %d", field);
+  const gpuError_t err = gpuGetLastError();
+  if (err != gpuSuccess) return fail_rt(err, "device fields: launch of the output kernel on field %d", field);
   /* the downloads wait for the kernel (same stream) and for themselves */
   e = transfer(ctx, LBFAST_FIELD_RHOPRINT, rhoprint, rho_bytes, 4, LBFAST_TRANSFER_PRODUCTIVE, 1);
   if (!e) e = transfer(ctx, LBFAST_FIELD_VELPRINT, velprint, vel_bytes, 4, LBFAST_TRANSFER_PRODUCTIVE, 1);
@@ -606,7 +606,7 @@ static int probe_field(Ctx *c, int field, const char *what, int *nfields)
   if (!e) e = check_field(c, LBFAST_FIELD_ISFLUID, what, true);
   if (e) return e;
   if (field != LBFAST_FIELD_HFIELDS_FLIP && field != LBFAST_FIELD_HFIELDS_FLOP && field != LBFAST_FIELD_FORCES)
-    return fail(cudaErrorInvalidValue, "device fields: %s of field %d (the moments or forces)", what, field);
+    return fail(gpuErrorInvalidValue, "device fields: %s of field %d (the moments or forces)", what, field);
   *nfields = field == LBFAST_FIELD_FORCES ? c->d.nforces : c->d.nhfields;
   return 0;
 }
@@ -623,7 +623,7 @@ extern "C" int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const 
                                            static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), d.nx, d.ny,
                                            d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, npos, pos, values,
                                            isfluid_values, reinterpret_cast<intptr_t>(c->stream));
-  return st == 0 ? 0 : fail_rt(static_cast<cudaError_t>(st), "device fields: probe read of field %d", field);
+  return st == 0 ? 0 : fail_rt(static_cast<gpuError_t>(st), "device fields: probe read of field %d", field);
 }
 
 extern "C" int lbfast_field_probe_write(intptr_t ctx, int what, int field, int npos, const int *pos,
@@ -638,5 +638,5 @@ extern "C" int lbfast_field_probe_write(intptr_t ctx, int what, int field, int n
                                             static_cast<int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), d.nx, d.ny, d.nz,
                                             d.nbuff, d.nxblock, d.nyblock, d.nzblock, npos, pos, values,
                                             isfluid_values, reinterpret_cast<intptr_t>(c->stream));
-  return st == 0 ? 0 : fail_rt(static_cast<cudaError_t>(st), "device fields: probe write (%d) of field %d", what, field);
+  return st == 0 ? 0 : fail_rt(static_cast<gpuError_t>(st), "device fields: probe write (%d) of field %d", what, field);
 }

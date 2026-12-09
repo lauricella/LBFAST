@@ -8,7 +8,7 @@
    (nothing left, no pending error); the layout codes of every kind of field, and one corrupted
    element found; a context with its own stream; destruction refused while a halo exchange is
    attached. One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
-#include <cuda_runtime.h>
+#include "backends/common/lbfast_gpu_runtime.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,7 +38,7 @@ static const char *text(int status)
 static size_t free_mem()
 {
   size_t f = 0, t = 0;
-  cudaMemGetInfo(&f, &t);
+  (void)gpuMemGetInfo(&f, &t);
   return f;
 }
 
@@ -120,7 +120,7 @@ static void *codes(const lbfast_ctx_desc &d, int field, int64_t bytes)
 int main()
 {
   int dev = -1;
-  cudaGetDevice(&dev);
+  (void)gpuGetDevice(&dev);
   char det[400];
   const int n = 128, skip = 2;
   int s;
@@ -214,7 +214,7 @@ int main()
     snprintf(det, sizeof(det), "%s", text(r8));
     check(s == 0 && r8 != 0 && r9 == 0, "free, transfer of a freed field refused, allocation again", det);
     free(h);
-    check(cudaGetLastError() == cudaSuccess, "no pending CUDA error after the refusals");
+    check(gpuGetLastError() == gpuSuccess, "no pending CUDA error after the refusals");
   }
 
   /* layout codes */
@@ -292,10 +292,10 @@ int main()
   s = lbfast_ctx_create(&big, &c);
   const size_t f4 = free_mem();
   const int ra = lbfast_field_alloc(c, LBFAST_FIELD_HFIELDS_FLIP, 0, 0);
-  const cudaError_t last = cudaGetLastError();
+  const gpuError_t last = gpuGetLastError();
   const int rb = lbfast_field_alloc(c, LBFAST_FIELD_ISFLUID, 1, 0);
   snprintf(det, sizeof(det), "status %d (%s), pending error %d", ra, text(ra), static_cast<int>(last));
-  check(s == 0 && ra == static_cast<int>(cudaErrorMemoryAllocation) && last == cudaSuccess && rb == 0 &&
+  check(s == 0 && ra == static_cast<int>(gpuErrorMemoryAllocation) && last == gpuSuccess && rb == 0 &&
         lbfast_field_device_address(c, LBFAST_FIELD_HFIELDS_FLIP, &a) != 0,
         "allocation of the 45 GB moments of 1024^3 fails: field absent, no pending error, the next allocation works", det);
   lbfast_field_free(c, LBFAST_FIELD_ISFLUID);
