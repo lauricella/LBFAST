@@ -1513,12 +1513,23 @@ contains
       if(lplc)restart_build_bits=ibset(restart_build_bits,15)
 #endif
 #ifdef LBFAST_CPP_BACKEND
-      ! bit 16: the GPU backend of the fused collide-and-stream kernel, set for the C++ CUDA backend
-      ! (LBFAST_BACKEND=cuda_cpp, docs/CUDA_CPP_BACKEND.md). The two backends give the same
-      ! operations rounded differently (nvcc and nvfortran contract multiply-adds differently), so a
-      ! continuation across a switch of the backend is not exact. Files of the CUDA Fortran backend,
-      ! and all files written before the C++ backend existed, have the bit clear.
+      ! bits 16-19: the code of the GPU backend of the fused collide-and-stream kernel (decision H1,
+      ! 2026-12-09; docs/RESTART.md): 0 CUDA Fortran (the default build, and every file written
+      ! before the C++ backends existed), 1 CUDA C++ (LBFAST_BACKEND=cuda_cpp; written as bit 16
+      ! since 2026-12-04, so codes 0 and 1 are the bits of every earlier file), 2 HIP C++
+      ! (LBFAST_BACKEND=hip_cpp); 3 OpenCL, 4 SYCL, 5 CPU C++ named for future backends, 6-15
+      ! unassigned. Bit 20, with code 2 only: the platform of HIP, 0 AMD, 1 NVIDIA. Bits 21-23
+      ! reserved. The backends give the same operations rounded differently (each compiler
+      ! contracts multiply-adds in its own way), so a continuation across backends, or across the
+      ! platforms of HIP, is not exact.
+#if defined(LBFAST_HIP_CPP)
+      restart_build_bits=ior(restart_build_bits,ishft(2,16))
+#if defined(LBFAST_HIP_NVIDIA)
+      restart_build_bits=ibset(restart_build_bits,20)
+#endif
+#else
       restart_build_bits=ibset(restart_build_bits,16)
+#endif
 #endif
 
    end function restart_build_bits
@@ -2151,6 +2162,7 @@ contains
       integer(int32), allocatable, dimension(:) :: w32
       integer(int64) :: s,d,n,nf,l1,l2,l3,mb
       integer :: u,ios,t,rb,narr,nscal,mk,a,b,base,ident,bits,ebits,cnt(2)
+      integer :: fcode,bcode,fplat,bplat
       integer :: enarr,enscal,k
       integer, dimension(RESTART_MAX_NARR) :: ids,eids
       integer, dimension(RESTART_MAX_NSCAL) :: sids,esids
@@ -2405,19 +2417,29 @@ contains
       endif
       bits=ibclr(bits,15)
       ebits=ibclr(ebits,15)
-      ! bit 16, the GPU backend of the fused kernel (LBFAST_BACKEND): its own message, with the
-      ! backend that continues the file exactly
-      if(btest(bits,16) .neqv. btest(ebits,16))then
-        line='GPU backend of the fused kernel: file '// &
-         trim(merge('cuda_cpp    ','cuda_fortran',btest(bits,16)))//', this build '// &
-         trim(merge('cuda_cpp    ','cuda_fortran',btest(ebits,16)))// &
-         '; the two backends round differently (docs/CUDA_CPP_BACKEND.md): build with '// &
-         'LBFAST_BACKEND='//trim(merge('cuda_cpp    ','cuda_fortran',btest(bits,16)))// &
-         ' to continue exactly'
+      ! bits 16-19, the code of the GPU backend of the fused kernel, and bit 20, the platform of HIP
+      ! (with code 2 only): their own message, with the backend that continues the file exactly. No
+      ! pair of different backends (or platforms) is proven bitwise equivalent, so every difference
+      ! is a continuation that is not exact (refused unless lrestart_exact = .false.). A bit 20 with
+      ! another code is a reserved bit and is compared below as any other build bit.
+      fcode=ibits(bits,16,4)
+      bcode=ibits(ebits,16,4)
+      fplat=-1
+      bplat=-1
+      if(fcode==2)fplat=merge(1,0,btest(bits,20))
+      if(bcode==2)bplat=merge(1,0,btest(ebits,20))
+      if(fcode/=bcode .or. fplat/=bplat)then
+        line='GPU backend of the fused kernel: file '//backend_code_name(fcode,fplat)//', this build '// &
+         backend_code_name(bcode,bplat)//'; different backends round differently and no pair is '// &
+         'proven bitwise equivalent (docs/RESTART.md): '//backend_code_hint(fcode,fplat)
         call notexact(trim(line))
       endif
-      bits=ibclr(bits,16)
-      ebits=ibclr(ebits,16)
+      do k=16,19
+        bits=ibclr(bits,k)
+        ebits=ibclr(ebits,k)
+      enddo
+      if(fplat>=0)bits=ibclr(bits,20)
+      if(bplat>=0)ebits=ibclr(ebits,20)
       if(bits/=ebits)then
         line='build options differ:'
         ! bits this build does not know (written by a later version) are named by their number
@@ -2716,6 +2738,57 @@ contains
 
    ! Rank 0: one warning for every build option or setting without a restart test (admission
    ! limits of docs/RESTART.md): the run continues.
+   ! Name of a GPU backend code of the restart trailer (bits 16-19 of the build word) and, for HIP
+   ! (code 2), of its platform (bit 20: 0 AMD, 1 NVIDIA; plat < 0 for the other codes)
+   function backend_code_name(code,plat) result(name)
+      implicit none
+      integer, intent(in) :: code,plat
+      character(len=:), allocatable :: name
+      character(len=12) :: num
+      select case(code)
+      case(0)
+        name='cuda_fortran (code 0)'
+      case(1)
+        name='cuda_cpp (code 1)'
+      case(2)
+        if(plat==1)then
+          name='hip_cpp on NVIDIA (code 2, platform bit 1)'
+        else
+          name='hip_cpp on AMD (code 2, platform bit 0)'
+        endif
+      case(3)
+        name='OpenCL (code 3, no such backend in this version)'
+      case(4)
+        name='SYCL (code 4, no such backend in this version)'
+      case(5)
+        name='CPU C++ (code 5, no such backend in this version)'
+      case default
+        write(num,'(i0)')code
+        name='unknown backend code '//trim(num)
+      end select
+   end function backend_code_name
+
+   ! How to continue a file of backend code (and platform) exactly
+   function backend_code_hint(code,plat) result(hint)
+      implicit none
+      integer, intent(in) :: code,plat
+      character(len=:), allocatable :: hint
+      select case(code)
+      case(0)
+        hint='build with LBFAST_BACKEND=cuda_fortran to continue exactly'
+      case(1)
+        hint='build with LBFAST_BACKEND=cuda_cpp to continue exactly'
+      case(2)
+        if(plat==1)then
+          hint='build with LBFAST_BACKEND=hip_cpp LBFAST_HIP_PLATFORM=nvidia to continue exactly'
+        else
+          hint='build with LBFAST_BACKEND=hip_cpp (AMD) to continue exactly'
+        endif
+      case default
+        hint='no backend of this version continues the file exactly'
+      end select
+   end function backend_code_hint
+
    subroutine restart_q_lines()
 
       implicit none
@@ -2742,12 +2815,14 @@ contains
       ! bit 15, the link-closure path: split runs of an obstacle deck qualified, 1 and 2 ranks (no
       ! state of its own: the node list is rebuilt from the geometry at start-up)
       qmask=ibset(qmask,15)
-      ! bit 16, the C++ CUDA backend: Taylor-Green split runs qualified, 1 and 2 ranks (no state of
-      ! its own: the backend reads and writes the moment buffers of the file)
+      ! bit 16 (backend code 1), the C++ CUDA backend: Taylor-Green split runs qualified, 1 and 2 ranks
+      ! (no state of its own: the backend reads and writes the moment buffers of the file)
       qmask=ibset(qmask,16)
       do b=0,16
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
       enddo
+      ! backend code 2, the C++ HIP backend: split runs not yet qualified on AMD GPUs
+      if(ibits(bits,16,4)==2)call q('the C++ HIP backend (backend code 2)')
       if(LATTICE/=27)call q('LATTICE /= 27')
       if(strdb==2)call q('STRPRC 2')
 #ifndef ASYNCMPI

@@ -73,10 +73,12 @@ Taylor-Green diagnostic (a mean of per-rank means). Cases without a global reduc
 dynamics (Taylor-Green, Lamb drop, Poiseuille) continue bit-identically on another grid as well.
 
 The GPU backend of the fused collide-and-stream kernel is part of the identity of the file (build
-bit 16, section 3): `LBFAST_BACKEND=cuda_fortran` (the default) and `cuda_cpp`
-([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md)) perform the same operations, rounded differently,
-so a continuation across the two backends is refused (X4c) and is a warm start with
-`lrestart_exact = .false.`. The file records the backend, not the compiler or its options: a
+bits 16-19, and bit 20 for HIP, section 3): `LBFAST_BACKEND=cuda_fortran` (the default), `cuda_cpp`
+and `hip_cpp` ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md)) perform the same operations, rounded
+differently, so a continuation across two backends, or across the two platforms of `hip_cpp`, is
+refused (X4c) and is a warm start with `lrestart_exact = .false.`. No pair of backends is proven
+bitwise equivalent so far; a pair would be admitted only with the evidence that qualified
+`cuda_cpp` (split runs across the pair byte-identical in both directions). The file records the backend, not the compiler or its options: a
 build of the same backend made with another compiler, another compiler version or other
 floating-point options (for example the verification builds of `CUDA_CPP_BACKEND.md`, with
 `nvc++` or without fused multiply-add) is not told apart, and its continuation is exact only if
@@ -194,11 +196,23 @@ setting, not a build option: a switch of the path is refused in both directions 
 phase_link_closure = A in the fluid namelist to continue exactly`. Files written up to `78d8d04`
 have the bit set only when their build had the `PHASE_LINK_CLOSURE` macro (then the link closure,
 by construction), so they keep their meaning: a file of an earlier version continues exactly
-with `phase_link_closure = 0`. Bit 16 is the GPU backend of the fused kernel: set with
-`LBFAST_BACKEND=cuda_cpp`, clear with `cuda_fortran` and in every file written before the C++
-backend existed, which therefore continue exactly with the default build. A switch of the backend
-is refused in both directions with its own line, `GPU backend of the fused kernel: file A, this
-build B; ...` (X4c). Not build bits: the compiler and its options (section 2); the case macros
+with `phase_link_closure = 0`. Bits 16-19 hold the code of the GPU backend of the fused kernel
+(decision H1, 2026-12-09), an integer 0-15: 0 `cuda_fortran`, 1 `cuda_cpp`, 2 `hip_cpp`; 3 OpenCL,
+4 SYCL and 5 CPU C++ are named for future backends, 6-15 are unassigned. Until 2026-12-09 bit 16 alone
+recorded the backend (set with `cuda_cpp`, clear with `cuda_fortran`) and bits 17-31 were 0 in every
+file, so codes 0 and 1 are exactly the bits of every earlier file: no file changes meaning, files
+of the default build and of every version before the C++ backend continue exactly with the
+default build, files of `cuda_cpp` with `cuda_cpp`. Bit 20, with code 2 only, is the platform of
+`hip_cpp`: 0 AMD, 1 NVIDIA (`LBFAST_HIP_PLATFORM=nvidia`, a verification build); with another code
+it is a reserved bit like 21-23. A switch of the backend, or of the platform of `hip_cpp`, is
+refused in both directions with its own line, `GPU backend of the fused kernel: file A, this build
+B; ...` (X4c), where A and B name the code (`cuda_fortran (code 0)`, `cuda_cpp (code 1)`,
+`hip_cpp on AMD (code 2, platform bit 0)`, `hip_cpp on NVIDIA (code 2, platform bit 1)`, a named
+code without a backend in this version, or `unknown backend code N`). A reader written before
+2026-12-09 knows bit 16 only: it reports a file of `hip_cpp` with X4 (`build bit 17`, and `build
+bit 20` on NVIDIA), so it refuses the exact continuation and continues it as a warm start with
+`lrestart_exact = .false.`; a reader of `cuda_cpp` before 2026-12-09 also prints X4c naming the
+file `cuda_fortran` (bit 16 clear), a wrong name in a refusal, never an exact continuation. Not build bits: the compiler and its options (section 2); the case macros
 (`TAYLORGREEN`, `LAMBTEST`, `LAPLACE`,
 `CAPILLARYWAVE`, `POISEUILLE`, `TWOPOISEUILLE`), which reach only the initial condition and the
 output; `INTERFACE_INCOMP` (follows `DENSRATIO`); `KARMANN` (geometry, covered by the mask);
@@ -279,7 +293,7 @@ failing check prints `RESTART NOT EXACT: ` and:
 | X2, X3 | `storage kind strdb: file A, this build B`; `compute kind db: file A, this build B` |
 | X4 | `build options differ: NAME (file F, build B), ...` (a bit this build does not know, set by a later version, is named `build bit N`) |
 | X4b | `phase closure path at the solids (1 link closure, 0 previous closure): file A, this run B; set phase_link_closure = A in the fluid namelist to continue exactly` (build bit 15) |
-| X4c | `GPU backend of the fused kernel: file A, this build B; the two backends round differently (docs/CUDA_CPP_BACKEND.md): build with LBFAST_BACKEND=A to continue exactly` (build bit 16; A and B are `cuda_fortran` or `cuda_cpp`) |
+| X4c | `GPU backend of the fused kernel: file A, this build B; different backends round differently and no pair is proven bitwise equivalent (docs/RESTART.md): build with LBFAST_BACKEND=... to continue exactly` (build bits 16-19, the backend code, and bit 20 with code 2; A and B as in section 3; before 2026-12-09 the line read `... file A, this build B; the two backends round differently (docs/CUDA_CPP_BACKEND.md): build with LBFAST_BACKEND=A to continue exactly`, A and B `cuda_fortran` or `cuda_cpp`) |
 | X5 | `lattice: file A, this build B` |
 | X6 | `periodicity pbc_x pbc_y pbc_z: file A B C, input X Y Z` |
 | X7 | `openbc: file A, input B`; `openbc_type_D(K): file A, input B` |
@@ -331,9 +345,10 @@ prints `WARNING: restart: NAME has no restart test: bitwise continuation is stil
 (docs/RESTART.md, admission limits)` for every build bit outside `TWOCOMPONENT`, `DENSRATIO`,
 `CSF`, `INTERNAL_OBSTACLES`, `FUSED_MOMENTS`, `HIGHORDER`, `SMAGORINSKI`, bit 15 (the link-closure
 path: split runs of an obstacle deck, 1 and 2 ranks; the node list holds no state and is rebuilt at
-start-up), bit 16 (the C++ backend: Taylor-Green D3Q19 single-precision split runs, 1 to 4 ranks
-on one node and 8 ranks on two nodes; the backend has no state of its own), and for `LATTICE /= 27`, `STRPRC 2`, a
-build without `ASYNCMPI` and `openbc = 1`.
+start-up), bit 16 (backend code 1, the C++ CUDA backend: Taylor-Green D3Q19 single-precision split
+runs, 1 to 4 ranks on one node and 8 ranks on two nodes; the backend has no state of its own), and
+for backend code 2 (`hip_cpp`, line `the C++ HIP backend (backend code 2)`, until its split runs
+are qualified on AMD GPUs), `LATTICE /= 27`, `STRPRC 2`, a build without `ASYNCMPI` and `openbc = 1`.
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one
 Taylor-Green split (instrumented and plain), builds without `ASYNCMPI`, D3Q19 and D3Q15

@@ -13,8 +13,10 @@ a file in place except copies named *.negative or *.control (the refusal tests).
                                               'scal:K' (id of scalar record K),
                                               'scalval:ID' (real64 value of the scalar with
                                               id ID; VALUE may be nan or inf) or
-                                              'build_bits_flip' (VALUE = bit number); FILE
-                                              must end in .negative
+                                              'build_bits_flip' (VALUE = bit number),
+                                              'backend_code' (VALUE 0-15, bits 16-19) or
+                                              'hip_platform' (VALUE 0 AMD, 1 NVIDIA, bit 20);
+                                              FILE must end in .negative
   restart_v2.py drop FILE ID [ID ...]          remove arrays and rewrite the trailer;
                                               FILE must end in .negative or .control
   restart_v2.py dropscal FILE ID [ID ...]      remove scalar records (same guard)
@@ -71,6 +73,20 @@ BUILD_BITS = ["TWOCOMPONENT", "DENSRATIO", "CSF", "INTERNAL_OBSTACLES", "FUSED_M
               "BCPHIFLUX", "HIGHORDER", "BUOYANCY_FORCING", "IMPOSED_PRESSURE_GRADIENT",
               "WETTABILITY", "LINK_CLOSURE_PATH",  # bit 15: phase_link_closure path in use
               "CUDA_CPP_BACKEND"]  # bit 16: LBFAST_BACKEND=cuda_cpp (docs/CUDA_CPP_BACKEND.md)
+# bits 16-19 of the build word: the code of the GPU backend of the fused kernel (decision H1,
+# 2026-12-09; codes 0 and 1 are the bit 16 of every earlier file); bit 20, with code 2 only, the
+# platform of HIP (0 AMD, 1 NVIDIA); bits 21-23 reserved (docs/RESTART.md)
+BACKEND_CODES = {0: "cuda_fortran", 1: "cuda_cpp", 2: "hip_cpp", 3: "OpenCL (no such backend yet)",
+                 4: "SYCL (no such backend yet)", 5: "CPU C++ (no such backend yet)"}
+
+
+def backend_of(bits):
+    """(code, name) of the GPU backend recorded in the build word."""
+    code = (bits >> 16) & 15
+    name = BACKEND_CODES.get(code, "unknown backend code {}".format(code))
+    if code == 2:
+        name += " on " + ("NVIDIA" if bits & (1 << 20) else "AMD")
+    return code, name
 
 
 class FormatError(Exception):
@@ -407,6 +423,14 @@ def mutate(path, field, value):
     elif field == "build_bits_flip":          # flip one build bit (value = bit number)
         old = struct.unpack_from("<i", data, d + FIELD["build_bits"])[0]
         struct.pack_into("<i", data, d + FIELD["build_bits"], old ^ (1 << value))
+    elif field == "backend_code":             # bits 16-19 = value (0-15)
+        if not 0 <= value <= 15:
+            raise SystemExit("backend_code must be 0-15")
+        old = struct.unpack_from("<i", data, d + FIELD["build_bits"])[0]
+        struct.pack_into("<i", data, d + FIELD["build_bits"], (old & ~(15 << 16)) | (value << 16))
+    elif field == "hip_platform":             # bit 20 = value (0 AMD, 1 NVIDIA)
+        old = struct.unpack_from("<i", data, d + FIELD["build_bits"])[0]
+        struct.pack_into("<i", data, d + FIELD["build_bits"], (old & ~(1 << 20)) | ((value & 1) << 20))
     else:
         struct.pack_into("<i", data, d + FIELD[field], value)
     Path(path).write_bytes(bytes(data))
@@ -623,6 +647,15 @@ def selftest():
     g.write_bytes(raw)
     mutate(g, "build_bits_flip", "2")
     check("build_bits_flip 2 flips CSF", parse(g)["build_bits"] == 0b1011)
+    mutate(g, "backend_code", "2")
+    mutate(g, "hip_platform", "1")
+    check("backend_code 2 and hip_platform 1 set bits 17 and 20 only",
+          parse(g)["build_bits"] == 0b1011 | (2 << 16) | (1 << 20)
+          and backend_of(parse(g)["build_bits"]) == (2, "hip_cpp on NVIDIA"))
+    mutate(g, "backend_code", "1")
+    mutate(g, "hip_platform", "0")
+    check("backend_code 1 is bit 16 (cuda_cpp)", backend_of(parse(g)["build_bits"]) == (1, "cuda_cpp")
+          and parse(g)["build_bits"] == 0b1011 | (1 << 16))
 
     c = tmp / "dropped.control"
     c.write_bytes(raw)
@@ -745,6 +778,8 @@ def main(argv):
         desc = parse(argv[2], nf, grid)
         for key in sorted(desc):
             print("{:16s} {}".format(key, desc[key]))
+        if "build_bits" in desc:
+            print("{:16s} code {} ({})".format("gpu_backend", *backend_of(desc["build_bits"])))
         return 0
     if command == "compare":
         return 0 if compare(argv[2], argv[3], nf, grid) else 1
