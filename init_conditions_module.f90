@@ -11,6 +11,46 @@ module initial_condts
     probe_loc
    implicit none
 
+   ! What this build uses the input `radius` (and `width`) for, from the same macros as the chain
+   ! of initial conditions of initial_conditions_all (check_input applies it, O13, 2026-12):
+   ! - radius_ic: the analytic initial condition is made from radius: without DOBENCHMARK the two
+   !   droplets of the generic condition; with DOBENCHMARK the benchmark sphere (the default and
+   !   LAPLACE; with VELUNIFORMV only with two components, whose phi it sets), the Lamb spheroid,
+   !   the capillary slab. It is needed only when that condition is the initial state of the run:
+   !   a restart replaces it with the file, lreadinit with the RAW files.
+   ! - radius_run: a diagnostic of every run uses radius, whatever the initial state: LAMBTEST (the
+   !   theoretical period of compare_benchmark) and CAPILLARYWAVE (the frequency omega_depth of
+   !   every row of capillary_wave.dat).
+   ! - width_ic: the one-component benchmark sphere divides by width (fcut_tanh), which only
+   !   two-component builds require; needed when that sphere is the initial state.
+   ! radius_use names the role in the messages of check_input.
+#if !defined(DOBENCHMARK)
+   logical, parameter :: radius_ic=.true., radius_run=.false., width_ic=.false.
+   character(len=*), parameter :: radius_use='the size of the two droplets of the generic '// &
+    'initial condition'
+#elif (defined(TAYLORGREEN) && !defined(TWOCOMPONENT)) || \
+      (defined(TWOCOMPONENT) && defined(TWOPOISEUILLE)) || defined(POISEUILLE)
+   logical, parameter :: radius_ic=.false., radius_run=.false., width_ic=.false.
+   character(len=*), parameter :: radius_use='not used by this benchmark'
+#elif defined(CAPILLARYWAVE) && defined(TWOCOMPONENT)
+   logical, parameter :: radius_ic=.true., radius_run=.true., width_ic=.false.
+   character(len=*), parameter :: radius_use='the half-thickness of the slab of CAPILLARYWAVE, '// &
+    'also in the frequency of capillary_wave.dat'
+#elif defined(LAMBTEST) && defined(TWOCOMPONENT)
+   logical, parameter :: radius_ic=.true., radius_run=.true., width_ic=.false.
+   character(len=*), parameter :: radius_use='the equivalent radius of the droplet of LAMBTEST, '// &
+    'also in the theoretical period of the final comparison'
+#elif defined(TWOCOMPONENT)
+   logical, parameter :: radius_ic=.true., radius_run=.false., width_ic=.false.
+   character(len=*), parameter :: radius_use='the radius of the benchmark droplet'
+#elif defined(VELUNIFORMV)
+   logical, parameter :: radius_ic=.false., radius_run=.false., width_ic=.false.
+   character(len=*), parameter :: radius_use='not used by this benchmark'
+#else
+   logical, parameter :: radius_ic=.true., radius_run=.false., width_ic=.true.
+   character(len=*), parameter :: radius_use='the radius of the benchmark sphere'
+#endif
+
 contains
 
    !---------------------------------------------------------------------------------------------
@@ -57,7 +97,10 @@ contains
     
     integer :: xblock,yblock,zblock,myblock,ii,jj,kk
     real(kind=db) :: tempphi,tempphi2,loc_u,loc_v,loc_w,loc_press,stdev
-#if defined(TAYLORGREEN) && !defined(TWOCOMPONENT)     
+    ! lsphere: the benchmark sphere can be built (a positive finite radius and, with one
+    ! component, width); check_input guarantees it when the sphere is the initial state
+    logical :: lsphere
+#if defined(TAYLORGREEN) && !defined(TWOCOMPONENT)
     real(kind=db) :: c2x,c2y,c2z,x,y,z
 #endif      
 
@@ -120,6 +163,13 @@ contains
       ! (radius rho cs^2), the Laplace pressure inside them. One component: there is no interface
       ! and no surface tension, so the two spheres only carry the velocity and p* = 0; radius is
       ! their size.
+      ! Only with a positive finite radius. Otherwise this condition is not the initial state
+      ! (check_input: a restart replaces it, lreadinit reads the fields, or a benchmark build sets
+      ! its own condition below), the fields keep the zero state set above, and nothing is
+      ! computed from radius: with radius = 0 the Laplace pressure divided by 0 (Inf and 0/0 =
+      ! NaN, discarded later but computed, and trapped by a floating-point exception mask), with
+      ! a non-finite radius every term was NaN.
+      if(positive_finite(radius))then
 		do k = 1, nz
 		   gk = nz*coords(3) + k
 		   zblock=(k+2*TILE_DIMz-1)/TILE_DIMz
@@ -169,14 +219,9 @@ contains
                  rhophi_loc = 1.0_db
 #endif                
 #ifdef TWOCOMPONENT
-                ! Laplace pressure inside the droplets. Only with radius > 0: a run that does not
-                ! need radius (lrestart, lreadinit, or a benchmark build, whose condition replaces
-                ! this one) may leave it at 0, and the division then gave Inf and 0/0 = NaN here,
-                ! discarded later but computed (and trapped by a floating-point exception mask).
-                if(radius>ZERO)then
-                  tempphi2 = tempphi*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)
-				  loc_press = loc_press + tempphi2
-                endif
+                ! Laplace pressure inside the droplets (radius > 0: the test above)
+                tempphi2 = tempphi*(sigma*2.0_db)/radius/(rhophi_loc/3.0_db)
+				loc_press = loc_press + tempphi2
 #endif
 				 
 			    ! crisp velocity: uniform inside each core (phi~1 region)
@@ -214,6 +259,7 @@ contains
 			  end do
 		   end do
 		end do
+      endif
 		
 
 
@@ -269,7 +315,14 @@ contains
        ! e.g. uwall = u0tg = 0.02_db or 0.05_db
        ! stdev: standard deviation of the Gaussian noise added to the Poiseuille velocity profiles.
        stdev=1.0e-3
-       
+       ! the benchmark sphere (the last branch of the chain below) divides by radius (the Laplace
+       ! pressure) and, through fcut_tanh, by width
+#ifdef TWOCOMPONENT
+       lsphere=positive_finite(radius)
+#else
+       lsphere=positive_finite(radius) .and. positive_finite(width)
+#endif
+
 #if defined(LAMBTEST) && defined(TWOCOMPONENT)
        ! Preserve the Saito 11:11:15 aspect ratio while taking the
        ! equivalent radius, and therefore the resolution, from the input.
@@ -490,7 +543,10 @@ contains
                    ! distance), with phi = 1 inside. TWOCOMPONENT: droplet with the Laplace pressure
                    ! p* = phi * 2 sigma/(radius rho cs^2), also used by LAPLACE. Single component:
                    ! fluid at rest with the pressure perturbation p* = 0.01 phi.
+                   ! Only when the sphere can be built (lsphere, above); otherwise it is not the
+                   ! initial state (check_input) and the node keeps the zero state.
                    !dist=sqrt((float(gi)-lx/TWO)**TWO + (float(gj)-ly/TWO)**TWO+(float(gk)-(lz/TWO)+1.5*radius)**TWO)
+                   if(lsphere)then
                    dist3d(1)=real(gi,kind=db)-center(1)
                    dist3d(2)=real(gj,kind=db)-center(2)
                    dist3d(3)=real(gk,kind=db)-center(3)
@@ -520,7 +576,10 @@ contains
                   !endif
                   loc_w=ZERO!fcut(dist,radius-width*0.5,radius+width*0.5)*uwall !   - fcut(dist2,radius-width*0.5,radius+width*0.5)*HALF*uwall
 
-#endif       
+#endif
+                   else
+                   tempphi=ZERO
+                   endif
 #endif
 
                 ! VELUNIFORMV: w = uwall and p* = 0, overriding the values above (u and v are kept).

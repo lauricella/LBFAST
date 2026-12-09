@@ -254,7 +254,12 @@ contains
       integer, intent(in) :: myio
       logical, intent(in) :: lappend
       integer :: subchords(3)
-      
+
+      ! At a restart (lappend) nothing is computed: no row is written, print_laplace recomputes
+      ! every value it writes from the loaded state, and the state here would be the initial
+      ! condition that the restart replaces, which need not exist (radius is not required at a
+      ! restart, check_input; without the sphere the weights below are 0 and the positions 0/0).
+      if(lappend)return
          gj=ly/2
          gk=lz/2
          pos_x_int_left=ZERO

@@ -234,7 +234,11 @@ count, sum and sum of squares of their global indices collided, so the mask itse
 Inputs used only by the initial condition (`radius`, `center`, `uwall`), `wettab_b` (never read)
 and the output settings are not recorded; at a restart the initial condition still runs, but the
 loaded state replaces everything it sets, so `radius` is not required there (README, "Required
-Parameters, Defaults and Checks"). Sizes of the test files: Taylor-Green `64^3` with
+Parameters, Defaults and Checks"), and an invalid `radius` is not used to compute anything (O13,
+2026-12). Two benchmark diagnostics use `radius` in every run, also after a restart: `LAMBTEST`
+(the theoretical period of the final comparison) and `CAPILLARYWAVE` (the frequency in
+`capillary_wave.dat`); there `radius` is required at a restart too and must be the value of the first
+run, which the file does not record and the reader cannot check. Sizes of the test files: Taylor-Green `64^3` with
 4-byte reals 10,518,760 bytes; `384^3` with 8-byte reals 4,536,926,440 bytes (arrays 6-10 start
 beyond `2^31`); two components with `DENSRATIO` and walls, `512^3`, 8-byte reals, 16.1 GB.
 

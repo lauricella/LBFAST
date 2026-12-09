@@ -54,12 +54,14 @@ been shown quantitatively to be the only cause: the contributions of
 advection, diffusion and sharpening to the change of `S` have not been measured
 separately.
 
-After its restart split (below), the same binary runs three refusals, each
+After its restart split (below), the same binary runs four refusals, each
 in its own directory below the case: `refusal_parameters`, an input without
 `visc1`, `radius` and `sigma` and with `stamp = 0` and `pbc_x = 2`, must stop
 with a nonzero status and print the five `ERROR: input:` lines and their
 count; `refusal_isfluid`, `lreadisfluid = .true.` without `isfluid.raw`, must
-stop and name the missing file; `refusal_nonperiodic`, `pbc_y = 0` in this build
+stop and name the missing file; `refusal_radius`, `radius = -5`, must stop
+with the line that asks for a positive finite radius (O13);
+`refusal_nonperiodic`, `pbc_y = 0` in this build
 without `INTERNAL_OBSTACLES`, must stop with the line that asks for periodic
 axes (a non-periodic face has no boundary condition without
 `INTERNAL_OBSTACLES`, and nothing would write the halo beyond it). Then
@@ -97,7 +99,7 @@ byte-identical in `restart_leg2`; the file named below must be among them:
 |---|---|---|
 | Taylor--Green | 14 + 16 | `taylorgreen.dat` (and `taylorgreen_theory.dat`) |
 | Lamb oscillation | 8 + 12 | `lamb.dat` (previous-step velocity in the file) |
-| CSF Laplace | 12 + 8 | `laplace.dat` (the summary block of the first leg is cut before the file continues) |
+| CSF Laplace | 12 + 8 | `laplace.dat` (the summary block of the first leg is cut before the file continues); `restart_leg2` runs with `radius = 0`, which a restart of LAPLACE does not use (O13) |
 | Forced Poiseuille | 46 + 54 | `plot_poiseuille.dat` (walls, no `FUSED_MOMENTS`) |
 | Ordinary run without `DOBENCHMARK` | 10 + 10 | none: every RAW frame `output/out_*.raw` instead; `restart_leg2` runs without `radius`, which a restart does not require (the file replaces every field the generic initial condition computes from it) |
 
@@ -108,6 +110,20 @@ The Taylor--Green case also restarts `restart_leg1` with `lx = 40`
 and after). The smoke builds are
 serial and use 8-byte reals, so these checks exercise the serial path of the
 restart file.
+
+The radius of the benchmark builds (O13, 2026-12): `restart_leg2` of the CSF
+Laplace case runs with `radius = 0` and must end, besides the split checks,
+without an IEEE invalid, divide-by-zero or overflow flag reported as signaling
+at the end of the run (nvfortran prints the signaling flags at `STOP`; the
+serial build has no MPI library, whose initialization raises such flags, so a
+flag there is raised by LBFAST itself; with another compiler the report is
+worded differently and nothing is checked). Before O13 the initial condition,
+which a restart replaces, divided by `radius` there. Then two refusals: a fresh
+Laplace run with `radius = 0` (`radius_refusal`: its droplet would be the
+initial state) and a restart of the Lamb case from `restart_leg1` with `radius =
+0` (LAMBTEST uses `radius` in every run, for the theoretical period of the final
+comparison) must stop with a nonzero status and the line that asks for a
+positive finite radius, and leave every file of their directory unchanged.
 
 ## Running the suite
 
