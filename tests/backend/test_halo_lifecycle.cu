@@ -6,7 +6,7 @@
    without MPI directions (all periodic: no buffers, the work runs), null handles and descriptors (the
    handle is 0 after any refusal), invalid descriptors, field addresses (host memory, a third
    address). One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
-#include <cuda_runtime.h>
+#include "backends/common/lbfast_gpu_runtime.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,7 +35,7 @@ static const char *text(int status)
 static size_t free_mem()
 {
   size_t f = 0, t = 0;
-  cudaMemGetInfo(&f, &t);
+  (void)gpuMemGetInfo(&f, &t);
   return f;
 }
 
@@ -92,18 +92,18 @@ static int exchange(intptr_t h, float *field)
 int main()
 {
   int dev = -1;
-  cudaGetDevice(&dev);
+  (void)gpuGetDevice(&dev);
   /* 128^3 nodes: every buffer exceeds the 2 MiB granularity of the device allocator, so that an
      allocation and its release show in cudaMemGetInfo */
   const int n[3] = {128, 128, 128}, ncomp = 10;
   const int z_only[3] = {0, 0, 1}, none[3] = {0, 0, 0}, all[3] = {1, 1, 1};
   const size_t nfield = static_cast<size_t>(n[0] / 8 + 2) * (n[1] / 8 + 2) * (n[2] / 8 + 2) * 512 * ncomp;
   float *field = nullptr, *field2 = nullptr, *field3 = nullptr;
-  cudaMalloc(&field, nfield * sizeof(float));
-  cudaMalloc(&field2, nfield * sizeof(float));
-  cudaMalloc(&field3, nfield * sizeof(float));
-  cudaMemset(field, 0, nfield * sizeof(float));
-  cudaDeviceSynchronize();
+  (void)gpuMalloc(&field, nfield * sizeof(float));
+  (void)gpuMalloc(&field2, nfield * sizeof(float));
+  (void)gpuMalloc(&field3, nfield * sizeof(float));
+  (void)gpuMemset(field, 0, nfield * sizeof(float));
+  (void)gpuDeviceSynchronize();
   char det[300];
   lbfast_halo_desc d;
 
@@ -132,8 +132,8 @@ int main()
       const int64_t expect = present ? lbfast_halo_box_nodes(which == 0 ? d.send_box[m] : d.recv_box[m]) * ncomp : 0;
       if (st != 0 || (a != nullptr) != present || c != expect) seg_ok = 0;
       if (present) {
-        cudaPointerAttributes attr;
-        if (cudaPointerGetAttributes(&attr, a) != cudaSuccess || attr.type != cudaMemoryTypeDevice) seg_ok = 0;
+        gpuPointerAttributes attr;
+        if (gpuPointerGetAttributes(&attr, a) != gpuSuccess || attr.type != gpuMemoryTypeDevice) seg_ok = 0;
       }
     }
   check(seg_ok, "segments: device addresses and lengths of the 26 MPI directions");
@@ -173,10 +173,10 @@ int main()
   h = 12345;
   st = lbfast_halo_create(&d, 0, &h);
   f1 = free_mem();
-  const cudaError_t last = cudaGetLastError();
-  snprintf(det, sizeof(det), "status %d, handle %ld, free before %zu, after %zu, cudaGetLastError %d; text: %s", st,
+  const gpuError_t last = gpuGetLastError();
+  snprintf(det, sizeof(det), "status %d, handle %ld, free before %zu, after %zu, " LBFAST_GPU_PREFIX "GetLastError %d; text: %s", st,
            static_cast<long>(h), f0, f1, static_cast<int>(last), text(st));
-  check(st == static_cast<int>(cudaErrorMemoryAllocation) && h == 0 && f1 == f0 && last == cudaSuccess,
+  check(st == static_cast<int>(gpuErrorMemoryAllocation) && h == 0 && f1 == f0 && last == gpuSuccess,
         "create with a failing second allocation: first buffer freed, no handle, no stale error", det);
   /* the next exchange works: no error of the failed allocation is reported by a launch check */
   make_desc(&d, n, ncomp, dev, z_only);
@@ -204,41 +204,41 @@ int main()
 
   /* 4. null handles and arguments */
   int ok = 1, s;
-  s = lbfast_halo_buffer_location(0, &loc); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
-  s = lbfast_halo_segment(0, 0, 1, &a, &c); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
-  s = lbfast_halo_pack(0, field); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
-  s = lbfast_halo_send_ready(0); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
-  s = lbfast_halo_periodic(0, field); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
-  s = lbfast_halo_unpack(0, field); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
-  s = lbfast_halo_synchronize(0); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
-  s = lbfast_halo_poison(0, field, 1, 0); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
+  s = lbfast_halo_buffer_location(0, &loc); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
+  s = lbfast_halo_segment(0, 0, 1, &a, &c); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
+  s = lbfast_halo_pack(0, field); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
+  s = lbfast_halo_send_ready(0); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
+  s = lbfast_halo_periodic(0, field); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
+  s = lbfast_halo_unpack(0, field); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
+  s = lbfast_halo_synchronize(0); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
+  s = lbfast_halo_poison(0, field, 1, 0); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
   int64_t cnt = -1;
-  s = lbfast_halo_count(0, field, 1, 0, &cnt); ok &= s == static_cast<int>(cudaErrorInvalidResourceHandle);
+  s = lbfast_halo_count(0, field, 1, 0, &cnt); ok &= s == static_cast<int>(gpuErrorInvalidResourceHandle);
   snprintf(det, sizeof(det), "last text: %s", text(s));
   check(ok, "every function refuses a null handle", det);
   check(lbfast_halo_destroy(0) == 0, "destroy of a null handle does nothing");
   h = 777;
   s = lbfast_halo_create(nullptr, 0, &h);
   snprintf(det, sizeof(det), "status %d, handle %ld; %s", s, static_cast<long>(h), text(s));
-  check(s == static_cast<int>(cudaErrorInvalidValue) && h == 0,
+  check(s == static_cast<int>(gpuErrorInvalidValue) && h == 0,
         "create without a descriptor refused, handle set to 0", det);
   s = lbfast_halo_create(&d, 0, nullptr);
-  check(s == static_cast<int>(cudaErrorInvalidValue), "create without a handle refused", text(s));
+  check(s == static_cast<int>(gpuErrorInvalidValue), "create without a handle refused", text(s));
 
   /* 5. invalid descriptors: refused before any allocation */
   f0 = free_mem();
   make_desc(&d, n, ncomp, dev, z_only);
   d.struct_bytes -= 8;
   s = lbfast_halo_create(&d, 0, &h);
-  check(s == static_cast<int>(cudaErrorInvalidValue) && h == 0, "descriptor of another size refused", text(s));
+  check(s == static_cast<int>(gpuErrorInvalidValue) && h == 0, "descriptor of another size refused", text(s));
   make_desc(&d, n, ncomp, dev, z_only);
   d.periodic[0] = 0; /* direction 1 neither received nor copied */
   s = lbfast_halo_create(&d, 0, &h);
-  check(s == static_cast<int>(cudaErrorInvalidValue) && h == 0, "direction without data refused", text(s));
+  check(s == static_cast<int>(gpuErrorInvalidValue) && h == 0, "direction without data refused", text(s));
   make_desc(&d, n, ncomp, dev, z_only);
   d.recv_box[4][4] += 1;
   s = lbfast_halo_create(&d, 0, &h);
-  check(s == static_cast<int>(cudaErrorInvalidValue) && h == 0, "wrong receive box refused", text(s));
+  check(s == static_cast<int>(gpuErrorInvalidValue) && h == 0, "wrong receive box refused", text(s));
   make_desc(&d, n, ncomp, dev, z_only);
   d.device = dev + 1;
   s = lbfast_halo_create(&d, 0, &h);
@@ -251,7 +251,7 @@ int main()
   st = lbfast_halo_create(&d, 0, &h);
   float *hostf = static_cast<float *>(malloc(nfield * sizeof(float)));
   s = lbfast_halo_pack(h, hostf);
-  check(s != 0 && cudaGetLastError() == cudaSuccess, "host memory as the field refused", text(s));
+  check(s != 0 && gpuGetLastError() == gpuSuccess, "host memory as the field refused", text(s));
   s = lbfast_halo_pack(h, field);
   if (!s) s = lbfast_halo_send_ready(h);
   if (!s) s = lbfast_halo_pack(h, field2);
@@ -263,9 +263,9 @@ int main()
   check(st == 0, "destroy after refused calls");
   free(hostf);
 
-  cudaFree(field);
-  cudaFree(field2);
-  cudaFree(field3);
+  (void)gpuFree(field);
+  (void)gpuFree(field2);
+  (void)gpuFree(field3);
   printf("SUMMARY %d passed, %d failed\n", npass, nfail);
   return nfail == 0 ? 0 : 1;
 }

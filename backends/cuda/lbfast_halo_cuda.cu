@@ -17,7 +17,7 @@
 #include "backends/lbfast_backend.h"
 #include "backends/cuda/lbfast_ctx_cuda.h"
 
-#include <cuda_runtime.h>
+#include "backends/common/lbfast_gpu_runtime.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdarg.h>
@@ -25,10 +25,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef LBFAST_CUDA_CPP
-#error "backends/cuda/lbfast_halo_cuda.cu is built only with LBFAST_BACKEND=cuda_cpp (macro LBFAST_CUDA_CPP)."
+#if !defined(LBFAST_CUDA_CPP) && !defined(LBFAST_HIP_CPP)
+#error "backends/cuda/lbfast_halo_cuda.cu is built only with LBFAST_BACKEND=cuda_cpp or hip_cpp (macro LBFAST_CUDA_CPP or LBFAST_HIP_CPP)."
 #endif
 
+#if defined(LBFAST_NVTX) && defined(LBFAST_HIP_CPP)
+#error "LBFAST_NVTX (NVTX ranges) is a CUDA option; it is not available with LBFAST_BACKEND=hip_cpp."
+#endif
 #ifdef LBFAST_NVTX
 #include <nvtx3/nvToolsExt.h>
 #define LBFAST_RANGE_PUSH(name) nvtxRangePushA(name)
@@ -56,7 +59,7 @@ constexpr int kThreads = 256;
    is linked by nvfortran), so every member starts at zero */
 struct Halo {
   lbfast_halo_desc d;
-  cudaStream_t stream;
+  gpuStream_t stream;
   store_t *send;
   store_t *recv;
   unsigned long long *count; /* tests only */
@@ -67,7 +70,7 @@ struct Halo {
 /* detail of the last failure, given by lbfast_backend_status_text */
 static char last_detail[512] = "";
 
-static int fail(cudaError_t err, const char *fmt, ...)
+static int fail(gpuError_t err, const char *fmt, ...)
 {
   va_list ap;
   va_start(ap, fmt);
@@ -79,7 +82,7 @@ static int fail(cudaError_t err, const char *fmt, ...)
 /* Every function of a handle but lbfast_halo_destroy refuses a null handle */
 static int null_handle(const char *what)
 {
-  return fail(cudaErrorInvalidResourceHandle, "halo exchange: %s with a null handle (no successful "
+  return fail(gpuErrorInvalidResourceHandle, "halo exchange: %s with a null handle (no successful "
               "lbfast_halo_create, or after lbfast_halo_destroy)", what);
 }
 
@@ -110,16 +113,16 @@ static int check_field(Halo *h, const void *p)
   if (p != nullptr && (p == h->seen[0] || p == h->seen[1])) return 0;
   const int slot = h->seen[0] == nullptr ? 0 : (h->seen[1] == nullptr ? 1 : -1);
   if (slot < 0)
-    return fail(cudaErrorInvalidValue, "halo exchange: field address %p is a third one (the handle accepts "
+    return fail(gpuErrorInvalidValue, "halo exchange: field address %p is a third one (the handle accepts "
                 "the two buffers of the double buffering)", p);
-  cudaPointerAttributes attr;
-  const cudaError_t err = cudaPointerGetAttributes(&attr, p);
-  if (err != cudaSuccess) {
-    (void)cudaGetLastError(); /* reported by the status: not again by a later launch check */
-    return fail(err, "halo exchange: cudaPointerGetAttributes of field %p", p);
+  gpuPointerAttributes attr;
+  const gpuError_t err = gpuPointerGetAttributes(&attr, p);
+  if (err != gpuSuccess) {
+    (void)gpuGetLastError(); /* reported by the status: not again by a later launch check */
+    return fail(err, "halo exchange: " LBFAST_GPU_PREFIX "PointerGetAttributes of field %p", p);
   }
-  if (attr.type != cudaMemoryTypeDevice || attr.device != h->d.device)
-    return fail(cudaErrorInvalidDevicePointer, "halo exchange: field %p is not device memory of GPU %d "
+  if (attr.type != gpuMemoryTypeDevice || attr.device != h->d.device)
+    return fail(gpuErrorInvalidDevicePointer, "halo exchange: field %p is not device memory of GPU %d "
                 "(memory type %d, device %d)", p, h->d.device, static_cast<int>(attr.type), attr.device);
   h->seen[slot] = p;
   return 0;
@@ -127,8 +130,8 @@ static int check_field(Halo *h, const void *p)
 
 static int launch_error(const char *what, int l)
 {
-  const cudaError_t err = cudaGetLastError();
-  if (err == cudaSuccess) return 0;
+  const gpuError_t err = gpuGetLastError();
+  if (err == gpuSuccess) return 0;
   return fail(err, "halo exchange: launch of the %s kernel of direction %d", what, l);
 }
 
@@ -145,7 +148,7 @@ extern "C" int lbfast_backend_status_text(int status, char *text, int length)
 {
   char buf[800];
   const bool detail = status != 0 && last_detail[0] != '\0';
-  snprintf(buf, sizeof(buf), "%s (status %d)%s%s", cudaGetErrorString(static_cast<cudaError_t>(status)),
+  snprintf(buf, sizeof(buf), "%s (status %d)%s%s", gpuGetErrorString(static_cast<gpuError_t>(status)),
            status, detail ? ": " : "", detail ? last_detail : "");
   const int n = static_cast<int>(strlen(buf));
   for (int q = 0; q < length; ++q) text[q] = q < n ? buf[q] : ' ';
@@ -158,49 +161,49 @@ extern "C" int lbfast_halo_create(const lbfast_halo_desc *desc, intptr_t stream,
   /* the handle is 0 after every failure, a refusal of the arguments included */
   if (handle != nullptr) *handle = 0;
   if (desc == nullptr || handle == nullptr)
-    return fail(cudaErrorInvalidValue, "halo exchange: lbfast_halo_create needs a descriptor and a handle");
+    return fail(gpuErrorInvalidValue, "halo exchange: lbfast_halo_create needs a descriptor and a handle");
   char msg[400];
   const int tile[3] = {TILE_DIMx, TILE_DIMy, TILE_DIMz};
   if (!lbfast_halo_check_desc(desc, tile, static_cast<int>(sizeof(store_t)), msg, sizeof(msg)))
-    return fail(cudaErrorInvalidValue, "halo descriptor: %s", msg);
+    return fail(gpuErrorInvalidValue, "halo descriptor: %s", msg);
   int dev = -1;
-  cudaError_t err = cudaGetDevice(&dev);
-  if (err != cudaSuccess) return fail(err, "halo exchange: cudaGetDevice");
+  gpuError_t err = gpuGetDevice(&dev);
+  if (err != gpuSuccess) return fail(err, "halo exchange: " LBFAST_GPU_PREFIX "GetDevice");
   if (dev != desc->device)
-    return fail(cudaErrorInvalidDevice, "halo exchange: the current GPU is %d, the rank uses GPU %d", dev,
+    return fail(gpuErrorInvalidDevice, "halo exchange: the current GPU is %d, the rank uses GPU %d", dev,
                 desc->device);
   Halo *h = static_cast<Halo *>(calloc(1, sizeof(Halo)));
-  if (h == nullptr) return fail(cudaErrorMemoryAllocation, "halo exchange: host allocation of the handle");
+  if (h == nullptr) return fail(gpuErrorMemoryAllocation, "halo exchange: host allocation of the handle");
   h->d = *desc;
-  h->stream = reinterpret_cast<cudaStream_t>(stream);
+  h->stream = reinterpret_cast<gpuStream_t>(stream);
   /* Each allocation goes through a local pointer and is stored only when it succeeds, so that the
      release below frees exactly what was allocated, whatever cudaMalloc leaves in its argument on
      failure (the members start at zero) */
   void *p = nullptr;
   if (desc->send_count > 0) {
-    err = cudaMalloc(&p, sizeof(store_t) * desc->send_count);
-    if (err == cudaSuccess) h->send = static_cast<store_t *>(p);
+    err = gpuMalloc(&p, sizeof(store_t) * desc->send_count);
+    if (err == gpuSuccess) h->send = static_cast<store_t *>(p);
   }
-  if (err == cudaSuccess && desc->recv_count > 0) {
+  if (err == gpuSuccess && desc->recv_count > 0) {
     p = nullptr;
-    err = cudaMalloc(&p, sizeof(store_t) * desc->recv_count);
-    if (err == cudaSuccess) h->recv = static_cast<store_t *>(p);
+    err = gpuMalloc(&p, sizeof(store_t) * desc->recv_count);
+    if (err == gpuSuccess) h->recv = static_cast<store_t *>(p);
   }
-  if (err == cudaSuccess) {
+  if (err == gpuSuccess) {
     p = nullptr;
-    err = cudaMalloc(&p, sizeof(unsigned long long));
-    if (err == cudaSuccess) h->count = static_cast<unsigned long long *>(p);
+    err = gpuMalloc(&p, sizeof(unsigned long long));
+    if (err == gpuSuccess) h->count = static_cast<unsigned long long *>(p);
   }
-  if (err == cudaSuccess && h->send) err = cudaMemsetAsync(h->send, 0, sizeof(store_t) * desc->send_count, h->stream);
-  if (err == cudaSuccess && h->recv) err = cudaMemsetAsync(h->recv, 0, sizeof(store_t) * desc->recv_count, h->stream);
-  if (err == cudaSuccess) err = cudaStreamSynchronize(h->stream);
-  if (err != cudaSuccess) {
+  if (err == gpuSuccess && h->send) err = gpuMemsetAsync(h->send, 0, sizeof(store_t) * desc->send_count, h->stream);
+  if (err == gpuSuccess && h->recv) err = gpuMemsetAsync(h->recv, 0, sizeof(store_t) * desc->recv_count, h->stream);
+  if (err == gpuSuccess) err = gpuStreamSynchronize(h->stream);
+  if (err != gpuSuccess) {
     /* partial initialization: free what was allocated and the handle, and clear the error of the
        failed call, which the status reports, so that a later cudaGetLastError does not return it */
-    (void)cudaGetLastError();
-    cudaFree(h->send);
-    cudaFree(h->recv);
-    cudaFree(h->count);
+    (void)gpuGetLastError();
+    (void)gpuFree(h->send);
+    (void)gpuFree(h->recv);
+    (void)gpuFree(h->count);
     free(h);
     return fail(err, "halo exchange: allocation of the buffers (%lld + %lld elements)",
                 static_cast<long long>(desc->send_count), static_cast<long long>(desc->recv_count));
@@ -224,7 +227,7 @@ extern "C" int lbfast_halo_segment(intptr_t handle, int which, int l, void **add
   *count = 0;
   if (h == nullptr) return null_handle("lbfast_halo_segment");
   if (l < 1 || l > LBFAST_HALO_NDIR || (which != 0 && which != 1))
-    return fail(cudaErrorInvalidValue, "halo exchange: segment %d of buffer %d does not exist", l, which);
+    return fail(gpuErrorInvalidValue, "halo exchange: segment %d of buffer %d does not exist", l, which);
   const int m = l - 1;
   const bool present = which == 0 ? h->d.send[m] != 0 : h->d.recv[m] != 0;
   if (!present) return 0;
@@ -260,9 +263,9 @@ extern "C" int lbfast_halo_send_ready(intptr_t handle)
   Halo *h = reinterpret_cast<Halo *>(handle);
   if (h == nullptr) return null_handle("lbfast_halo_send_ready");
   LBFAST_RANGE_PUSH("lbfast_halo_send_ready");
-  const cudaError_t err = cudaStreamSynchronize(h->stream);
+  const gpuError_t err = gpuStreamSynchronize(h->stream);
   LBFAST_RANGE_POP();
-  return err == cudaSuccess ? 0 : fail(err, "halo exchange: completion of the packing");
+  return err == gpuSuccess ? 0 : fail(err, "halo exchange: completion of the packing");
 }
 
 extern "C" int lbfast_halo_periodic(intptr_t handle, void *field)
@@ -311,32 +314,32 @@ extern "C" int lbfast_halo_synchronize(intptr_t handle)
   Halo *h = reinterpret_cast<Halo *>(handle);
   if (h == nullptr) return null_handle("lbfast_halo_synchronize");
   LBFAST_RANGE_PUSH("lbfast_halo_synchronize");
-  const cudaError_t err = cudaStreamSynchronize(h->stream);
+  const gpuError_t err = gpuStreamSynchronize(h->stream);
   LBFAST_RANGE_POP();
-  return err == cudaSuccess ? 0 : fail(err, "halo exchange: completion of the enqueued work");
+  return err == gpuSuccess ? 0 : fail(err, "halo exchange: completion of the enqueued work");
 }
 
 extern "C" int lbfast_halo_destroy(intptr_t handle)
 {
   Halo *h = reinterpret_cast<Halo *>(handle);
   if (h == nullptr) return 0;
-  cudaError_t err = cudaStreamSynchronize(h->stream);
-  const cudaError_t e1 = cudaFree(h->send), e2 = cudaFree(h->recv), e3 = cudaFree(h->count);
-  if (err == cudaSuccess) err = e1 != cudaSuccess ? e1 : (e2 != cudaSuccess ? e2 : e3);
+  gpuError_t err = gpuStreamSynchronize(h->stream);
+  const gpuError_t e1 = gpuFree(h->send), e2 = gpuFree(h->recv), e3 = gpuFree(h->count);
+  if (err == gpuSuccess) err = e1 != gpuSuccess ? e1 : (e2 != gpuSuccess ? e2 : e3);
   const intptr_t ctx = h->ctx;
   free(h);
   /* deregistered from its context only once its work is complete and its buffers are freed */
   if (ctx != 0) {
     const int e4 = lbfast_ctx_attach(ctx, -1);
-    if (err == cudaSuccess && e4 != 0) return e4;
+    if (err == gpuSuccess && e4 != 0) return e4;
   }
-  return err == cudaSuccess ? 0 : fail(err, "halo exchange: release of the buffers");
+  return err == gpuSuccess ? 0 : fail(err, "halo exchange: release of the buffers");
 }
 
 /* Tests only: poison (count == nullptr) or count a region */
 static int probe_region(Halo *h, void *field, int region, int32_t bits, unsigned long long *count)
 {
-  cudaError_t err = cudaSuccess;
+  gpuError_t err = gpuSuccess;
   if (region >= 1 && region <= 3) {
     const int e = check_field(h, field);
     if (e) return e;
@@ -350,11 +353,11 @@ static int probe_region(Halo *h, void *field, int region, int32_t bits, unsigned
     if (buf != nullptr && n > 0)
       halo_probe_buffer_kernel<<<blocks_for(n), kThreads, 0, h->stream>>>(buf, n, bits, count);
   } else {
-    return fail(cudaErrorInvalidValue, "halo exchange: probe region %d does not exist", region);
+    return fail(gpuErrorInvalidValue, "halo exchange: probe region %d does not exist", region);
   }
-  err = cudaGetLastError();
-  if (err == cudaSuccess) err = cudaStreamSynchronize(h->stream);
-  return err == cudaSuccess ? 0 : fail(err, "halo exchange: probe kernel of region %d", region);
+  err = gpuGetLastError();
+  if (err == gpuSuccess) err = gpuStreamSynchronize(h->stream);
+  return err == gpuSuccess ? 0 : fail(err, "halo exchange: probe kernel of region %d", region);
 }
 
 extern "C" int lbfast_halo_poison(intptr_t handle, void *field, int region, int32_t bits)
@@ -368,13 +371,13 @@ extern "C" int lbfast_halo_count(intptr_t handle, const void *field, int region,
   Halo *h = reinterpret_cast<Halo *>(handle);
   *count = 0;
   if (h == nullptr) return null_handle("lbfast_halo_count");
-  cudaError_t err = cudaMemsetAsync(h->count, 0, sizeof(unsigned long long), h->stream);
-  if (err != cudaSuccess) return fail(err, "halo exchange: reset of the probe counter");
+  gpuError_t err = gpuMemsetAsync(h->count, 0, sizeof(unsigned long long), h->stream);
+  if (err != gpuSuccess) return fail(err, "halo exchange: reset of the probe counter");
   const int e = probe_region(h, const_cast<void *>(field), region, bits, h->count);
   if (e) return e;
   unsigned long long c = 0;
-  err = cudaMemcpy(&c, h->count, sizeof(c), cudaMemcpyDeviceToHost);
-  if (err != cudaSuccess) return fail(err, "halo exchange: copy of the probe counter");
+  err = gpuMemcpy(&c, h->count, sizeof(c), gpuMemcpyDeviceToHost);
+  if (err != gpuSuccess) return fail(err, "halo exchange: copy of the probe counter");
   *count = static_cast<int64_t>(c);
   return 0;
 }
@@ -386,7 +389,7 @@ extern "C" int lbfast_halo_create_in(intptr_t ctx, const lbfast_halo_desc *desc,
   if (handle != nullptr) *handle = 0;
   if (ctx == 0) {
     last_detail[0] = '\0';
-    return fail(cudaErrorInvalidResourceHandle, "halo exchange: lbfast_halo_create_in with a null context");
+    return fail(gpuErrorInvalidResourceHandle, "halo exchange: lbfast_halo_create_in with a null context");
   }
   intptr_t stream = 0;
   int e = lbfast_ctx_stream(ctx, &stream);
@@ -409,9 +412,9 @@ static int moments_of(Halo *h, int field, void **p, const char *what)
   *p = nullptr;
   if (h == nullptr) return null_handle(what);
   if (h->ctx == 0)
-    return fail(cudaErrorInvalidValue, "halo exchange: %s on an exchange created without a context", what);
+    return fail(gpuErrorInvalidValue, "halo exchange: %s on an exchange created without a context", what);
   if (field != LBFAST_FIELD_HFIELDS_FLIP && field != LBFAST_FIELD_HFIELDS_FLOP)
-    return fail(cudaErrorInvalidValue, "halo exchange: %s of field %d, which is not a buffer of the moments", what,
+    return fail(gpuErrorInvalidValue, "halo exchange: %s of field %d, which is not a buffer of the moments", what,
                 field);
   return lbfast_field_device_address(h->ctx, field, p);
 }
