@@ -17,12 +17,12 @@
 #include "backends/lbfast_backend_check.h"
 #include "backends/lbfast_backend.h"
 
-#include <cuda_runtime.h>
+#include "backends/common/lbfast_gpu_runtime.h"
 #include <stdint.h>
 #include <stdlib.h>
 
-#ifndef LBFAST_CUDA_CPP
-#error "backends/cuda/lbfast_fused_cuda.cu is built only with LBFAST_BACKEND=cuda_cpp (macro LBFAST_CUDA_CPP)."
+#if !defined(LBFAST_CUDA_CPP) && !defined(LBFAST_HIP_CPP)
+#error "backends/cuda/lbfast_fused_cuda.cu is built only with LBFAST_BACKEND=cuda_cpp or hip_cpp (macro LBFAST_CUDA_CPP or LBFAST_HIP_CPP)."
 #endif
 
 namespace lbfast_cuda {
@@ -315,16 +315,16 @@ static float last_scalars[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 /* the pointers of the first launch are checked to be device memory of the current device */
 static bool pointers_checked = false;
 
-static cudaError_t check_device_pointer(const void *p)
+static gpuError_t check_device_pointer(const void *p)
 {
-  cudaPointerAttributes attr;
-  cudaError_t err = cudaPointerGetAttributes(&attr, p);
-  if (err != cudaSuccess) return err;
+  gpuPointerAttributes attr;
+  gpuError_t err = gpuPointerGetAttributes(&attr, p);
+  if (err != gpuSuccess) return err;
   int dev = -1;
-  err = cudaGetDevice(&dev);
-  if (err != cudaSuccess) return err;
-  if (attr.type != cudaMemoryTypeDevice || attr.device != dev) return cudaErrorInvalidDevicePointer;
-  return cudaSuccess;
+  err = gpuGetDevice(&dev);
+  if (err != gpuSuccess) return err;
+  if (attr.type != gpuMemoryTypeDevice || attr.device != dev) return gpuErrorInvalidDevicePointer;
+  return gpuSuccess;
 }
 
 } /* namespace lbfast_cuda */
@@ -333,18 +333,18 @@ using namespace lbfast_cuda;
 
 extern "C" int lbfast_backend_versions(int *compiled_version, int *runtime_version)
 {
-  *compiled_version = CUDART_VERSION;
-  return static_cast<int>(cudaRuntimeGetVersion(runtime_version));
+  *compiled_version = LBFAST_GPU_COMPILED_VERSION;
+  return static_cast<int>(gpuRuntimeGetVersion(runtime_version));
 }
 
 extern "C" int lbfast_fused_lb_setup(int nbytes)
 {
-  if (nbytes != nbytes_shared) return static_cast<int>(cudaErrorInvalidValue);
+  if (nbytes != nbytes_shared) return static_cast<int>(gpuErrorInvalidValue);
   /* allow the dynamic shared memory and prefer the largest shared carveout; as in fused_LB_cuda,
      the status of the carveout preference is not checked */
-  cudaError_t err = cudaFuncSetAttribute(fused_LB_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, nbytes);
-  if (err != cudaSuccess) return static_cast<int>(err);
-  (void)cudaFuncSetAttribute(fused_LB_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+  gpuError_t err = gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel), gpuFuncAttributeMaxDynamicSharedMemorySize, nbytes);
+  if (err != gpuSuccess) return static_cast<int>(err);
+  (void)gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel), gpuFuncAttributePreferredSharedMemoryCarveout, 100);
   return 0;
 }
 
@@ -368,20 +368,20 @@ extern "C" int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfield
   if (blockx != TILE_DIMx || blocky != TILE_DIMy || blockz != TILE_DIMz ||
       gridx * TILE_DIMx != nx || gridy * TILE_DIMy != ny || gridz * TILE_DIMz != nz ||
       nbytes != nbytes_shared)
-    return static_cast<int>(cudaErrorInvalidConfiguration);
+    return static_cast<int>(gpuErrorInvalidConfiguration);
   if (!pointers_checked) {
     const void *p[4] = {isfluid, hfields_in, hfields_out, forces};
     for (int n = 0; n < 4; ++n) {
-      const cudaError_t err = check_device_pointer(p[n]);
-      if (err != cudaSuccess) return static_cast<int>(err);
+      const gpuError_t err = check_device_pointer(p[n]);
+      if (err != gpuSuccess) return static_cast<int>(err);
     }
     pointers_checked = true;
   }
   const dim3 grid(gridx, gridy, gridz), block(blockx, blocky, blockz);
-  fused_LB_kernel<<<grid, block, nbytes, reinterpret_cast<cudaStream_t>(stream)>>>(
+  fused_LB_kernel<<<grid, block, nbytes, reinterpret_cast<gpuStream_t>(stream)>>>(
       isfluid, hfields_in, hfields_out, forces, omega, fx, fy, fz, nx, ny, nbuff, nxblock,
       nxblock * nyblock);
-  return static_cast<int>(cudaGetLastError());
+  return static_cast<int>(gpuGetLastError());
 }
 
 extern "C" int lbfast_fused_lb_last_pointers(intptr_t addresses[4])
@@ -398,10 +398,10 @@ extern "C" int lbfast_fused_lb_last_scalars(float scalars[4])
 
 extern "C" int lbfast_backend_pointer_info(const void *pointer, intptr_t *address, int *memory_type, int *device)
 {
-  cudaPointerAttributes attr;
+  gpuPointerAttributes attr;
   *address = reinterpret_cast<intptr_t>(pointer);
-  const cudaError_t err = cudaPointerGetAttributes(&attr, pointer);
-  if (err != cudaSuccess) return static_cast<int>(err);
+  const gpuError_t err = gpuPointerGetAttributes(&attr, pointer);
+  if (err != gpuSuccess) return static_cast<int>(err);
   *memory_type = static_cast<int>(attr.type);
   *device = attr.device;
   return 0;
@@ -414,27 +414,27 @@ extern "C" int lbfast_backend_probe_read(const float *field, int nfields, const 
 {
   (void)nz;
   (void)nzblock;
-  const cudaStream_t s = reinterpret_cast<cudaStream_t>(stream);
+  const gpuStream_t s = reinterpret_cast<gpuStream_t>(stream);
   int *dpos = nullptr;
   store_t *dval = nullptr;
   int8_t *disf = nullptr;
-  cudaError_t err = cudaMalloc(&dpos, sizeof(int) * 4 * npos);
-  if (err == cudaSuccess) err = cudaMalloc(&dval, sizeof(store_t) * npos);
-  if (err == cudaSuccess) err = cudaMalloc(&disf, sizeof(int8_t) * npos);
-  if (err == cudaSuccess) err = cudaMemcpyAsync(dpos, pos, sizeof(int) * 4 * npos, cudaMemcpyHostToDevice, s);
-  if (err == cudaSuccess) {
+  gpuError_t err = gpuMalloc(&dpos, sizeof(int) * 4 * npos);
+  if (err == gpuSuccess) err = gpuMalloc(&dval, sizeof(store_t) * npos);
+  if (err == gpuSuccess) err = gpuMalloc(&disf, sizeof(int8_t) * npos);
+  if (err == gpuSuccess) err = gpuMemcpyAsync(dpos, pos, sizeof(int) * 4 * npos, gpuMemcpyHostToDevice, s);
+  if (err == gpuSuccess) {
     probe_read_kernel<<<(npos + 127) / 128, 128, 0, s>>>(field, nfields, isfluid, nx, ny, nbuff, nxblock,
                                                           nxblock * nyblock, npos, dpos, dval,
                                                           isfluid ? disf : nullptr);
-    err = cudaGetLastError();
+    err = gpuGetLastError();
   }
-  if (err == cudaSuccess) err = cudaMemcpyAsync(values, dval, sizeof(store_t) * npos, cudaMemcpyDeviceToHost, s);
-  if (err == cudaSuccess && isfluid)
-    err = cudaMemcpyAsync(isfluid_values, disf, sizeof(int8_t) * npos, cudaMemcpyDeviceToHost, s);
-  if (err == cudaSuccess) err = cudaStreamSynchronize(s);
-  cudaFree(dpos);
-  cudaFree(dval);
-  cudaFree(disf);
+  if (err == gpuSuccess) err = gpuMemcpyAsync(values, dval, sizeof(store_t) * npos, gpuMemcpyDeviceToHost, s);
+  if (err == gpuSuccess && isfluid)
+    err = gpuMemcpyAsync(isfluid_values, disf, sizeof(int8_t) * npos, gpuMemcpyDeviceToHost, s);
+  if (err == gpuSuccess) err = gpuStreamSynchronize(s);
+  (void)gpuFree(dpos);
+  (void)gpuFree(dval);
+  (void)gpuFree(disf);
   return static_cast<int>(err);
 }
 
@@ -447,27 +447,27 @@ extern "C" int lbfast_backend_probe_write(int what, float *field, int nfields, i
   (void)nzblock;
   if (what == 1) isfluid = nullptr;
   else if (what == 2) field = nullptr;
-  else return static_cast<int>(cudaErrorInvalidValue);
-  const cudaStream_t s = reinterpret_cast<cudaStream_t>(stream);
+  else return static_cast<int>(gpuErrorInvalidValue);
+  const gpuStream_t s = reinterpret_cast<gpuStream_t>(stream);
   int *dpos = nullptr;
   store_t *dval = nullptr;
   int8_t *disf = nullptr;
-  cudaError_t err = cudaMalloc(&dpos, sizeof(int) * 4 * npos);
-  if (err == cudaSuccess) err = cudaMalloc(&dval, sizeof(store_t) * npos);
-  if (err == cudaSuccess) err = cudaMalloc(&disf, sizeof(int8_t) * npos);
-  if (err == cudaSuccess) err = cudaMemcpyAsync(dpos, pos, sizeof(int) * 4 * npos, cudaMemcpyHostToDevice, s);
-  if (err == cudaSuccess) err = cudaMemcpyAsync(dval, values, sizeof(store_t) * npos, cudaMemcpyHostToDevice, s);
-  if (err == cudaSuccess && isfluid)
-    err = cudaMemcpyAsync(disf, isfluid_values, sizeof(int8_t) * npos, cudaMemcpyHostToDevice, s);
-  if (err == cudaSuccess) {
+  gpuError_t err = gpuMalloc(&dpos, sizeof(int) * 4 * npos);
+  if (err == gpuSuccess) err = gpuMalloc(&dval, sizeof(store_t) * npos);
+  if (err == gpuSuccess) err = gpuMalloc(&disf, sizeof(int8_t) * npos);
+  if (err == gpuSuccess) err = gpuMemcpyAsync(dpos, pos, sizeof(int) * 4 * npos, gpuMemcpyHostToDevice, s);
+  if (err == gpuSuccess) err = gpuMemcpyAsync(dval, values, sizeof(store_t) * npos, gpuMemcpyHostToDevice, s);
+  if (err == gpuSuccess && isfluid)
+    err = gpuMemcpyAsync(disf, isfluid_values, sizeof(int8_t) * npos, gpuMemcpyHostToDevice, s);
+  if (err == gpuSuccess) {
     probe_write_kernel<<<(npos + 127) / 128, 128, 0, s>>>(field, nfields, isfluid, nx, ny, nbuff, nxblock,
                                                            nxblock * nyblock, npos, dpos, dval,
                                                            isfluid ? disf : nullptr);
-    err = cudaGetLastError();
+    err = gpuGetLastError();
   }
-  if (err == cudaSuccess) err = cudaStreamSynchronize(s);
-  cudaFree(dpos);
-  cudaFree(dval);
-  cudaFree(disf);
+  if (err == gpuSuccess) err = gpuStreamSynchronize(s);
+  (void)gpuFree(dpos);
+  (void)gpuFree(dval);
+  (void)gpuFree(disf);
   return static_cast<int>(err);
 }
