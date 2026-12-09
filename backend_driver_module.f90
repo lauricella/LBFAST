@@ -94,17 +94,20 @@ contains
         call doerror(6,'TILE_DIM product exceeds 1024')
       endif
 
+      ! The local sizes are multiples of the tile: check_input refuses any other decomposition
+      ! (O14, 2026-12), so these checks only guard the layout; doerror ends every rank with exit
+      ! status 6 (they used dostop, exit status 0).
       if (mod(nx, TILE_DIMx)/= 0) then
         if(myrank==0)write(6,'(a,i4)') 'nx must be a multiple of TILE_DIMx=',TILE_DIMx
-        call dostop
+        call doerror(6)
       end if
       if (mod(ny, TILE_DIMy) /= 0) then
         if(myrank==0)write(6,'(a,i4)') 'ny must be a multiple of TILE_DIMy=',TILE_DIMy
-        call dostop
+        call doerror(6)
       end if
       if (mod(nz, TILE_DIMz) /= 0) then
         if(myrank==0)write(6,'(a,i4)') 'nz must be a multiple of TILE_DIMz=',TILE_DIMz
-        call dostop
+        call doerror(6)
       end if
 
       nxb = nx / TILE_DIMx

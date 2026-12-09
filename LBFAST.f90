@@ -140,7 +140,7 @@ program threadsafeLB
         write(6,*) 'proc_z = decomposition along z'
         write(6,*) 'STOP!'
       endif
-      call dostop
+      call doerror(6)
    endif
    
    if (narg /= 4 .and. lreadinput) then
@@ -154,7 +154,7 @@ program threadsafeLB
         write(6,*) 'input  = name of input file'
         write(6,*) 'STOP!'
       endif
-      call dostop
+      call doerror(6)
    endif
 
    do i = 1, narg
@@ -190,7 +190,7 @@ program threadsafeLB
           write(6,*) 'input  = name of input file'
           write(6,*) 'STOP!'
         endif
-        call dostop
+        call doerror(6)
      endif
      
      do i = 1, narg
@@ -257,7 +257,7 @@ program threadsafeLB
           write(6,*)'ERROR: file ',trim(inipFile),' does not exist!'
           write(6,*) 'STOP!'
         endif
-        call dostop
+        call doerror(6)
       endif
       open(unit=inputio,file=trim(inipFile),status='old')
       read(inputio,nml=simulation)
@@ -760,6 +760,25 @@ contains
       elseif(lx<=0 .or. ly<=0 .or. lz<=0)then
         call input_error('lx, ly, lz (simulation) are required and must be > 0')
       endif
+      ! The decomposition of the command line on the global box (O14, 2026-12): every rank owns an
+      ! equal subdomain of lx/proc_x x ly/proc_y x lz/proc_z nodes, cut into tiles of
+      ! TILE_DIMx x TILE_DIMy x TILE_DIMz nodes (GPUTILEX/Y/Z: the layout of allocate_module.f90
+      ! and the launch grids of setup_cuda), so each local size must be a multiple of the tile.
+      ! Every rank has the same numbers, so all reach the same verdict here, before the setup and
+      ! before any output. (Until 2026-12 the tile check was made later, in setup_cuda and in the
+      ! cuda_cpp driver, with dostop: every rank stopped with exit status 0 and no output.)
+      call check_decomposition('x',lxe,proc_x,TILE_DIMx,'GPUTILEX')
+      call check_decomposition('y',lye,proc_y,TILE_DIMy,'GPUTILEY')
+      call check_decomposition('z',lze,proc_z,TILE_DIMz,'GPUTILEZ')
+      ! the decomposition needs exactly proc_x*proc_y*proc_z ranks (setup_mpi; there it ended
+      ! with dostop, exit status 0, until O14)
+      if(proc_x>=1 .and. proc_y>=1 .and. proc_z>=1)then
+        if(proc_x*proc_y*proc_z/=nprocs)then
+          write(line,'(a,i0,a,i0,a,i0,a,i0,a,i0)')'the decomposition ',proc_x,' x ',proc_y,' x ', &
+           proc_z,' of the command line needs ',proc_x*proc_y*proc_z,' MPI ranks; the run has ',nprocs
+          call input_error(trim(line))
+        endif
+      endif
       if(nsteps<0)call input_error('nsteps (simulation) is required and must be >= 0')
       if(stepskip<1)call input_error('stepskip (simulation) must be >= 1')
       if(stamp_term<1)call input_error('stamp_term (simulation) must be >= 1')
@@ -867,6 +886,44 @@ contains
         call doerror(6)
       endif
    end subroutine check_input
+
+   ! check_decomposition (check_input): the global size lext along an axis, split by the nproc
+   ! ranks of the command line, must give equal local subdomains (setup_mpi: nx = lx/proc_x),
+   ! whose size must be a multiple of the tile of that axis and of stepskip (the subsampled
+   ! output; then the global size is one too).
+   subroutine check_decomposition(axis,lext,nproc,tile,macro)
+      character(len=1), intent(in) :: axis
+      integer, intent(in) :: lext,nproc,tile
+      character(len=*), intent(in) :: macro
+      character(len=300) :: line
+      if(lext<=0 .or. tile<1)return
+      if(nproc<1)then
+        write(line,'(3a,i0,a)')'proc_',axis,' = ',nproc,' (command line) must be >= 1'
+        call input_error(trim(line))
+        return
+      endif
+      if(mod(lext,nproc)/=0)then
+        write(line,'(3a,i0,3a,i0,a)')'the size along ',axis,', ',lext,', is not a multiple of proc_', &
+         axis,' = ',nproc,' (command line): the subdomains of the ranks must be equal'
+        call input_error(trim(line))
+        return
+      endif
+      if(stepskip>=1)then
+        if(mod(lext/nproc,stepskip)/=0)then
+          write(line,'(5a,i0,a,i0,a,i0,a,i0,a)')'the subdomain size along ',axis,', l',axis,' = ', &
+           lext,' split by ',nproc,' ranks = ',lext/nproc,', must be a multiple of stepskip = ', &
+           stepskip,' (simulation; the subsampled output)'
+          call input_error(trim(line))
+        endif
+      endif
+      if(mod(lext/nproc,tile)/=0)then
+        write(line,'(5a,i0,a,i0,a,i0,3a,i0,3a)')'the subdomain size along ',axis,', l',axis,' = ', &
+         lext,' split by ',nproc,' ranks = ',lext/nproc,', must be a multiple of the tile TILE_DIM', &
+         axis,' = ',tile,' (',macro,' in defines.h): change the size or the decomposition of '// &
+         'the command line'
+        call input_error(trim(line))
+      endif
+   end subroutine check_decomposition
 
    subroutine input_error(text)
       character(len=*), intent(in) :: text
