@@ -1,4 +1,4 @@
-/* tests/backend/test_device_api.cu: unit test of the device functions of the C++ CUDA backend
+/* tests/backend/test_device_api.cu: unit test of the device functions of the C++ backend, CUDA or HIP
    (backends/cuda/lbfast_device_cuda.cu, backends/lbfast_backend.h, "Devices"). Built and run by
    tests/backend/run_unit_tests.sh, one process per test, so the process starts without any GPU
    context.
@@ -11,7 +11,7 @@
    active context on that device only; current device and memory after it; a second selection of
    the same device accepted, of another refused; a context on another GPU refused, on the selected
    one created. One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
-#include <cuda_runtime.h>
+#include "backends/common/lbfast_gpu_runtime.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +75,13 @@ static lbfast_ctx_desc make_desc(int dev)
   return d;
 }
 
+/* wavefront size of the platform: 32 on NVIDIA GPUs, 64 on the AMD Instinct GPUs (gfx90a) */
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+static const int kWarp = 64;
+#else
+static const int kWarp = 32;
+#endif
+
 int main()
 {
   char msg[512], list[200];
@@ -112,8 +119,8 @@ int main()
            static_cast<long long>(info.shared_per_block_optin), info.driver_version, info.runtime_version);
     total_mem[d] = info.total_memory;
     ok = ok && st == 0 && info.device == d && info.name[0] != '\0' && strncmp(info.uuid, "GPU-", 4) == 0 &&
-         strlen(info.uuid) == 40 && strcmp(info.vendor, "NVIDIA") == 0 && info.cc_major >= 1 &&
-         info.total_memory > 0 && info.multiprocessors > 0 && info.warp_size == 32 && info.runtime_version > 0 &&
+         strlen(info.uuid) == 40 && strcmp(info.vendor, LBFAST_GPU_VENDOR_NAME) == 0 && info.cc_major >= 1 &&
+         info.total_memory > 0 && info.multiprocessors > 0 && info.warp_size == kWarp && info.runtime_version > 0 &&
          info.driver_version > 0 && info.shared_per_block_optin >= info.shared_per_block;
   }
   check(ok, "lbfast_device_query of every device (name, UUID, vendor, memory, attributes)");
@@ -121,12 +128,12 @@ int main()
   info.struct_bytes = static_cast<int>(sizeof(info)) - 8;
   st = lbfast_device_query(0, &info);
   snprintf(msg, sizeof(msg), "%s", text(st));
-  check(st != 0 && cudaGetLastError() == cudaSuccess, "lbfast_device_query refuses a structure of another size", msg);
+  check(st != 0 && gpuGetLastError() == gpuSuccess, "lbfast_device_query refuses a structure of another size", msg);
   info.struct_bytes = static_cast<int>(sizeof(info));
   st = lbfast_device_query(n, &info);
   const int st2 = lbfast_device_query(-1, &info);
   snprintf(msg, sizeof(msg), "%s", text(st));
-  check(st != 0 && st2 != 0 && cudaGetLastError() == cudaSuccess, "lbfast_device_query refuses devices -1 and count",
+  check(st != 0 && st2 != 0 && gpuGetLastError() == gpuSuccess, "lbfast_device_query refuses devices -1 and count",
         msg);
   k = active_contexts(n, list, sizeof(list));
   snprintf(msg, sizeof(msg), "active %s", list);
@@ -135,17 +142,17 @@ int main()
   int cur = 7;
   st = lbfast_device_current(&cur);
   snprintf(msg, sizeof(msg), "status %d, device %d: %s", st, cur, text(st));
-  check(st != 0 && cur == -1 && cudaGetLastError() == cudaSuccess, "lbfast_device_current refused before the selection",
+  check(st != 0 && cur == -1 && gpuGetLastError() == gpuSuccess, "lbfast_device_current refused before the selection",
         msg);
   int64_t fr = 1, to = 1;
   st = lbfast_device_memory(&fr, &to);
   snprintf(msg, sizeof(msg), "status %d: %s", st, text(st));
-  check(st != 0 && fr == 0 && to == 0 && cudaGetLastError() == cudaSuccess,
+  check(st != 0 && fr == 0 && to == 0 && gpuGetLastError() == gpuSuccess,
         "lbfast_device_memory refused before the selection", msg);
   st = lbfast_device_select(n);
   const int st3 = lbfast_device_select(-1);
   snprintf(msg, sizeof(msg), "%s", text(st));
-  check(st != 0 && st3 != 0 && cudaGetLastError() == cudaSuccess, "lbfast_device_select refuses devices count and -1",
+  check(st != 0 && st3 != 0 && gpuGetLastError() == gpuSuccess, "lbfast_device_select refuses devices count and -1",
         msg);
   k = active_contexts(n, list, sizeof(list));
   snprintf(msg, sizeof(msg), "active %s", list);
@@ -159,7 +166,14 @@ int main()
   st = lbfast_device_contexts(n, act);
   k = active_contexts(n, list, sizeof(list));
   snprintf(msg, sizeof(msg), "selected %d, active %s", sel, list);
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+  /* HIP on AMD: the primary context reported by hipDevicePrimaryCtxGetState becomes active at the first
+     allocation on the device, not at hipSetDevice; no other device may have one */
+  check(st == 0 && k <= 1 && (k == 0 || act[sel] == 1),
+        "after the selection no device other than the selected one has an active context", msg);
+#else
   check(st == 0 && k == 1 && act[sel] == 1, "after the selection only the selected device has an active context", msg);
+#endif
   st = lbfast_device_current(&cur);
   snprintf(msg, sizeof(msg), "status %d, device %d", st, cur);
   check(st == 0 && cur == sel, "lbfast_device_current after the selection", msg);
@@ -172,7 +186,7 @@ int main()
   if (n > 1) {
     st = lbfast_device_select(0);
     snprintf(msg, sizeof(msg), "%s", text(st));
-    check(st != 0 && cudaGetLastError() == cudaSuccess, "the selection of another device is refused", msg);
+    check(st != 0 && gpuGetLastError() == gpuSuccess, "the selection of another device is refused", msg);
     st = lbfast_device_current(&cur);
     check(st == 0 && cur == sel, "the selected device stays current after the refusal");
   }
@@ -181,7 +195,7 @@ int main()
   if (n > 1) {
     st = lbfast_ctx_create(&d, &ctx);
     snprintf(msg, sizeof(msg), "%s", text(st));
-    check(st != 0 && ctx == 0 && cudaGetLastError() == cudaSuccess,
+    check(st != 0 && ctx == 0 && gpuGetLastError() == gpuSuccess,
           "lbfast_ctx_create refuses a GPU other than the selected one", msg);
   }
   d = make_desc(sel);
@@ -193,7 +207,7 @@ int main()
   k = active_contexts(n, list, sizeof(list));
   snprintf(msg, sizeof(msg), "active %s", list);
   check(k == 1, "still a single active context at the end", msg);
-  check(cudaGetLastError() == cudaSuccess, "no pending error of the CUDA runtime at the end");
+  check(gpuGetLastError() == gpuSuccess, "no pending error of the CUDA runtime at the end");
   printf("SUMMARY PASS %d FAIL %d\n", npass, nfail);
   return nfail == 0 ? 0 : 1;
 }

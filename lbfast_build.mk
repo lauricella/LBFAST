@@ -50,6 +50,7 @@ LBFAST_CUDA_CPP_SOURCES = backends/cuda/lbfast_fused_cuda.cu \
 	backends/cuda/lbfast_halo_cuda.cu backends/cuda/lbfast_fields_cuda.cu \
 	backends/cuda/lbfast_device_cuda.cu
 LBFAST_CUDA_CPP_HEADERS = backends/lbfast_backend.h \
+	backends/common/lbfast_gpu_runtime.h \
 	backends/common/fused2_stages_c.h \
 	backends/common/lbfast_halo_kernels.h \
 	backends/common/lbfast_halo_desc_check.h \
