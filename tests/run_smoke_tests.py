@@ -35,14 +35,18 @@ def configure(original, selected):
     required = {"LATTICE": "27", "HIGHORDER": None, "PRC": "8", "STRPRC": "8"}
     for name, value in required.items():
         text = set_macro(text, name, value)
-    text = set_macro(text, "DOBENCHMARK", enabled=selected is not None)
+    # OPENFACES is not a macro: the ordinary run of one component with INTERNAL_OBSTACLES, which
+    # the open faces need (openbc = 1)
+    text = set_macro(text, "DOBENCHMARK", enabled=selected not in (None, "OPENFACES"))
     text = set_macro(text, "MIXEDPRC", enabled=False)
     text = set_macro(text, "USEGNUPLOT", enabled=False)
     for name in CASE_MACROS:
         text = set_macro(text, name, enabled=(name == selected))
-    one_component = selected in ("TAYLORGREEN", "POISEUILLE")
+    one_component = selected in ("TAYLORGREEN", "POISEUILLE", "OPENFACES")
     for name in ("TWOCOMPONENT", "DENSRATIO", "CSF"):
         text = set_macro(text, name, enabled=not one_component)
+    if selected == "OPENFACES":
+        text = set_macro(text, "INTERNAL_OBSTACLES")
     text = set_macro(text, "PRINTPHI",
                      enabled=selected in ("LAPLACE", "CAPILLARYWAVE", "LAMBTEST", None))
     if selected == "POISEUILLE":
@@ -303,6 +307,60 @@ def check_lreadinit(case_dir, binary, input_name):
             "second-order moments u_a u_b of the velocity read").format(len(frames))
 
 
+# Open faces (O12): a uniform oblique stream, inlets on x- and y- with the same velocity and
+# zero-gradient outlets on x+ and y+ (z periodic), from the uniform state (lreadinit). It is an exact
+# steady state when every missing population of the boundary nodes is rebuilt once, with the closure
+# of the boundaries it comes from: on the edge lines between two faces the old rule replaced the links
+# twice and the run became NaN. Then two inlets with different velocities, which meet at an edge
+# without a well-defined closure, must be refused before the run.
+OPEN_STREAM = (0.01, 0.005, 0.0)
+
+
+def write_uniform_fields(case_dir, input_name):
+    text = (case_dir / input_name).read_text()
+    size = [int(re.search(r"(?im)^[ \t]*{}[ \t]*=[ \t]*(\d+)".format(name), text).group(1))
+            for name in ("lx", "ly", "lz")]
+    n = size[0] * size[1] * size[2]
+    for name, value in zip(("rho.raw", "u.raw", "v.raw", "w.raw"), (0.0,) + OPEN_STREAM):
+        (case_dir / name).write_bytes(array("f", [value] * n).tobytes())
+
+
+def check_open_faces(directory):
+    frames = sorted((directory / "output").glob("out_vel_*.raw"))
+    if len(frames) < 2:
+        raise RuntimeError("open faces: fewer than two velocity frames")
+    values = raw_values(frames[-1])
+    if not all(math.isfinite(v) for v in values):
+        raise RuntimeError("open faces: non-finite velocity in " + frames[-1].name)
+    masks = sorted((directory / "output").glob("out_isfluid_*.raw"))
+    if not masks:
+        raise RuntimeError("open faces: no isfluid frame")
+    fluid = [v > 0.5 for v in raw_values(masks[0])]   # the solid face planes are left out
+    norm = math.sqrt(sum(c * c for c in OPEN_STREAM))
+    worst = max(abs(values[3 * i + a] - OPEN_STREAM[a]) for i in range(len(values) // 3) if fluid[i]
+                for a in range(3))
+    if worst > 1e-6 * norm:
+        raise RuntimeError("open faces: the uniform stream deviates by {:.3e} of its speed".format(worst / norm))
+    return "uniform oblique stream kept to {:.2e} of its speed".format(worst / norm), worst / norm
+
+
+def check_open_face_refusal(case_dir, binary, input_name):
+    text = (case_dir / input_name).read_text()
+    directory = case_dir / "refusal_two_inlets"
+    if directory.exists():
+        shutil.rmtree(str(directory))
+    directory.mkdir()
+    for name in ("rho.raw", "u.raw", "v.raw", "w.raw"):
+        shutil.copy2(str(case_dir / name), str(directory / name))
+    (directory / input_name).write_text(set_input(text, openbc_v_y="0.02,0.0"))
+    code = command([str(binary), input_name], directory, directory / "run.log")
+    line = "ERROR: input: the boundaries x-rear y-rear meet at"
+    found = any(row.startswith(line) for row in (directory / "run.log").read_text(errors="replace").splitlines())
+    if code == 0 or not found or (directory / "output").exists():
+        raise RuntimeError("open faces: two inlets: status {}, message {}".format(code, found))
+    return "two different inlets at an edge refused"
+
+
 CASES = (
     ("laplace_csf", "LAPLACE", "laplace_smoke.inp", check_laplace),
     ("capillary_wave", "CAPILLARYWAVE", "capillary_wave_smoke.inp", check_capillary),
@@ -310,6 +368,7 @@ CASES = (
     ("taylor_green", "TAYLORGREEN", "taylorgreen_smoke.inp", check_taylor_green),
     ("poiseuille_force", "POISEUILLE", "poiseuille_force_smoke.inp", check_poiseuille),
     ("generic_no_benchmark", None, "generic_smoke.inp", check_generic),
+    ("open_faces", "OPENFACES", "open_faces_smoke.inp", check_open_faces),
 )
 
 # Restart split checks (docs/RESTART.md): for these cases the run also writes its restart file,
@@ -546,6 +605,8 @@ def main():
                 if command(["make", args.make_target, "GPUCC=" + args.gpu_cc],
                            root, build_log):
                     raise RuntimeError("build failed; see {}".format(build_log))
+                if name == "open_faces":
+                    write_uniform_fields(case_dir, input_name)
                 log = case_dir / "run.log"
                 code = command([str(binary), local_input.name], case_dir, log)
                 if code:
@@ -559,6 +620,8 @@ def main():
                 if macro is None:
                     detail += "; " + check_refusals(case_dir, binary, input_name)
                     detail += "; " + check_lreadinit(case_dir, binary, input_name)
+                if name == "open_faces":
+                    detail += "; " + check_open_face_refusal(case_dir, binary, input_name)
                 status = "PASS"
             except Exception as error:
                 detail = str(error)

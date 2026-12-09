@@ -53,7 +53,7 @@ program threadsafeLB
    use initial_condts, only: setup_abc_forcing
 #endif
    use bcs3D, only: setup_face_conditions,set_face_wetting,check_wall_geometry, &
-    setup_phase_link_closure
+    setup_phase_link_closure,record_face_geometry,setup_link_ownership
    use stat_module, only: compare_benchmark
    implicit none
    
@@ -369,8 +369,22 @@ program threadsafeLB
    endif
    
   
+#if defined(INTERNAL_OBSTACLES)
+   ! O12: with open faces, where the geometry (isfluid.raw) marks the face planes solid, recorded
+   ! before the loop below makes the whole planes solid: the links from those nodes belong to the
+   ! geometry walls too (bcs3D setup_link_ownership). The halo of isfluid is exchanged first, so the
+   ! rows of the neighbouring ranks and the periodic images are known.
+   if(openbc==1)then
+     call exchange_isf_sendrecv
+     call exchange_isf_intpbc
+     call exchange_isf_wait
+   endif
+   call record_face_geometry
+#endif
+
    ! INTERNAL_OBSTACLES: the first and last global planes of every non-periodic direction are solid
-   ! walls. With KARMANN, a cylinder of radius 8 along z centred at (lx/4, ly/2) is added.
+   ! walls. With KARMANN, a cylinder of radius 8 along z centred at (lx/4, ly/2) is added (after
+   ! record_face_geometry: its nodes on the face planes would not count as geometry there).
 #if defined(INTERNAL_OBSTACLES)
 	   do k=1,nz
 	      gk=nz*coords(3)+k
@@ -470,6 +484,10 @@ program threadsafeLB
      if(coords(3)==0)        isfluid(:,:,lbound(isfluid,3):0)=0
      if(coords(3)==proc_z-1) isfluid(:,:,nz+1:ubound(isfluid,3))=0
    endif
+   ! O12: the closure of each class of missing links of the open faces (owners: the face planes and
+   ! the geometry of the upwind node) and the refusal of the classes that occur without a
+   ! well-defined closure (openbc = 1)
+   call setup_link_ownership
 #endif
 #ifdef TWOCOMPONENT
    ! closure of diffusion and sharpening at the solids: the path (phase_link_closure, automatic by
