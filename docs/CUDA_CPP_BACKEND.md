@@ -1,4 +1,4 @@
-# C++ CUDA backend: fused kernel, halo exchange, device fields, build without OpenACC and CUDA Fortran
+# C++ CUDA backend: fused kernel, halo exchange, device fields, build without OpenACC and CUDA Fortran, HIP
 
 ## Purpose
 
@@ -1482,6 +1482,90 @@ initial conditions, each build gives on 8 ranks over two nodes the state of
 its own one-rank run bit for bit. The gcc Open MPI used UCX: `cuda_ipc`
 within a node, and `rc_mlx5` with `cuda_copy` staging between the nodes, as
 HPC-X did.
+
+## HIP backend
+
+`LBFAST_BACKEND=hip_cpp` (experimental, 2026-12) builds the same backend sources for AMD GPUs through HIP,
+with the scope of `cuda_cpp` ([Scope](#scope)): D3Q19, single precision, one component without obstacles
+(`FUSED_MOMENTS`), 8 x 8 x 8 tiles, fully periodic domain. The Fortran host is the one of `cuda_cpp`
+(gfortran is the first host compiler of the port), the C interface `backends/lbfast_backend.h` is unchanged.
+CUDA Fortran stays the default backend; `cuda_cpp` is unchanged (below).
+
+### One source for CUDA and HIP
+
+The four host sources of `backends/cuda/` and the unit tests call the GPU runtime through the names of
+`backends/common/lbfast_gpu_runtime.h` (`gpuMalloc`, `gpuError_t`, `gpuSuccess`, ...), plain macros: with
+`LBFAST_CUDA_CPP` each name is the CUDA name it replaces, with `LBFAST_HIP_CPP` the HIP name with the same
+semantics for these uses. The kernels (`fused2_stages_c.h`, `lbfast_halo_kernels.h`,
+`lbfast_fields_kernels.h` and the fused kernel of `lbfast_fused_cuda.cu`) are the same source for both: no
+warp-level operation (no shuffle, ballot, mask or `warpSize`), one `__syncthreads`, dynamic shared memory;
+a 512-thread block is 16 warps of 32 threads on NVIDIA and 8 wavefronts of 64 on AMD, and nothing depends
+on that. What is not a rename stays in the sources under `#if`, each with its reason:
+
+| point | CUDA (and HIP on NVIDIA) | HIP on AMD |
+|---|---|---|
+| state of the primary contexts (device report) | driver entry points `cuDeviceGet`, `cuDevicePrimaryCtxGetState` | `hipDevicePrimaryCtxGetState` (deprecated in HIP; active from the first allocation, not from `hipSetDevice`) |
+| driver library of the device report | `libcuda.so` mapped | `/dev/kfd` open (the HIP and HSA runtimes are linked, so their mapping says nothing) |
+| vendor, name | `NVIDIA` | `AMD`, the name followed by the target (`gcnArchName`, e.g. `gfx90a:sramecc+:xnack-`); `cc_major.cc_minor` is what HIP reports (9.0 for gfx90a) |
+| kernel attribute (dynamic shared memory) | `cudaFuncSetAttribute(kernel, ...)` | `hipFuncSetAttribute((const void*)&kernel, ...)` (`LBFAST_GPU_KERNEL`); the carveout preference is ignored on AMD |
+| compiled runtime version | `CUDART_VERSION` | `HIP_VERSION` (major * 10^7 + minor * 10^5 + patch), compared with `hipRuntimeGetVersion` |
+| NVTX ranges | `LBFAST_NVTX` | refused at build time |
+| status 800 (`cudaErrorNotPermitted`) | 800 | 800 kept (no HIP status; the detail text names the refusal) |
+
+Every other status the backend returns has the same number in the two runtimes (1, 2, 9, 17, 100, 101, 201,
+400, 500, 999). Messages name the call of the runtime in use (`"..." LBFAST_GPU_PREFIX "SetDevice"`); for
+CUDA they compile to the same bytes as before. `hipGetLastError` before ROCm 7.0 returns the status of the
+last call rather than the last error; the backend calls it after a launch and to clear a failed call, where
+both semantics give the same result.
+
+On the Fortran side `defines.h` derives `LBFAST_CPP_BACKEND` from `LBFAST_CUDA_CPP` or `LBFAST_HIP_CPP`; the
+conditions that hold for both C++ backends use it, and the messages name the backend and its runtime
+(`lbfast_cpp_name`, `lbfast_cpp_label`, `lbfast_cpp_runtime` of `backend_interface_module.f90`). The
+environment variables of the diagnostics keep their names (`LBFAST_CUDA_CPP_PROBE`, `..._HALO_PROBE`,
+`..._FIELDS_PROBE`, `..._DEVICE_REPORT`) for both backends. The device report of HIP on AMD shows
+`ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES`.
+
+### Building
+
+| | make | CMake |
+|---|---|---|
+| AMD (default platform) | `make gfortran-mpi LBFAST_BACKEND=hip_cpp HIP_OFFLOAD_ARCH=gfx90a` (or `ftn-mpi` with the Cray wrappers of PrgEnv-gnu); `HIPCC` (default `hipcc`), `HIP_LIBDIR` (default `$ROCM_PATH/lib`) | `-DLBFAST_BACKEND=hip_cpp -DHIP_OFFLOAD_ARCH=gfx90a -DCMAKE_HIP_COMPILER=<ROCm clang++>` (CMake >= 3.21), `LBFAST_HIP_LINK_OPTIONS` for site options |
+| NVIDIA (verification) | `make ... LBFAST_BACKEND=hip_cpp LBFAST_HIP_PLATFORM=nvidia HIP_INCLUDE=<HIP headers with hip/nvidia_detail/> NVCC=<nvcc>` | `-DLBFAST_BACKEND=hip_cpp -DLBFAST_HIP_PLATFORM=nvidia -DHIP_INCLUDE=...` |
+
+On AMD the sources are compiled with `-x hip --offload-arch`, `-ffp-contract=fast-honor-pragmas` (the
+default of hipcc, stated) and the resource report of every kernel (`-Rpass-analysis=kernel-resource-usage`:
+VGPRs, SGPRs, spills, scratch, LDS) in place of `ptxas -v`; the Fortran compiler links `libamdhip64`
+(shared: the run-time environment provides it; there is no static HIP runtime). On NVIDIA, HIP is a layer
+of headers over the CUDA runtime (HIP for NVIDIA, `hipother`): the sources are compiled by `nvcc` with
+`__HIP_PLATFORM_NVIDIA__` and linked with the static CUDA runtime, as `cuda_cpp`; the headers of HIP 7.2
+need CUDA >= 12.8. The build system states the platform (`LBFAST_HIP_NVIDIA`), and the portability header
+stops the build if the compiler targets the other one. `tests/backend/run_unit_tests.sh --backend
+hip-amd|hip-nvidia` builds the unit tests for HIP (`--build-only` on a node without the GPU).
+
+### Restart
+
+A file records the backend as a code in bits 16-19 of its build word, and the platform of HIP in bit 20
+(code 2 only): `cuda_fortran` 0, `cuda_cpp` 1, `hip_cpp` 2 (docs/RESTART.md, section 3). Codes 0 and 1 are
+the bits of every earlier file. A continuation across two backends, or across the two platforms of HIP, is
+refused (X4c) and is a warm start with `lrestart_exact = .false.`; a split run within one build is exact.
+
+### Verification (2026-12-09, Medooza; no AMD GPU)
+
+What ran where (job r6_H1 1372521 unless stated):
+
+| | result |
+|---|---|
+| `cuda_cpp` after the port (header, renames) against `06517bc` | SASS, host disassembly, registers and shared memory of the four objects identical (nvcc 12.3); Taylor-Green `64^3` with a body force, 1 rank, 1x1x2, 2x2x1: restart file and `.dat` files byte-identical; unit tests PASS; restart files of the two builds byte-identical; step time -0.03 % [-0.7, +0.7] |
+| `cuda_fortran` (default) after the port against `06517bc` | byte-identical (same runs); restart files byte-identical |
+| HIP on NVIDIA (A30, nvcc 12.9 with the HIP 7.2.4 headers; nvfortran and gfortran hosts; make and CMake) | builds and runs; SASS of the fused kernel identical to `cuda_cpp` compiled by the same nvcc; unit tests PASS (device, fields, halo), no leak under compute-sanitizer; decompositions 1x1x2 and 2x2x1 identical to one rank; interface, fields and halo probes PASS at 2x2x1 (19 lines), the run with probes identical to the run without; CMake = make; Taylor-Green `128^3` of the suite (2 ranks) viscosity error 1.66563 %, the same digits as `cuda_cpp`; step +0.37 % [-0.03, +0.77] against `cuda_cpp` of the same nvcc |
+| HIP on NVIDIA against `cuda_cpp` of the same nvcc, Taylor-Green `64^3` with frames (job r6_H3 1372533) | frames, `taylorgreen.dat` and the ten arrays of the restart file byte-identical; the files differ only in the build word of the trailer (backend code 1 against 2 with the platform bit) |
+| GPU-aware MPI oracle of the LUMI kit (device buffers, ring and all pairs), HIP on NVIDIA with the CUDA-aware HPC-X, 4 ranks (r6_H3) | PASS; negative control (Open MPI without its CUDA support): segmentation fault, no PASS |
+| HIP on AMD (gfx90a, hipcc 7.2.4 of conda-forge, compile and link only) | make (`gfortran-mpi`) and CMake build and link (one MPI library, one libgfortran, libamdhip64 7.2); fused kernel 42 VGPRs, 36 SGPRs, no spill, no scratch; unit tests built; on a node without an AMD GPU the executable stops with exit status 6, "no GPU visible to this rank" |
+| restart (H1) | files of `cuda_fortran` and `cuda_cpp` of `06517bc` continued exactly (byte-identical to the uninterrupted runs); split runs of HIP on NVIDIA exact; across backends (HIP/CUDA C++, HIP/CUDA Fortran, both directions) and across the platforms of HIP (the platform bit mutated): refused with exit status 2 and the X4c line, continued with `lrestart_exact = .false.`; a reader of `06517bc` on a file of HIP: refused (cuda_cpp: X4c naming the file `cuda_fortran` and X4 `build bit 17`, `build bit 20`; cuda_fortran: X4) and continued as a warm start with `.false.`; an unknown code (7), a named code without backend (3, OpenCL) and a reserved bit (21) refused by name |
+
+Not verified: anything on an AMD GPU (the LUMI kit, `hip_cpp_2026-12/lumi/` of the work area, holds the
+scripts, not run); GPU-aware MPI with device buffers of HIP on Cray MPICH; occupancy, bandwidth and
+scaling on MI250X; the CMake build with the ROCm installation of LUMI.
 
 ## Limitations
 
