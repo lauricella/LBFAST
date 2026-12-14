@@ -114,6 +114,14 @@ LBFAST_GNU_RELEASE_OPT = -O3
 LBFAST_GNU_DEBUG_OPT = -O0 -g
 LBFAST_GNU_DEBUG_CHECKS = -fcheck=all -fbacktrace -finit-real=snan -finit-integer=-99999999 \
 	-ffpe-trap=invalid,zero,overflow
+# gfortran through the Cray compiler wrapper ftn (make ftn-mpi, ftn-mpi-debug; cmake with ftn of
+# PrgEnv-gnu, LUMI), added to the flags above: the Fortran module mpi of Cray MPICH declares no
+# interface for the routines with a choice buffer (MPI_Allreduce, MPI_Isend, MPI_File_write_at, ...),
+# so gfortran >= 10 compares the buffers of the calls in one file with each other and stops on their
+# types (REAL(4)/REAL(8), INTEGER(4)/INTEGER(8), ...). The option makes these diagnostics warnings;
+# every such argument is a buffer, described by its MPI datatype. The module mpi of Open MPI (the
+# gfortran-mpi targets) does not need it.
+LBFAST_GNU_CRAY_FFLAGS = -fallow-argument-mismatch
 
 # Debug builds (make nvfortran-debug, nvfortran-mpi-debug;
 # cmake -DCMAKE_BUILD_TYPE=Debug).

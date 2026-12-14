@@ -1535,7 +1535,11 @@ environment variables of the diagnostics keep their names (`LBFAST_CUDA_CPP_PROB
 On AMD the sources are compiled with `-x hip --offload-arch`, `-ffp-contract=fast-honor-pragmas` (the
 default of hipcc, stated) and the resource report of every kernel (`-Rpass-analysis=kernel-resource-usage`:
 VGPRs, SGPRs, spills, scratch, LDS) in place of `ptxas -v`; the Fortran compiler links `libamdhip64`
-(shared: the run-time environment provides it; there is no static HIP runtime). On NVIDIA, HIP is a layer
+(shared: the run-time environment provides it; there is no static HIP runtime). Through the Cray wrapper
+`ftn` (make `ftn-mpi`, CMake with `ftn`) gfortran also gets `-fallow-argument-mismatch`
+(`LBFAST_GNU_CRAY_FFLAGS` of `lbfast_build.mk`): the Fortran module `mpi` of Cray MPICH declares no
+interface for the routines with a choice buffer, and gfortran >= 10 otherwise stops on the different
+types of the buffers of one file. On NVIDIA, HIP is a layer
 of headers over the CUDA runtime (HIP for NVIDIA, `hipother`): the sources are compiled by `nvcc` with
 `__HIP_PLATFORM_NVIDIA__` and linked with the static CUDA runtime, as `cuda_cpp`; the headers of HIP 7.2
 need CUDA >= 12.8. The build system states the platform (`LBFAST_HIP_NVIDIA`), and the portability header

@@ -312,14 +312,15 @@ gfortran-mpi-debug: gnu-check
 	EX=$(EXP) BINROOT=$(BINROOT) seq
 
 # ftn-mpi, ftn-mpi-debug: the Cray compiler wrappers of PrgEnv-gnu (LUMI): ftn (gfortran with the
-# Fortran module mpi of Cray MPICH) and cc, with the GNU flags of the gfortran targets; the wrappers add
-# the MPI library and, with craype-accel-amd-gfx90a, its GPU transport library. LBFAST_BACKEND=hip_cpp.
+# Fortran module mpi of Cray MPICH) and cc, with the GNU flags of the gfortran targets and
+# LBFAST_GNU_CRAY_FFLAGS (lbfast_build.mk); the wrappers add the MPI library and, with
+# craype-accel-amd-gfx90a, its GPU transport library. LBFAST_BACKEND=hip_cpp.
 ftn-mpi: gnu-check
 	$(MAKE) CC=cc \
 	FC=ftn \
 	CFLAGS="$(LBFAST_GNU_RELEASE_OPT) -I$(CURDIR) " \
 	NVCCFLAGS="$(NVREL) -I$(CURDIR) " \
-	FFLAGS="$(GNU_FREL) -DMPI -I$(CURDIR) " \
+	FFLAGS="$(GNU_FREL) $(LBFAST_GNU_CRAY_FFLAGS) -DMPI -I$(CURDIR) " \
 	LDFLAGS="$(GNU_LDREL) -DMPI -I$(CURDIR) -o" \
 	TYPE=seq \
 	EX=$(EXP) BINROOT=$(BINROOT) seq
@@ -329,7 +330,7 @@ ftn-mpi-debug: gnu-check
 	FC=ftn \
 	CFLAGS="$(LBFAST_GNU_DEBUG_OPT) -I$(CURDIR) " \
 	NVCCFLAGS="$(NVDBG) -I$(CURDIR) " \
-	FFLAGS="$(GNU_FDBG) -DMPI -I$(CURDIR) " \
+	FFLAGS="$(GNU_FDBG) $(LBFAST_GNU_CRAY_FFLAGS) -DMPI -I$(CURDIR) " \
 	LDFLAGS="$(GNU_LDDBG) -DMPI -I$(CURDIR) -o" \
 	TYPE=seq \
 	EX=$(EXP) BINROOT=$(BINROOT) seq
