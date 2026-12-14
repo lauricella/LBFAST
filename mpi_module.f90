@@ -557,7 +557,15 @@ contains
          call dostop
       endif
       if(strdb==2)then
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+         ! hip_cpp on AMD stores in single precision (STRPRC 4, docs/CUDA_CPP_BACKEND.md, Scope; its
+         ! host compiler, gfortran, has no real kind 2), and Cray MPICH, the MPI of LUMI, has no
+         ! MPI_REAL2 (an optional datatype of the MPI standard)
+         write(6,*)'ERROR STRPRC 2 is not available with LBFAST_BACKEND=hip_cpp'
+         call dostop
+#else
          STRMPIREAL = MPI_REAL2
+#endif
       elseif(strdb==4)then
          STRMPIREAL = MPI_REAL
       elseif(strdb==8)then
