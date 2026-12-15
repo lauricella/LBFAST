@@ -92,6 +92,11 @@ module mpi_template
    integer :: STRMPIREAL
    integer :: MYMPIREAL
    integer :: MYMPIINTS
+   ! Datatypes created by setup_mpi and released by free_mpi_datatypes before MPI_Finalize:
+   ! STRMPIREAL when it is the 2-byte transport type of strdb == 2, and the contiguous halo types
+   ! *_datampi (count of each family in nhalotypes_*)
+   logical, save :: lstrmpireal_owned=.false.
+   integer, save :: nhalotypes_f=0,nhalotypes_fvec=0,nhalotypes_b=0,nhalotypes_c=0,nhalotypes_i=0
 
    integer, save :: nprocs,myrank,lbecomm
 
@@ -559,12 +564,26 @@ contains
       if(strdb==2)then
 #if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
          ! hip_cpp on AMD stores in single precision (STRPRC 4, docs/CUDA_CPP_BACKEND.md, Scope; its
-         ! host compiler, gfortran, has no real kind 2), and Cray MPICH, the MPI of LUMI, has no
-         ! MPI_REAL2 (an optional datatype of the MPI standard)
+         ! host compiler, gfortran, has no real kind 2)
          write(6,*)'ERROR STRPRC 2 is not available with LBFAST_BACKEND=hip_cpp'
          call dostop
 #else
-         STRMPIREAL = MPI_REAL2
+         ! Half-precision storage: the halos move the 2-byte representation of each value as two
+         ! bytes. MPI_REAL2 is an optional datatype of the MPI standard: Open MPI builds whose
+         ! configure found no Fortran REAL*2 (OMPI_HAVE_FORTRAN_REAL2 0, both installations of
+         ! Medooza) define its handle with size 0, so the halo types built on it moved no byte and
+         ! reported success, and Cray MPICH does not define it. The halo exchanges only move values
+         ! (no MPI arithmetic on the storage kind: the reductions use MYMPIREAL, the kind db), and
+         ! both sides have the same representation, so a contiguous type of two MPI_BYTE is exact.
+         call MPI_Type_contiguous(2,MPI_BYTE,STRMPIREAL,ierr)
+         if(ierr==MPI_SUCCESS)call MPI_Type_commit(STRMPIREAL,ierr)
+         if(ierr/=MPI_SUCCESS)then
+            write(6,'(a,i0,a,i0)')'ERROR: MPI: the 2-byte datatype of the half-precision storage '// &
+             '(MPI_Type_contiguous(2,MPI_BYTE), MPI_Type_commit) failed with error ',ierr, &
+             ' on rank ',myrank
+            call doerror(6)
+         endif
+         lstrmpireal_owned=.true.
 #endif
       elseif(strdb==4)then
          STRMPIREAL = MPI_REAL
@@ -582,6 +601,11 @@ contains
          write(6,*)'ERROR isf not defined'
          call dostop
       endif
+      ! the MPI datatypes of the arithmetic, storage and isfluid kinds must have the size and the
+      ! extent of one element of the kind (an optional datatype may exist with size 0)
+      call check_mpi_kind_type(MYMPIREAL,db,'arithmetic kind db (MYMPIREAL)')
+      call check_mpi_kind_type(STRMPIREAL,strdb,'storage kind strdb (STRMPIREAL)')
+      call check_mpi_kind_type(MYMPIINTS,isf,'isfluid kind isf (MYMPIINTS)')
 #endif
       knorm = 1.0/1024.0
 
@@ -2324,8 +2348,8 @@ contains
       if(ltwocomp)then
         do l=1,nlinksmpi,2
           ll=(l+1)/2
-          call MPI_type_contiguous(f_num_extr(l), STRMPIREAL, f_datampi(ll), ierr)
-          call MPI_type_commit(f_datampi(ll),ierr)
+          call create_halo_type(f_num_extr(l),STRMPIREAL,strdb,f_datampi(ll),nhalotypes_f, &
+             'f_datampi')
 #ifdef VERBOSE
           if(myrank.eq.0) then
             write(6,'(a,2i4,a,f16.8)') 'CREATE BUFFER: f_datampi',ll*2-1,ll*2,' (KB)-->', &
@@ -2338,8 +2362,8 @@ contains
       !dir
         do l=1,nlinksmpi,2
           ll=(l+1)/2
-          call MPI_type_contiguous(fvec_num_extr(l), STRMPIREAL, fvec_datampi(ll), ierr)
-          call MPI_type_commit(fvec_datampi(ll),ierr)
+          call create_halo_type(fvec_num_extr(l),STRMPIREAL,strdb,fvec_datampi(ll),nhalotypes_fvec, &
+             'fvec_datampi')
 #ifdef VERBOSE
           if(myrank.eq.0) then
             write(6,'(a,2i4,a,f16.8)') 'CREATE BUFFER: fvec_datampi',ll*2-1,ll*2,' (KB)-->', &
@@ -2353,8 +2377,8 @@ contains
       !dir
       do l=1,nlinksmpi,2
          ll=(l+1)/2
-         call MPI_type_contiguous(b_num_extr(l), STRMPIREAL, b_datampi(ll), ierr)
-         call MPI_type_commit(b_datampi(ll),ierr)
+         call create_halo_type(b_num_extr(l),STRMPIREAL,strdb,b_datampi(ll),nhalotypes_b, &
+            'b_datampi')
 #ifdef VERBOSE
          if(myrank.eq.0) then
             write(6,'(a,2i4,a,f16.8)') 'CREATE BUFFER: b_datampi',ll*2-1,ll*2,' (KB)-->', &
@@ -2367,8 +2391,8 @@ contains
       !dir
       do l=1,nlinksmpi,2
          ll=(l+1)/2
-         call MPI_type_contiguous(c_num_extr(l), STRMPIREAL, c_datampi(ll), ierr)
-         call MPI_type_commit(c_datampi(ll),ierr)
+         call create_halo_type(c_num_extr(l),STRMPIREAL,strdb,c_datampi(ll),nhalotypes_c, &
+            'c_datampi')
 #ifdef VERBOSE
          if(myrank.eq.0) then
             write(6,'(a,2i4,a,f16.8)') 'CREATE BUFFER: c_datampi',ll*2-1,ll*2,' (KB)-->', &
@@ -2381,8 +2405,8 @@ contains
       !dir
       do l=1,nlinksmpi,2
          ll=(l+1)/2
-         call MPI_type_contiguous(i_num_extr(l), MYMPIINTS, i_datampi(ll), ierr)
-         call MPI_type_commit(i_datampi(ll),ierr)
+         call create_halo_type(i_num_extr(l),MYMPIINTS,isf,i_datampi(ll),nhalotypes_i, &
+            'i_datampi')
 #ifdef VERBOSE
          if(myrank.eq.0) then
             write(6,'(a,2i4,a,f16.8)') 'CREATE BUFFER: i_datampi',ll*2-1,ll*2,' (KB)-->', &
@@ -6749,11 +6773,118 @@ contains
 #ifdef MPI
       !$acc wait
       call MPI_Barrier(MPI_COMM_WORLD,ierr)
+      call free_mpi_datatypes()
       call MPI_finalize(ierr)
 #endif
       stop
 
    end subroutine dostop
+
+#ifdef MPI
+   ! Stop every rank (doerror) unless the MPI datatype mpitype has the size and the extent of one
+   ! element of nbytes bytes, with lower bound 0. what names the kind in the message. MPI_REAL2,
+   ! MPI_INTEGER1 and the like are optional datatypes: an MPI library may define the handle with
+   ! size 0, and then every exchange built on it moves nothing and reports success.
+   subroutine check_mpi_kind_type(mpitype,nbytes,what)
+
+      implicit none
+
+      integer, intent(in) :: mpitype,nbytes
+      character(len=*), intent(in) :: what
+      integer :: tsize,ierr1,ierr2
+      integer(kind=MPI_ADDRESS_KIND) :: tlb,text
+      character(len=320) :: msg
+
+      tsize=-1
+      tlb=-1
+      text=-1
+      call MPI_Type_size(mpitype,tsize,ierr1)
+      call MPI_Type_get_extent(mpitype,tlb,text,ierr2)
+      if(ierr1/=MPI_SUCCESS .or. ierr2/=MPI_SUCCESS .or. tsize/=nbytes .or. tlb/=0 .or. &
+       text/=nbytes)then
+         write(msg,'(3a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a)')'ERROR: MPI datatype of the ',what, &
+          ': size ',tsize,' bytes, lower bound ',tlb,', extent ',text,' (MPI errors ',ierr1,', ', &
+          ierr2,'); expected size and extent ',nbytes,', lower bound 0, on rank ',myrank, &
+          ': the halo exchanges would not move the values'
+         call doerror(6,trim(msg))
+      endif
+
+   end subroutine check_mpi_kind_type
+
+   ! Contiguous MPI datatype of n elements of oldtype (each of nbytes bytes) for one family of halo
+   ! messages: created, committed, checked (size and extent n*nbytes, lower bound 0, every MPI
+   ! status) and counted in nowned for free_mpi_datatypes. Stops every rank (doerror) on failure.
+   subroutine create_halo_type(n,oldtype,nbytes,newtype,nowned,what)
+
+      implicit none
+
+      integer, intent(in) :: n,oldtype,nbytes
+      integer, intent(out) :: newtype
+      integer, intent(inout) :: nowned
+      character(len=*), intent(in) :: what
+      integer :: tsize,ierr,ierr1,ierr2
+      integer(kind=MPI_ADDRESS_KIND) :: tlb,text
+      character(len=320) :: msg
+
+      tsize=-1
+      tlb=-1
+      text=-1
+      ierr1=MPI_SUCCESS
+      ierr2=MPI_SUCCESS
+      call MPI_Type_contiguous(n,oldtype,newtype,ierr)
+      if(ierr==MPI_SUCCESS)call MPI_Type_commit(newtype,ierr)
+      if(ierr==MPI_SUCCESS)then
+         nowned=nowned+1
+         call MPI_Type_size(newtype,tsize,ierr1)
+         call MPI_Type_get_extent(newtype,tlb,text,ierr2)
+      endif
+      if(ierr/=MPI_SUCCESS .or. ierr1/=MPI_SUCCESS .or. ierr2/=MPI_SUCCESS .or. &
+       int(tsize,kind=MPI_ADDRESS_KIND)/=int(n,kind=MPI_ADDRESS_KIND)*nbytes .or. tlb/=0 .or. &
+       text/=int(n,kind=MPI_ADDRESS_KIND)*nbytes)then
+         write(msg,'(3a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a)')'ERROR: MPI halo datatype ', &
+          what,' of ',n,' values: size ',tsize,' bytes, lower bound ',tlb,', extent ',text, &
+          ' (MPI errors ',ierr,', ',ierr1,', ',ierr2,'); expected ',n*nbytes,' bytes, on rank ', &
+          myrank,': the halo exchanges would not move the values'
+         call doerror(6,trim(msg))
+      endif
+
+   end subroutine create_halo_type
+
+   ! Release the datatypes created by setup_mpi (the halo types and the 2-byte storage type), once,
+   ! before MPI_Finalize; after the last exchange (dostop is called when every exchange is complete).
+   subroutine free_mpi_datatypes()
+
+      implicit none
+
+      integer :: ll,ierr
+
+      do ll=1,min(nhalotypes_f,13)
+         call MPI_Type_free(f_datampi(ll),ierr)
+      enddo
+      do ll=1,min(nhalotypes_fvec,13)
+         call MPI_Type_free(fvec_datampi(ll),ierr)
+      enddo
+      do ll=1,min(nhalotypes_b,13)
+         call MPI_Type_free(b_datampi(ll),ierr)
+      enddo
+      do ll=1,min(nhalotypes_c,13)
+         call MPI_Type_free(c_datampi(ll),ierr)
+      enddo
+      do ll=1,min(nhalotypes_i,13)
+         call MPI_Type_free(i_datampi(ll),ierr)
+      enddo
+      nhalotypes_f=0
+      nhalotypes_fvec=0
+      nhalotypes_b=0
+      nhalotypes_c=0
+      nhalotypes_i=0
+      if(lstrmpireal_owned)then
+         call MPI_Type_free(STRMPIREAL,ierr)
+         lstrmpireal_owned=.false.
+      endif
+
+   end subroutine free_mpi_datatypes
+#endif
 
    ! Print an optional message from the calling rank and abort all ranks with MPI_Abort(errcode).
    subroutine doerror(errcode,mystring)
