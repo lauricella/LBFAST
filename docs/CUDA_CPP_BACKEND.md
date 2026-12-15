@@ -1777,6 +1777,40 @@ gfortran 12.2.1 with Open MPI 4.1.6; HIP for NVIDIA with nvcc 12.9 and the HIP 7
 
 CUDA Fortran stays the default backend of make and CMake.
 
+## Experimental grouped shared-memory buffer (prototype, not the default)
+
+A prototype of the fused kernel that holds the ten post-collision coefficients in two groups of five slots
+(20,000 B of dynamic shared memory in FP32 instead of 40,000 B), so that FP64 would fit 40,000 B and the LDS of an
+AMD compute unit (64 KiB) could take more than one block. It is selected only by macros of `defines.h`; without
+them the build is the ten-slot kernel, whose device code is unchanged (SASS of the four backend objects identical
+to `efa4cc0` for D3Q15, D3Q19, D3Q27).
+
+| macro | values | effect |
+|---|---|---|
+| `LBFAST_FUSED_SLOTS` | 10 (default), 5 | slots of the shared buffer; 5 builds `fused_LB_kernel_grouped` |
+| `LBFAST_FUSED_GROUP_MODE` | 1 (A, default), 2 (B), 3 (C) | how a thread holds coefficients 6-10 of its two nodes while group 1 is gathered: A in registers, computed once; B recomputed from the moments read again; C recomputed from the kept updated velocities |
+| `LBFAST_FUSED_MIN_BLOCKS` | 0 (default), N | launch bounds of at least N resident blocks (CUDA) or 2N waves per SIMD (HIP on AMD) |
+
+`backends/lbfast_backend_check.h` admits `LBFAST_FUSED_SLOTS 5` only for `cuda_cpp` and `hip_cpp`, and modes
+1-3 only. The gather is the generated one: `gen_fused2_stages.py` wraps each of the ten stages of
+`fused2_stages_c.h` in `#if LBFAST_GATHER_STAGE(n)`, and the grouped kernel includes the file twice, stages 1-5
+then 6-10, without resetting the accumulators, so the additions are the same and in the same order as in the
+ten-slot kernel. Barriers: after group 1 is written, after it is gathered (before it is overwritten), after group
+2 is written. No volumetric array, no coefficient in global memory, the tiled layout and the formulation unchanged.
+
+Verification on the A30 (LBFAST_ai `cpp_lds_precision_2026-12/REPORT.md`): A and B are bitwise equal to the
+ten-slot kernel in every test (Taylor-Green, uniform flow, random fields with and without a body force along the
+three axes, decompositions, split restarts and restarts across the two kernels, halo poisoning, HIP for NVIDIA,
+builds without fused multiply-add); C differs only when the body force has two or more nonzero components, by at
+most 2 units in the last place at 0.01-0.05 % of the nodes per step, because nvcc contracts the cross terms
+`fy*um + fx*vm` differently in its separate function (bitwise equal without fused multiply-add). The single-step
+oracle passes for all; compute-sanitizer memcheck, racecheck and synccheck report nothing in the kernels. The
+restart trailer does not record the variant: a file of one kernel is accepted as exact by the other, which holds
+for A and B in these tests but is not guaranteed by construction (it is for C with a force along several axes), so
+a variant that became selectable in production would need its own build bit. On gfx90a (ROCm 7.2.4, compile only)
+the grouped kernels use 90-128 VGPRs (the ten-slot kernel 42), with spills for D3Q27: the barrier split of the
+gather raises the register allocation; to be measured with the ROCm of LUMI before any choice.
+
 ## Limitations
 
 - Only the configuration of the [Scope](#scope) is supported. Double
