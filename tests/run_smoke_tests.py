@@ -12,6 +12,14 @@ import time
 from array import array
 from pathlib import Path
 
+import suite_config
+
+# The suite's own configuration (the defaults of --lattice, --highorder, --prc, --strprc)
+DEFAULTS = {"LATTICE": "27", "HIGHORDER": True, "PRC": "8", "STRPRC": "8"}
+# Set by main: the configuration (suite_config.resolve) and the MPI options (validation_mpi)
+CONFIG = None
+MPI_ARGS = None
+
 
 CASE_MACROS = ("LAPLACE", "CAPILLARYWAVE", "LAMBTEST", "TAYLORGREEN",
                "POISEUILLE", "POISEUILLESTARTREST", "TWOPOISEUILLE")
@@ -30,15 +38,15 @@ def set_macro(text, name, value=None, enabled=True):
 
 def configure(original, selected):
     """defines.h for a case: selected is its benchmark macro, or None for the ordinary run
-    without DOBENCHMARK (generic initial condition, every parameter from the input)."""
-    text = original
-    required = {"LATTICE": "27", "HIGHORDER": None, "PRC": "8", "STRPRC": "8"}
-    for name, value in required.items():
-        text = set_macro(text, name, value)
+    without DOBENCHMARK (generic initial condition, every parameter from the input). LATTICE,
+    HIGHORDER, PRC, STRPRC and MIXEDPRC come from the configuration (by default LATTICE 27 with
+    HIGHORDER, PRC 8, STRPRC 8, no MIXEDPRC)."""
+    config = CONFIG or suite_config.resolve(argparse.Namespace(
+        backend=None, make_var=[], lattice=None, highorder=None, prc=None, strprc=None), DEFAULTS)
+    text = suite_config.apply_macros(original, config)
     # OPENFACES is not a macro: the ordinary run of one component with INTERNAL_OBSTACLES, which
     # the open faces need (openbc = 1)
     text = set_macro(text, "DOBENCHMARK", enabled=selected not in (None, "OPENFACES"))
-    text = set_macro(text, "MIXEDPRC", enabled=False)
     text = set_macro(text, "USEGNUPLOT", enabled=False)
     for name in CASE_MACROS:
         text = set_macro(text, name, enabled=(name == selected))
@@ -205,7 +213,7 @@ def check_refusals(case_dir, binary, input_name):
             shutil.rmtree(str(directory))
         directory.mkdir()
         (directory / input_name).write_text(remove_input(set_input(text, **values), *removed))
-        code = command([str(binary), input_name], directory, directory / "run.log")
+        code = command(solver(binary, input_name), directory, directory / "run.log")
         log = (directory / "run.log").read_text(errors="replace").splitlines()
         missing = [line for line in lines if not any(row.startswith(line) for row in log)]
         if code == 0 or missing:
@@ -276,7 +284,7 @@ def check_lreadinit(case_dir, binary, input_name):
         (directory / input_name).write_text(deck)
         for file_name, values in fields.items():
             (directory / file_name).write_bytes(values.tobytes())
-        code = command([str(binary), input_name], directory, directory / "run.log")
+        code = command(solver(binary, input_name), directory, directory / "run.log")
         if code:
             raise RuntimeError("{}: status {}".format(name, code))
     directory = case_dir / "lreadinit"
@@ -353,13 +361,58 @@ def check_open_face_refusal(case_dir, binary, input_name):
     for name in ("rho.raw", "u.raw", "v.raw", "w.raw"):
         shutil.copy2(str(case_dir / name), str(directory / name))
     (directory / input_name).write_text(set_input(text, openbc_v_y="0.02,0.0"))
-    code = command([str(binary), input_name], directory, directory / "run.log")
+    code = command(solver(binary, input_name), directory, directory / "run.log")
     line = "ERROR: input: the boundaries x-rear y-rear meet at"
     found = any(row.startswith(line) for row in (directory / "run.log").read_text(errors="replace").splitlines())
     if code == 0 or not found or (directory / "output").exists():
         raise RuntimeError("open faces: two inlets: status {}, message {}".format(code, found))
     return "two different inlets at an edge refused"
 
+
+def check_oracle(directory):
+    """The independent single-step reference (tests/fused_step_oracle.py) on the restart file of
+    the run (lrestart_full): every moment of every node within its a priori bound."""
+    oracle = Path(__file__).resolve().parent / "fused_step_oracle.py"
+    log = directory / "oracle.log"
+    code = command([sys.executable, str(oracle), "output/restart.raw", "--json", "oracle.json"],
+                   directory, log)
+    text = log.read_text(errors="replace")
+    if code or "ORACLE PASS" not in text:
+        raise RuntimeError("oracle: status {}; see {}".format(code, log))
+    worst = max((float(row.split()[5]) for row in text.splitlines()
+                 if row.split() and row.split()[0] in ("p*", "u", "v", "w", "pxx", "pyy", "pzz",
+                                                       "pxy", "pxz", "pyz")
+                 and len(row.split()) > 5), default=float("nan"))
+    return "ORACLE PASS after 10 steps with a body force; worst difference/bound {:.3f}".format(
+        worst), worst
+
+
+def oracle_scope(config):
+    """Why the oracle does not apply to a configuration (None when it does): one component with
+    FUSED_MOMENTS, D3Q15/D3Q19/D3Q27 without HIGHORDER, PRC 4 and STRPRC 4 (its a priori bound is
+    that of a single-precision kernel)."""
+    if not (Path(__file__).resolve().parent / "fused_step_oracle.py").exists():
+        return "tests/fused_step_oracle.py is not part of this revision"
+    if config["highorder"]:
+        return "HIGHORDER (the oracle models the second-order kernel)"
+    if config["prc"] != "4" or config["strprc"] != "4":
+        return "PRC {} STRPRC {} (the oracle's bound is that of single precision)".format(
+            config["prc"], config["strprc"])
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        return "numpy is not available to " + sys.executable
+    return None
+
+
+# Traits of the cases for suite_config.expected_refusal: components, INTERNAL_OBSTACLES (POISEUILLE
+# defines it in defines.h, as the open faces need it), solid nodes in a build without obstacles (none
+# of these cases)
+TRAITS = {"laplace_csf": (2, False, False), "capillary_wave": (2, False, False),
+          "lamb_oscillation": (2, False, False), "taylor_green": (1, False, False),
+          "poiseuille_force": (1, True, False), "generic_no_benchmark": (2, False, False),
+          "open_faces": (1, True, False), "fused_step_oracle": (1, False, False),
+          "build_systems": (2, False, False)}
 
 CASES = (
     ("laplace_csf", "LAPLACE", "laplace_smoke.inp", check_laplace),
@@ -370,6 +423,12 @@ CASES = (
     ("generic_no_benchmark", None, "generic_smoke.inp", check_generic),
     ("open_faces", "OPENFACES", "open_faces_smoke.inp", check_open_faces),
 )
+
+# The single-step oracle as a smoke case (Taylor-Green 32^3, 10 steps, body force along x, the
+# moments of the last two steps in the restart file): selected by default only in its scope
+# (oracle_scope), so the default selection of the suite is unchanged.
+ORACLE_CASE = ("fused_step_oracle", "TAYLORGREEN", "taylorgreen_smoke.inp", check_oracle)
+ORACLE_INPUT = {"nsteps": "10", "lwriterestart": ".true.", "lrestart_full": ".true.", "fx": "1.0e-6"}
 
 # Restart split checks (docs/RESTART.md): for these cases the run also writes its restart file,
 # and two more runs with the same binary, LEG1 (n1 steps) and LEG2 (a copy of LEG1's directory
@@ -408,6 +467,8 @@ def check_no_fp_exception(log, what):
     """nvfortran reports at STOP the IEEE flags that are signaling. The serial build has no MPI
     library (whose initialization raises invalid and divide-by-zero), so any of these flags is raised
     by LBFAST itself. Other compilers word the report differently; then nothing is checked."""
+    if MPI_ARGS is not None and MPI_ARGS.mpi_procs > 1:
+        return   # the MPI library raises flags of its own (UCX at MPI_Init): not LBFAST's
     flags = sorted(set(re.findall(r"ieee_(invalid|divide_by_zero|overflow) is signaling",
                                   log.read_text(errors="replace"))))
     if flags:
@@ -440,7 +501,7 @@ def check_radius_refusals(name, case_dir, binary, input_name, steps):
     (directory / input_name).write_text(deck)
     before = checksums(directory)
     log = case_dir / "radius_refusal.log"
-    code = command([str(binary), input_name], directory, log)
+    code = command(solver(binary, input_name), directory, log)
     found = any(row.startswith(line) for row in log.read_text(errors="replace").splitlines())
     if code == 0 or not found or checksums(directory) != before:
         raise RuntimeError("radius refusal: status {}, message {}, files unchanged {}".format(
@@ -471,7 +532,7 @@ def check_restart_split(name, case_dir, binary, input_name):
             # divide by it nor change anything
             leg_text = set_input(leg_text, radius="0.0")
         (directory / input_name).write_text(leg_text)
-        code = command([str(binary), input_name], directory, directory / "run.log")
+        code = command(solver(binary, input_name), directory, directory / "run.log")
         if code:
             raise RuntimeError("restart split: {} exited with status {}".format(leg, code))
         if leg == "restart_leg2" and name == "laplace_csf":
@@ -500,14 +561,18 @@ def check_restart_split(name, case_dir, binary, input_name):
         detail += ", LEG2 with radius = 0 (no division by zero)"
     if name in RADIUS_REFUSALS:
         detail += ", " + check_radius_refusals(name, case_dir, binary, input_name, n2)
-    if name == "taylor_green":
+    if name == "taylor_green" and MPI_ARGS is not None and MPI_ARGS.mpi_procs > 1 and \
+            (40 % MPI_ARGS.decomposition[0] or (40 // MPI_ARGS.decomposition[0]) % 8):
+        detail += ", refusal on another grid not checked (lx = 40 cannot be cut into 8-node tiles by {})".format(
+            "x".join(str(v) for v in MPI_ARGS.decomposition))
+    elif name == "taylor_green":
         directory = case_dir / "restart_refusal"
         if directory.exists():
             shutil.rmtree(str(directory))
         shutil.copytree(str(case_dir / "restart_leg1"), str(directory))
         (directory / input_name).write_text(set_input(text, nsteps=n2, lrestart=".true.", lx=40))
         before = checksums(directory)
-        code = command([str(binary), input_name], directory, case_dir / "restart_refusal.log")
+        code = command(solver(binary, input_name), directory, case_dir / "restart_refusal.log")
         log = (case_dir / "restart_refusal.log").read_text(errors="replace")
         line = ("RESTART ERROR: output/restart.raw: grid 32 32 32 differs from the input grid "
                 "40 32 32")
@@ -521,6 +586,15 @@ def check_restart_split(name, case_dir, binary, input_name):
 # Makefile and CMakeLists.txt must build the same solver: same sources and
 # flags, and byte-identical output of the Laplace case (tests/check_build_systems.py).
 BUILD_CHECK = ("build_systems", "LAPLACE", "laplace_smoke.inp")
+
+
+def solver(binary, input_name):
+    """The command line of a run: the executable alone, or through the MPI launcher with the
+    decomposition (--mpi-procs, --decomposition, --launcher)."""
+    if MPI_ARGS is not None and MPI_ARGS.mpi_procs > 1:
+        from validation_mpi import solver_command
+        return solver_command(MPI_ARGS, binary, input_name)
+    return [str(binary), input_name]
 
 
 def command(arguments, directory, log=None):
@@ -546,7 +620,7 @@ def run_build_check(root, tests, output, original, args):
     start = time.monotonic()
     status, detail = "FAIL", ""
     if shutil.which("cmake") is None:
-        status, detail = "SKIP", "cmake not found"
+        status, detail = suite_config.NOT_RUN, "cmake not found"
     else:
         sys.path.insert(0, str(tests))
         import check_build_systems
@@ -567,17 +641,39 @@ def run_build_check(root, tests, output, original, args):
 
 
 def main():
+    global CONFIG, MPI_ARGS
     tests = Path(__file__).resolve().parent
     root = tests.parent
+    sys.path.insert(0, str(root))
+    from validation_mpi import add_mpi_arguments, validate_local_tiles, validate_mpi_arguments
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpu-cc", default="80")
     parser.add_argument("--make-target", default="nvfortran")
     parser.add_argument("--case", action="append",
-                        choices=[case[0] for case in CASES] + [BUILD_CHECK[0]])
+                        choices=[case[0] for case in CASES] + [ORACLE_CASE[0], BUILD_CHECK[0]])
     parser.add_argument("--keep-results", action="store_true")
+    suite_config.add_config_arguments(parser)
+    add_mpi_arguments(parser)
     args = parser.parse_args()
-    selected = [case for case in CASES if not args.case or case[0] in args.case]
-    build_check = not args.case or BUILD_CHECK[0] in args.case
+    validate_mpi_arguments(args)
+    CONFIG = suite_config.resolve(args, DEFAULTS)
+    MPI_ARGS = args
+    scope = oracle_scope(CONFIG)
+    candidates = list(CASES) + [ORACLE_CASE]
+    if args.case:
+        selected = [case for case in candidates if case[0] in args.case]
+    else:
+        selected = [case for case in CASES] + ([ORACLE_CASE] if scope is None else [])
+    if args.components:
+        selected = [case for case in selected if TRAITS[case[0]][0] == int(args.components)]
+    build_check = (not args.case or BUILD_CHECK[0] in args.case) and args.components != "1"
+    if CONFIG["changed"] or args.mpi_procs > 1:
+        print("configuration: {}; ranks {}{}".format(
+            suite_config.describe(CONFIG), args.mpi_procs,
+            " ({})".format("x".join(str(v) for v in args.decomposition)) if args.decomposition else ""),
+            flush=True)
+    if scope is not None and ORACLE_CASE not in selected:
+        print("fused_step_oracle not selected: outside its scope, {}".format(scope), flush=True)
 
     defines = root / "defines.h"
     binary = root / "main.x"
@@ -597,18 +693,44 @@ def main():
             shutil.copy2(str(tests / "inputs" / input_name), str(local_input))
             if name in SPLITS:
                 local_input.write_text(set_input(local_input.read_text(), lwriterestart=".true."))
+            if name == ORACLE_CASE[0]:
+                local_input.write_text(set_input(local_input.read_text(), **ORACLE_INPUT))
+            refusal = suite_config.expected_refusal(CONFIG, *TRAITS[name],
+                                                    lattices=suite_config.cpp_lattices(root))
             try:
+                if name == ORACLE_CASE[0] and scope is not None:
+                    status = suite_config.NOT_RUN
+                    raise RuntimeError("outside the scope of the oracle: " + scope)
+                if args.mpi_procs > 1:
+                    try:
+                        validate_local_tiles(local_input, args.decomposition)
+                    except SystemExit as error:
+                        status = suite_config.NOT_RUN
+                        raise RuntimeError("grid and decomposition: {}".format(error))
                 defines.write_text(configure(original, macro))
                 if command(["make", "clean"], root):
                     raise RuntimeError("make clean failed")
                 build_log = case_dir / "build.log"
-                if command(["make", args.make_target, "GPUCC=" + args.gpu_cc],
-                           root, build_log):
+                if binary.exists():
+                    binary.unlink()   # make clean keeps main.x: a refused build must not find one
+                code = command(["make", args.make_target, "GPUCC=" + args.gpu_cc] +
+                               suite_config.make_arguments(CONFIG), root, build_log)
+                if refusal is not None and refusal[0] == "build":
+                    detail = suite_config.check_build_refusal(
+                        code, binary.exists(), build_log.read_text(errors="replace"), refusal[1])
+                    status = "REFUSED"
+                    raise StopIteration
+                if code:
                     raise RuntimeError("build failed; see {}".format(build_log))
                 if name == "open_faces":
                     write_uniform_fields(case_dir, input_name)
                 log = case_dir / "run.log"
-                code = command([str(binary), local_input.name], case_dir, log)
+                code = command(solver(binary, local_input.name), case_dir, log)
+                if refusal is not None:
+                    detail = suite_config.check_run_refusal(
+                        code, log.read_text(errors="replace"), refusal[1])
+                    status = "REFUSED"
+                    raise StopIteration
                 if code:
                     raise RuntimeError("solver exited with status {}; see {}".format(code, log))
                 if re.search(r"CUDA error|segmentation fault|floating invalid",
@@ -623,16 +745,27 @@ def main():
                 if name == "open_faces":
                     detail += "; " + check_open_face_refusal(case_dir, binary, input_name)
                 status = "PASS"
+            except StopIteration:
+                pass
             except Exception as error:
                 detail = str(error)
+                if status != suite_config.NOT_RUN:
+                    status = "FAIL"
             results.append({"case": name, "status": status,
                             "seconds": "{:.3f}".format(time.monotonic() - start),
                             "metric": "{:.12e}".format(metric) if math.isfinite(metric) else "",
                             "detail": detail})
-            print("{:<5} {:<20} {}".format(status, name, detail), flush=True)
+            print("{:<7} {:<20} {}".format(status, name, detail) if len(status) > 5 else
+                  "{:<5} {:<20} {}".format(status, name, detail), flush=True)
         if build_check:
-            results.append(run_build_check(root, tests, output, original, args))
-            print("{:<5} {:<20} {}".format(results[-1]["status"], BUILD_CHECK[0],
+            if CONFIG["changed"] or args.mpi_procs > 1:
+                results.append({"case": BUILD_CHECK[0], "status": suite_config.NOT_RUN, "seconds": "0.000",
+                                "metric": "", "detail": "the make/CMake comparison "
+                                "(check_build_systems.py) runs with the default configuration only"})
+            else:
+                results.append(run_build_check(root, tests, output, original, args))
+            print(("{:<7} {:<20} {}" if len(results[-1]["status"]) > 5 else "{:<5} {:<20} {}").format(
+                results[-1]["status"], BUILD_CHECK[0],
                                              results[-1]["detail"]), flush=True)
     finally:
         defines.write_text(original)
@@ -642,10 +775,12 @@ def main():
         write_summary(output / "smoke_test_results.csv", results)
 
     passed = sum(result["status"] == "PASS" for result in results)
-    skipped = sum(result["status"] == "SKIP" for result in results)
-    failed = len(results) - passed - skipped
-    print("\n{} passed, {} failed{}".format(
-        passed, failed, ", {} skipped".format(skipped) if skipped else ""))
+    refused = sum(result["status"] == "REFUSED" for result in results)
+    skipped = sum(result["status"] == suite_config.NOT_RUN for result in results)
+    failed = len(results) - passed - refused - skipped
+    print("\n{} passed, {} failed{}{}".format(
+        passed, failed, ", {} refused as expected".format(refused) if refused else "",
+        ", {} not run".format(skipped) if skipped else ""))
     print("results={}".format(output / "smoke_test_results.csv"))
     raise SystemExit(0 if failed == 0 else 1)
 

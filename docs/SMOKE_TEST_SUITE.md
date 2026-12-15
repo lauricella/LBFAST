@@ -24,7 +24,7 @@ produces finite diagnostics, and follows the expected initial physical trend.
 The build-system case runs `tests/check_build_systems.py` on the Laplace
 configuration: it builds the solver with `make` and with CMake (in
 `tests/results/build_systems/cmake`) and compares compiler commands and
-outputs, as described in [`CMAKE.md`](CMAKE.md). It is reported as `SKIP` when
+outputs, as described in [`CMAKE.md`](CMAKE.md). It is reported as `NOT RUN` when
 `cmake` is not available.
 
 The ordinary run (`generic_no_benchmark`, input `tests/inputs/generic_smoke.inp`)
@@ -168,6 +168,65 @@ Individual inputs, build and run logs, compact diagnostics, and the aggregate
 `smoke_test_results.csv` are written below `tests/results/`. This directory is
 ignored by Git. Use `--keep-results` to preserve existing case directories
 when rerunning a subset.
+
+## Other configurations: backend, lattice, precision, components, ranks
+
+Without the options below the suite builds and runs what it always did (LATTICE 27 with
+HIGHORDER, PRC 8, STRPRC 8, the Makefile's backend, one rank). The options, shared with the full
+suite through `tests/suite_config.py`, change the configuration of every selected case:
+
+| option | effect |
+|---|---|
+| `--backend cuda_fortran\|cuda_cpp\|hip_cpp` | `LBFAST_BACKEND` passed to make |
+| `--make-var NAME=VALUE` (repeatable) | further make variables, for instance `HIPCC=hipcc HIP_OFFLOAD_ARCH=gfx90a` |
+| `--lattice 15\|19\|27` | `LATTICE`; with 15 or 19 `HIGHORDER` is off unless `--highorder on` (refused by `vars_module.f90`); with 27 it stays on, the suite's default, unless `--highorder off` |
+| `--highorder on\|off` | `HIGHORDER` |
+| `--prc 4\|8`, `--strprc 2\|4\|8` | `PRC` and `STRPRC`; `MIXEDPRC` is defined when they differ |
+| `--components 1\|2` | only the cases with that number of components |
+| `--mpi-procs N --decomposition PX PY PZ [--launcher srun]` | every run through the MPI launcher (an MPI make target is required); a case whose grid cannot be cut into 8-node tiles by the decomposition is `NOT RUN`, with the reason |
+
+A configuration that the backend does not support is not a numerical failure, but its refusal is
+checked: the build must stop with the `#error` of `backends/lbfast_backend_check.h` (or of
+`vars_module.f90`), or the run must stop at start-up with the backend's message, and the case is
+then reported as `REFUSED`. For the C++ backends these are the two-component cases, the open faces
+and the Poiseuille channel, whose builds define `INTERNAL_OBSTACLES` (`defines.h`): all refused at the
+build; the start-up refusal (solid nodes in a build without obstacles) is checked when a case has
+them. The stale `main.x` of the previous case is removed before every build (`make clean` keeps it).
+A build or run that goes through where a refusal is expected, or stops for another reason, is a
+`FAIL`: the expected message must be the text of an `#error` diagnostic (the formats of nvcc, hipcc,
+nvfortran and gfortran are recognized), every `#error` of the log must carry an expected reason, and
+no other compiler error may appear; a message only echoed, or a build that also fails elsewhere, is
+not a refusal (`tests/test_suite_config.py` checks these rules on real compiler logs). The lattices
+the C++ backends admit are read from the `#error` text of `backends/lbfast_backend_check.h` of the
+revision under test (D3Q19 only, or D3Q15, D3Q19 and D3Q27).
+
+Each case ends as `PASS`, `FAIL`, `REFUSED` (an expected refusal, checked) or `NOT RUN` (not executed,
+with the reason: outside the scope of a check, a grid the decomposition cannot cut into tiles, a
+missing tool); only `FAIL` makes the exit status nonzero.
+
+The case `fused_step_oracle` runs the independent single-step reference
+(`tests/fused_step_oracle.py`, numpy needed) on the restart file of Taylor-Green `32^3` after 10
+steps with a body force: every moment of every node must be within its a priori bound of a
+single-precision kernel. It is selected by default whenever the revision has the reference script
+and the configuration is in its scope (one component, D3Q15/D3Q19/D3Q27 without HIGHORDER, `PRC 4`,
+`STRPRC 4`), so the default selection (PRC 8, HIGHORDER) is unchanged; named with `--case` outside
+its scope, or in a revision without the script, it is `NOT RUN` with the reason. With more than
+one rank the IEEE flags reported at STOP are not checked (the MPI library raises its own), and the
+restart refusal on another grid is checked only when `lx = 40` can be cut into tiles by the
+decomposition. The comparison of make and CMake (`build_systems`) runs with the
+default configuration only.
+
+```bash
+# C++ backend, D3Q19, single precision: Taylor-Green passes (and the oracle, where the revision has
+# it), the other cases are refused
+python3 tests/run_smoke_tests.py --backend cuda_cpp --lattice 19 --prc 4
+# the one-component cases on two ranks
+python3 tests/run_smoke_tests.py --backend cuda_cpp --lattice 19 --prc 4 --components 1 \
+    --make-target nvfortran-mpi --mpi-procs 2 --decomposition 1 1 2
+# the default backend with half-precision storage (MIXEDPRC, STRPRC 2) on two ranks
+python3 tests/run_smoke_tests.py --prc 8 --strprc 2 --make-target nvfortran-mpi --mpi-procs 2 \
+    --decomposition 1 1 2
+```
 
 ## Rank layout with an obstacle on the rank boundaries
 

@@ -6,7 +6,9 @@
 # Build: unless --skip-build is given, defines.h is edited in place to enable LATTICE 27,
 # HIGHORDER, PRC 8, STRPRC 8, DOBENCHMARK and TAYLORGREEN and to disable MIXEDPRC,
 # TWOCOMPONENT, DENSRATIO, CSF and the other benchmark selectors; then "make clean" and
-# "make <target> GPUCC=<cc>" are run.
+# "make <target> GPUCC=<cc>" are run. --backend, --make-var, --lattice, --highorder, --prc and
+# --strprc (tests/suite_config.py) change the backend, the velocity set and the precisions; without
+# them the build is the one above.
 # Run: taylorgreen128.inp (periodic 128^3 box, 2000 steps, energy sampled every 10 steps) is
 # copied to and run in taylorgreen_validation_run/.
 # Metric: a straight line is fitted to log(E/E0) of taylorgreen.dat over the samples with
@@ -25,6 +27,10 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 from validation_mpi import add_mpi_arguments, solver_command, validate_local_tiles, validate_mpi_arguments
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent / "tests"))
+import suite_config  # noqa: E402
 
 
 REQUIRED_DEFINES = {
@@ -67,13 +73,15 @@ def set_macro(text: str, name: str, value: Optional[str], enabled: bool) -> str:
     return text.rstrip() + "\n" + replacement + "\n"
 
 
-def configure_defines(path: Path) -> None:
+def configure_defines(path: Path, config=None) -> None:
     original = path.read_text()
     configured = original
     for name, value in REQUIRED_DEFINES.items():
         configured = set_macro(configured, name, value, True)
     for name in DISABLED_DEFINES:
         configured = set_macro(configured, name, None, False)
+    if config is not None and config["changed"]:
+        configured = suite_config.apply_macros(configured, config)
     if configured != original:
         path.write_text(configured)
         print(f"Updated single-component Taylor-Green macros in {path}", flush=True)
@@ -88,10 +96,14 @@ def run_command(command: Sequence[str], cwd: Path) -> None:
         raise SystemExit(f"Command failed: {' '.join(command)}")
 
 
-def build_solver(root: Path, defines: Path, gpu_cc: str, target: str) -> None:
-    configure_defines(defines)
+def build_solver(root: Path, defines: Path, gpu_cc: str, target: str, config=None) -> None:
+    configure_defines(defines, config)
     run_command(["make", "clean"], root)
-    run_command(["make", target, f"GPUCC={gpu_cc}"], root)
+    stale = root / "main.x"
+    if stale.exists():
+        stale.unlink()   # make clean keeps main.x: a refused build must not leave one to run
+    run_command(["make", target, f"GPUCC={gpu_cc}"] +
+                (suite_config.make_arguments(config) if config is not None else []), root)
 
 
 def read_input_value(text: str, name: str) -> float:
@@ -184,6 +196,7 @@ def main() -> None:
     parser.add_argument("--gpu-cc", default="80", help="NVIDIA compute capability")
     parser.add_argument("--make-target", default="nvfortran")
     add_mpi_arguments(parser)
+    suite_config.add_config_arguments(parser)
     parser.add_argument(
         "--max-log-decay",
         type=float,
@@ -195,6 +208,10 @@ def main() -> None:
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     validate_mpi_arguments(args)
+    config = suite_config.resolve(
+        args, {"LATTICE": "27", "HIGHORDER": True, "PRC": "8", "STRPRC": "8"})
+    if config["changed"]:
+        print("configuration: " + suite_config.describe(config), flush=True)
 
     root = args.root.resolve()
     binary = (root / args.binary).resolve()
@@ -208,7 +225,7 @@ def main() -> None:
     if not args.skip_build:
         if not defines.is_file():
             raise SystemExit(f"Definitions file not found: {defines}")
-        build_solver(root, defines, args.gpu_cc, args.make_target)
+        build_solver(root, defines, args.gpu_cc, args.make_target, config)
     if not args.skip_run and not binary.is_file():
         raise SystemExit(f"Binary not found: {binary}")
     if not args.skip_run and not source_input.is_file():
