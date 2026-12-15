@@ -57,11 +57,20 @@ constexpr int nhx = TILE_DIMx + 2, nhy = TILE_DIMy + 2, nhz = TILE_DIMz + 2;
 constexpr int nthreads = TILE_DIMx * TILE_DIMy * TILE_DIMz;
 constexpr int nring = 2 * nhx + 2 * TILE_DIMy;
 constexpr int nhalo = nhx * nhy * nhz - nthreads;
-/* dynamic shared memory of the kernel: ten coefficients of the tile and its halo, kind db */
-constexpr int nbytes_shared = 10 * nhx * nhy * nhz * static_cast<int>(sizeof(real_t));
+/* dynamic shared memory of the kernel: ten coefficients of the tile and its halo, kind db; with the
+   experimental grouped buffer (LBFAST_FUSED_SLOTS 5, lbfast_backend_check.h) five of them at a time */
+constexpr int nbytes_shared = LBFAST_FUSED_SLOTS * nhx * nhy * nhz * static_cast<int>(sizeof(real_t));
 
+#if LBFAST_FUSED_SLOTS == 10
 /* abuf(hi,hj,hk,slot) of the Fortran kernel, abuf(0:nhx-1,0:nhy-1,0:nhz-1,1:10), column major */
 #define ABUF(i, j, k, s) abuf[(i) + nhx * ((j) + nhy * ((k) + nhz * ((s) - 1)))]
+#define LBFAST_FUSED_KERNEL fused_LB_kernel
+#else
+/* EXPERIMENTAL grouped buffer: coefficient s (1-10) of the stages lives in slot (s-1) mod
+   LBFAST_FUSED_SLOTS + 1 of a buffer of LBFAST_FUSED_SLOTS slots, one group of coefficients at a time */
+#define ABUF(i, j, k, s) abuf[(i) + nhx * ((j) + nhy * ((k) + nhz * (((s) - 1) % LBFAST_FUSED_SLOTS)))]
+#define LBFAST_FUSED_KERNEL fused_LB_kernel_grouped
+#endif
 
 /* Array block myblock and local indices ii, jj, kk of the subdomain node (i,j,k), 0 <= i <= nx+1
    (Fortran: the lines after "coordinates (i,j,k) of the node" in fused_LB_kernel). */
@@ -93,6 +102,7 @@ __device__ __forceinline__ size_t isfluid_offset(int i, int j, int k, int nx, in
          ex * (static_cast<size_t>(j - 1 + nbuff) + ey * static_cast<size_t>(k - 1 + nbuff));
 }
 
+#if LBFAST_FUSED_SLOTS == 10
 /* fused_LB_kernel: one block per interior tile, one thread per node of the tile. The Fortran
    kernel receives its scalars by reference; here omega, fx, fy, fz and the sizes are passed by
    value (the same values), nxblock and nxyblock replace the constants nxblock_d and nxyblock_d. */
@@ -281,6 +291,364 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
   hfields_out[tiled(li, lj, lk, 9, nhfields, intblock)] = static_cast<store_t>(oxz);
   hfields_out[tiled(li, lj, lk, 10, nhfields, intblock)] = static_cast<store_t>(oyz);
 }
+#else
+/* ------------------------------------------------------------------------------------------------
+   EXPERIMENTAL (branch cpp-fused-grouped-lds, not a supported build): the fused kernel with a
+   grouped shared-memory buffer, selected by LBFAST_FUSED_SLOTS 5 in defines.h. The buffer holds
+   five of the ten post-collision coefficients of the tile and its halo at a time (20,000 B in
+   single precision instead of 40,000 B): the coefficients 1-5 (zeroth and first order, xx), a
+   barrier, the gather stages 1-5, a barrier (every thread has read them), the coefficients 6-10
+   in the same slots, a barrier, the gather stages 6-10. The stages are those of the ten-slot
+   kernel (fused2_stages_c.h, selected one group at a time by LBFAST_GATHER_STAGE) and add into the
+   same accumulators in the same order, which are not reset between the groups.
+   LBFAST_FUSED_GROUP_MODE selects how a thread holds the coefficients 6-10 of its nodes (the node
+   of the thread and, for the first 488 threads, one halo node) until they are written:
+     1 (A) all ten coefficients computed once, 6-10 kept in registers (5 values per node);
+     2 (B) 6-10 recomputed after the first gather from the moments in global memory (no value kept);
+     3 (C) the updated velocities kept (3 values per node), the second-order moments read again.
+   The per-node arithmetic is that of fused_LB_kernel above, operation by operation (a second copy of
+   it, which an adopted variant would share with the ten-slot kernel). */
+constexpr int nnode = (nhalo - 1) / nthreads + 2;   /* nodes per thread: its own and up to one halo node */
+
+/* node (hi,hj,hk) of the shared buffer handled by thread ithread at pass inode, in the order of
+   fused_LB_kernel; false if the thread has no node at that pass */
+__device__ __forceinline__ bool grouped_tile_node(int inode, int ithread, int li, int lj, int lk,
+                                                  int &hi, int &hj, int &hk)
+{
+  if (inode == 0) {
+    hi = li;
+    hj = lj;
+    hk = lk;
+    return true;
+  }
+  const int ih = ithread + (inode - 1) * nthreads;
+  if (ih >= nhalo) return false;
+  if (ih < nhx * nhy) {
+    hk = 0;
+    hj = ih / nhx;
+    hi = ih - hj * nhx;
+  } else if (ih < nhx * nhy + TILE_DIMz * nring) {
+    int ir = ih - nhx * nhy;
+    hk = ir / nring + 1;
+    ir = ir - (hk - 1) * nring;
+    if (ir < nhx) {
+      hj = 0;
+      hi = ir;
+    } else if (ir < nhx + 2 * TILE_DIMy) {
+      ir = ir - nhx;
+      hj = ir / 2 + 1;
+      hi = (nhx - 1) * (ir - 2 * (ir / 2));
+    } else {
+      hj = nhy - 1;
+      hi = ir - nhx - 2 * TILE_DIMy;
+    }
+  } else {
+    const int ir = ih - nhx * nhy - TILE_DIMz * nring;
+    hk = nhz - 1;
+    hj = ir / nhx;
+    hi = ir - hj * nhx;
+  }
+  return true;
+}
+
+/* The ten post-collision coefficients a[0..9] of node (i,j,k) (the slots 1-10 of fused_LB_kernel)
+   and the updated velocities um, vm, wm (fluid nodes; the stored velocities otherwise), with the
+   operations of fused_LB_kernel in the same order. */
+__device__ __forceinline__ void grouped_node_coefficients(
+    const int8_t *__restrict__ isfluid, const store_t *__restrict__ hfields_in, const store_t *__restrict__ forces_s,
+    const real_t omega, const real_t fx, const real_t fy, const real_t fz, const int nx, const int ny,
+    const int nbuff, const int nxblock, const int nxyblock, const int i, const int j, const int k, real_t a[10],
+    real_t &um, real_t &vm, real_t &wm)
+{
+  real_t press, u, v, w, pxx, pyy, pzz, pxy, pxz, pyz, forcex, forcey, forcez, invrhophi_loc, omega_loc;
+  int myblock, ii, jj, kk;
+  node_tile(i, j, k, nxblock, nxyblock, myblock, ii, jj, kk);
+  const int isf = isfluid[isfluid_offset(i, j, k, nx, ny, nbuff)];
+  invrhophi_loc = static_cast<real_t>(1.0);
+  if (abs(isf) == 1) {
+    forcex = static_cast<real_t>(static_cast<store_t>(fx)) * invrhophi_loc;
+    forcey = static_cast<real_t>(static_cast<store_t>(fy)) * invrhophi_loc;
+    forcez = static_cast<real_t>(static_cast<store_t>(fz)) * invrhophi_loc;
+  } else {
+    forcex = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 1, nforces, myblock)]) * invrhophi_loc;
+    forcey = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 2, nforces, myblock)]) * invrhophi_loc;
+    forcez = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 3, nforces, myblock)]) * invrhophi_loc;
+  }
+  press = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 1, nhfields, myblock)]);
+  u = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 2, nhfields, myblock)]);
+  v = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 3, nhfields, myblock)]);
+  w = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 4, nhfields, myblock)]);
+  pxx = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 5, nhfields, myblock)]);
+  pyy = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 6, nhfields, myblock)]);
+  pzz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 7, nhfields, myblock)]);
+  pxy = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 8, nhfields, myblock)]);
+  pxz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 9, nhfields, myblock)]);
+  pyz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 10, nhfields, myblock)]);
+  um = u;
+  vm = v;
+  wm = w;
+  if (abs(isf) == 1) {
+    um = u + static_cast<real_t>(0.5) * fx / ONE;
+    vm = v + static_cast<real_t>(0.5) * fy / ONE;
+    wm = w + static_cast<real_t>(0.5) * fz / ONE;
+    pxx = pxx + fx * um / ONE;
+    pyy = pyy + fy * vm / ONE;
+    pzz = pzz + fz * wm / ONE;
+    pxy = pxy + HALF * (fy * um + fx * vm) / ONE;
+    pxz = pxz + HALF * (fz * um + fx * wm) / ONE;
+    pyz = pyz + HALF * (fz * vm + fy * wm) / ONE;
+    u = static_cast<real_t>(static_cast<store_t>(um));
+    v = static_cast<real_t>(static_cast<store_t>(vm));
+    w = static_cast<real_t>(static_cast<store_t>(wm));
+    pxx = static_cast<real_t>(static_cast<store_t>(pxx));
+    pyy = static_cast<real_t>(static_cast<store_t>(pyy));
+    pzz = static_cast<real_t>(static_cast<store_t>(pzz));
+    pxy = static_cast<real_t>(static_cast<store_t>(pxy));
+    pxz = static_cast<real_t>(static_cast<store_t>(pxz));
+    pyz = static_cast<real_t>(static_cast<store_t>(pyz));
+  }
+  pxx = pxx - u * u;
+  pyy = pyy - v * v;
+  pzz = pzz - w * w;
+  pxy = pxy - u * v;
+  pxz = pxz - u * w;
+  pyz = pyz - v * w;
+  omega_loc = omega;
+  pxx = u * u + (ONE - omega_loc) * pxx + u * forcex;
+  pyy = v * v + (ONE - omega_loc) * pyy + v * forcey;
+  pzz = w * w + (ONE - omega_loc) * pzz + w * forcez;
+  pxy = u * v + (ONE - omega_loc) * pxy + HALF * (u * forcey + v * forcex);
+  pxz = u * w + (ONE - omega_loc) * pxz + HALF * (u * forcez + w * forcex);
+  pyz = v * w + (ONE - omega_loc) * pyz + HALF * (v * forcez + w * forcey);
+  a[0] = press - HALF * invcssq * (pxx + pyy + pzz);
+  a[1] = u + HALF * forcex;
+  a[2] = v + HALF * forcey;
+  a[3] = w + HALF * forcez;
+  a[4] = pxx;
+  a[5] = pyy;
+  a[6] = pzz;
+  a[7] = pxy;
+  a[8] = pxz;
+  a[9] = pyz;
+}
+
+#if LBFAST_FUSED_GROUP_MODE == 3
+/* Variant C: the coefficients 6-10 (pyy, pzz, pxy, pxz, pyz) of node (i,j,k) from the kept updated
+   velocities um, vm, wm (fluid nodes) or stored velocities (other nodes), with the second-order
+   moments, isfluid and the force read again: the operations of fused_LB_kernel that these
+   coefficients depend on, in the same order. */
+__device__ __forceinline__ void grouped_node_coefficients_6_10(
+    const int8_t *__restrict__ isfluid, const store_t *__restrict__ hfields_in, const store_t *__restrict__ forces_s,
+    const real_t omega, const real_t fx, const real_t fy, const real_t fz, const int nx, const int ny,
+    const int nbuff, const int nxblock, const int nxyblock, const int i, const int j, const int k,
+    const real_t um, const real_t vm, const real_t wm, real_t b[5])
+{
+  real_t u, v, w, pyy, pzz, pxy, pxz, pyz, forcex, forcey, forcez, invrhophi_loc, omega_loc;
+  int myblock, ii, jj, kk;
+  node_tile(i, j, k, nxblock, nxyblock, myblock, ii, jj, kk);
+  const int isf = isfluid[isfluid_offset(i, j, k, nx, ny, nbuff)];
+  invrhophi_loc = static_cast<real_t>(1.0);
+  if (abs(isf) == 1) {
+    forcex = static_cast<real_t>(static_cast<store_t>(fx)) * invrhophi_loc;
+    forcey = static_cast<real_t>(static_cast<store_t>(fy)) * invrhophi_loc;
+    forcez = static_cast<real_t>(static_cast<store_t>(fz)) * invrhophi_loc;
+  } else {
+    forcex = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 1, nforces, myblock)]) * invrhophi_loc;
+    forcey = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 2, nforces, myblock)]) * invrhophi_loc;
+    forcez = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 3, nforces, myblock)]) * invrhophi_loc;
+  }
+  pyy = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 6, nhfields, myblock)]);
+  pzz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 7, nhfields, myblock)]);
+  pxy = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 8, nhfields, myblock)]);
+  pxz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 9, nhfields, myblock)]);
+  pyz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 10, nhfields, myblock)]);
+  u = um;
+  v = vm;
+  w = wm;
+  if (abs(isf) == 1) {
+    pyy = pyy + fy * vm / ONE;
+    pzz = pzz + fz * wm / ONE;
+    pxy = pxy + HALF * (fy * um + fx * vm) / ONE;
+    pxz = pxz + HALF * (fz * um + fx * wm) / ONE;
+    pyz = pyz + HALF * (fz * vm + fy * wm) / ONE;
+    u = static_cast<real_t>(static_cast<store_t>(um));
+    v = static_cast<real_t>(static_cast<store_t>(vm));
+    w = static_cast<real_t>(static_cast<store_t>(wm));
+    pyy = static_cast<real_t>(static_cast<store_t>(pyy));
+    pzz = static_cast<real_t>(static_cast<store_t>(pzz));
+    pxy = static_cast<real_t>(static_cast<store_t>(pxy));
+    pxz = static_cast<real_t>(static_cast<store_t>(pxz));
+    pyz = static_cast<real_t>(static_cast<store_t>(pyz));
+  }
+  pyy = pyy - v * v;
+  pzz = pzz - w * w;
+  pxy = pxy - u * v;
+  pxz = pxz - u * w;
+  pyz = pyz - v * w;
+  omega_loc = omega;
+  b[0] = v * v + (ONE - omega_loc) * pyy + v * forcey;
+  b[1] = w * w + (ONE - omega_loc) * pzz + w * forcez;
+  b[2] = u * v + (ONE - omega_loc) * pxy + HALF * (u * forcey + v * forcex);
+  b[3] = u * w + (ONE - omega_loc) * pxz + HALF * (u * forcez + w * forcex);
+  b[4] = v * w + (ONE - omega_loc) * pyz + HALF * (v * forcez + w * forcey);
+}
+#endif
+
+/* LBFAST_FUSED_MIN_BLOCKS (experimental, defines.h; 0 by default): when positive, the launch bounds
+   (512 threads, at least that many resident blocks per multiprocessor or compute unit) cap the registers;
+   3 is the number of 20,000-B blocks that fit the 64 KiB of LDS of a gfx90a compute unit. */
+#ifndef LBFAST_FUSED_MIN_BLOCKS
+#define LBFAST_FUSED_MIN_BLOCKS 0
+#endif
+#if LBFAST_FUSED_MIN_BLOCKS > 0 && defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+/* HIP on AMD: the second argument is the minimum number of wavefronts per SIMD (execution unit):
+   N blocks of 512 threads per compute unit = 8 N wavefronts over 4 SIMDs = 2 N per SIMD */
+__global__ void __launch_bounds__(TILE_DIMx * TILE_DIMy * TILE_DIMz, 2 * LBFAST_FUSED_MIN_BLOCKS)
+fused_LB_kernel_grouped(const int8_t *__restrict__ isfluid,
+#elif LBFAST_FUSED_MIN_BLOCKS > 0
+/* CUDA (and HIP on NVIDIA): the minimum number of resident blocks per multiprocessor */
+__global__ void __launch_bounds__(TILE_DIMx * TILE_DIMy * TILE_DIMz, LBFAST_FUSED_MIN_BLOCKS)
+fused_LB_kernel_grouped(const int8_t *__restrict__ isfluid,
+#else
+__global__ void fused_LB_kernel_grouped(const int8_t *__restrict__ isfluid,
+#endif
+                                        const store_t *__restrict__ hfields_in,
+                                        store_t *__restrict__ hfields_out,
+                                        const store_t *__restrict__ forces_s,
+                                        const real_t omega, const real_t fx, const real_t fy, const real_t fz,
+                                        const int nx, const int ny, const int nbuff,
+                                        const int nxblock, const int nxyblock)
+{
+  /* LBFAST_FUSED_SLOTS coefficients of the tile and its halo: one group at a time */
+  extern __shared__ real_t abuf[];
+
+  real_t o0, ox, oy, oz, qxx, qyy, qzz, oxy, oxz, oyz;
+  real_t fa, fb, ge, go;
+  real_t um, vm, wm;
+  /* the nodes of the thread: its own (0) and up to one halo node (1), as the linear index of the
+     node in a slot of the buffer (-1: no node); the loops over them are not unrolled, as in
+     fused_LB_kernel, and what a thread keeps for its two nodes is held in two named sets (no array
+     indexed by the node, which would go to local memory) */
+  static_assert(nnode == 2, "the grouped kernel assumes at most one halo node per thread");
+  int idx0 = -1, idx1 = -1;
+#if LBFAST_FUSED_GROUP_MODE == 1
+  real_t keep0[5], keep1[5];          /* A: the coefficients 6-10 of the two nodes */
+#elif LBFAST_FUSED_GROUP_MODE == 3
+  real_t keepu0[3], keepu1[3];        /* C: the updated velocities of the two nodes */
+#endif
+
+  const int li = threadIdx.x + 1;
+  const int lj = threadIdx.y + 1;
+  const int lk = threadIdx.z + 1;
+  const int bx = blockIdx.x + 1, by = blockIdx.y + 1, bz = blockIdx.z + 1;
+  const int ithread = (li - 1) + TILE_DIMx * (lj - 1) + TILE_DIMx * TILE_DIMy * (lk - 1);
+  const int intblock = bx + by * nxblock + bz * nxyblock + 1;
+
+  /* group 1: the coefficients 1-5 of every node of the tile and its halo */
+#pragma unroll 1
+  for (int inode = 0; inode < nnode; ++inode) {
+    int hi, hj, hk;
+    if (!grouped_tile_node(inode, ithread, li, lj, lk, hi, hj, hk)) break;
+    const int idx = hi + nhx * (hj + nhy * hk);
+    real_t a[10];
+    grouped_node_coefficients(isfluid, hfields_in, forces_s, omega, fx, fy, fz, nx, ny, nbuff, nxblock,
+                              nxyblock, (bx - 1) * TILE_DIMx + hi, (by - 1) * TILE_DIMy + hj,
+                              (bz - 1) * TILE_DIMz + hk, a, um, vm, wm);
+#pragma unroll
+    for (int s = 1; s <= LBFAST_FUSED_SLOTS; ++s) ABUF(idx, 0, 0, s) = a[s - 1];
+    if (inode == 0) {
+      idx0 = idx;
+#if LBFAST_FUSED_GROUP_MODE == 1
+#pragma unroll
+      for (int s = 0; s < 5; ++s) keep0[s] = a[LBFAST_FUSED_SLOTS + s];
+#elif LBFAST_FUSED_GROUP_MODE == 3
+      keepu0[0] = um;
+      keepu0[1] = vm;
+      keepu0[2] = wm;
+#endif
+    } else {
+      idx1 = idx;
+#if LBFAST_FUSED_GROUP_MODE == 1
+#pragma unroll
+      for (int s = 0; s < 5; ++s) keep1[s] = a[LBFAST_FUSED_SLOTS + s];
+#elif LBFAST_FUSED_GROUP_MODE == 3
+      keepu1[0] = um;
+      keepu1[1] = vm;
+      keepu1[2] = wm;
+#endif
+    }
+  }
+
+  o0 = ZERO;
+  ox = ZERO;
+  oy = ZERO;
+  oz = ZERO;
+  qxx = ZERO;
+  qyy = ZERO;
+  qzz = ZERO;
+  oxy = ZERO;
+  oxz = ZERO;
+  oyz = ZERO;
+
+  /* every coefficient of group 1 is written before any thread reads it */
+  __syncthreads();
+#undef LBFAST_GATHER_STAGE
+#define LBFAST_GATHER_STAGE(n) ((n) <= LBFAST_FUSED_SLOTS)
+#include "backends/common/fused2_stages_c.h"
+#undef LBFAST_GATHER_STAGE
+  /* every thread has read group 1 before any slot is overwritten */
+  __syncthreads();
+
+  /* group 2: the coefficients 6-10 of the same nodes, in the same slots */
+#pragma unroll 1
+  for (int inode = 0; inode < nnode; ++inode) {
+    const int idx = inode == 0 ? idx0 : idx1;
+    if (idx < 0) break;
+    real_t b[5];
+#if LBFAST_FUSED_GROUP_MODE == 1
+#pragma unroll
+    for (int s = 0; s < 5; ++s) b[s] = inode == 0 ? keep0[s] : keep1[s];
+#else
+    const int hk = idx / (nhx * nhy);
+    const int hj = (idx - hk * nhx * nhy) / nhx;
+    const int hi = idx - nhx * (hj + nhy * hk);
+    const int i = (bx - 1) * TILE_DIMx + hi;
+    const int j = (by - 1) * TILE_DIMy + hj;
+    const int k = (bz - 1) * TILE_DIMz + hk;
+#if LBFAST_FUSED_GROUP_MODE == 2
+    real_t a[10];
+    grouped_node_coefficients(isfluid, hfields_in, forces_s, omega, fx, fy, fz, nx, ny, nbuff, nxblock,
+                              nxyblock, i, j, k, a, um, vm, wm);
+#pragma unroll
+    for (int s = 0; s < 5; ++s) b[s] = a[LBFAST_FUSED_SLOTS + s];
+#else
+    grouped_node_coefficients_6_10(isfluid, hfields_in, forces_s, omega, fx, fy, fz, nx, ny, nbuff, nxblock,
+                                   nxyblock, i, j, k, inode == 0 ? keepu0[0] : keepu1[0],
+                                   inode == 0 ? keepu0[1] : keepu1[1], inode == 0 ? keepu0[2] : keepu1[2], b);
+#endif
+#endif
+#pragma unroll
+    for (int s = 0; s < 5; ++s) ABUF(idx, 0, 0, LBFAST_FUSED_SLOTS + 1 + s) = b[s];
+  }
+
+  /* every coefficient of group 2 is written before any thread reads it */
+  __syncthreads();
+#define LBFAST_GATHER_STAGE(n) ((n) > LBFAST_FUSED_SLOTS)
+#include "backends/common/fused2_stages_c.h"
+#undef LBFAST_GATHER_STAGE
+
+  hfields_out[tiled(li, lj, lk, 1, nhfields, intblock)] = static_cast<store_t>(o0);
+  hfields_out[tiled(li, lj, lk, 2, nhfields, intblock)] = static_cast<store_t>(ox);
+  hfields_out[tiled(li, lj, lk, 3, nhfields, intblock)] = static_cast<store_t>(oy);
+  hfields_out[tiled(li, lj, lk, 4, nhfields, intblock)] = static_cast<store_t>(oz);
+  hfields_out[tiled(li, lj, lk, 5, nhfields, intblock)] = static_cast<store_t>(qxx - cssq * o0);
+  hfields_out[tiled(li, lj, lk, 6, nhfields, intblock)] = static_cast<store_t>(qyy - cssq * o0);
+  hfields_out[tiled(li, lj, lk, 7, nhfields, intblock)] = static_cast<store_t>(qzz - cssq * o0);
+  hfields_out[tiled(li, lj, lk, 8, nhfields, intblock)] = static_cast<store_t>(oxy);
+  hfields_out[tiled(li, lj, lk, 9, nhfields, intblock)] = static_cast<store_t>(oxz);
+  hfields_out[tiled(li, lj, lk, 10, nhfields, intblock)] = static_cast<store_t>(oyz);
+}
+#endif
 
 /* Probe kernels: the index functions of the fused kernel applied to given positions. */
 __global__ void probe_read_kernel(const store_t *field, int nfields, const int8_t *isfluid, int nx,
@@ -343,9 +711,9 @@ extern "C" int lbfast_fused_lb_setup(int nbytes)
   if (nbytes != nbytes_shared) return static_cast<int>(gpuErrorInvalidValue);
   /* allow the dynamic shared memory and prefer the largest shared carveout; as in fused_LB_cuda,
      the status of the carveout preference is not checked */
-  gpuError_t err = gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel), gpuFuncAttributeMaxDynamicSharedMemorySize, nbytes);
+  gpuError_t err = gpuFuncSetAttribute(LBFAST_GPU_KERNEL(LBFAST_FUSED_KERNEL), gpuFuncAttributeMaxDynamicSharedMemorySize, nbytes);
   if (err != gpuSuccess) return static_cast<int>(err);
-  (void)gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel), gpuFuncAttributePreferredSharedMemoryCarveout, 100);
+  (void)gpuFuncSetAttribute(LBFAST_GPU_KERNEL(LBFAST_FUSED_KERNEL), gpuFuncAttributePreferredSharedMemoryCarveout, 100);
   return 0;
 }
 
@@ -379,7 +747,7 @@ extern "C" int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfield
     pointers_checked = true;
   }
   const dim3 grid(gridx, gridy, gridz), block(blockx, blocky, blockz);
-  fused_LB_kernel<<<grid, block, nbytes, reinterpret_cast<gpuStream_t>(stream)>>>(
+  LBFAST_FUSED_KERNEL<<<grid, block, nbytes, reinterpret_cast<gpuStream_t>(stream)>>>(
       isfluid, hfields_in, hfields_out, forces, omega, fx, fy, fz, nx, ny, nbuff, nxblock,
       nxblock * nyblock);
   return static_cast<int>(gpuGetLastError());

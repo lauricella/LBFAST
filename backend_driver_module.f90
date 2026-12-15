@@ -225,7 +225,7 @@ contains
       integer(c_int), intent(in) :: hfields_in,hfields_out
       ! the ten post-collision Hermite coefficients of the tile and its halo in dynamic shared
       ! memory; nbytesf is in bytes, the kind db (4) being the size of a real of the arithmetic
-      integer, parameter :: nbytesf=10*(TILE_DIMx+2)*(TILE_DIMy+2)*(TILE_DIMz+2)*db
+      integer, parameter :: nbytesf=LBFAST_FUSED_SLOTS*(TILE_DIMx+2)*(TILE_DIMy+2)*(TILE_DIMz+2)*db
       logical, save :: lfused_set=.false.
       integer(c_int) :: istat,ierr_cpp,cver,rver,ierr_text
       integer(c_intptr_t), save :: probe_addr(4)

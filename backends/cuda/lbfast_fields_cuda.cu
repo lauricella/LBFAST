@@ -559,7 +559,7 @@ extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, f
   /* the whole device first, as fused_LB_cuda before the launch of the CUDA Fortran kernel */
   gpuError_t err = gpuDeviceSynchronize();
   if (err != gpuSuccess) return fail_rt(err, "device fields: synchronization before the fused kernel");
-  const int nbytes = 10 * (TILE_DIMx + 2) * (TILE_DIMy + 2) * (TILE_DIMz + 2) * static_cast<int>(sizeof(store_t));
+  const int nbytes = LBFAST_FUSED_SLOTS * (TILE_DIMx + 2) * (TILE_DIMy + 2) * (TILE_DIMz + 2) * static_cast<int>(sizeof(store_t));
   const int st = lbfast_fused_lb_launch(
       static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), static_cast<const float *>(c->f[field_in].ptr),
       static_cast<float *>(c->f[field_out].ptr), static_cast<const float *>(c->f[LBFAST_FIELD_FORCES].ptr), omega, fx,

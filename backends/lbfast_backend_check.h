@@ -55,3 +55,27 @@
 #error "LBFAST_BACKEND=hip_cpp needs 8 x 8 x 8 tiles (GPUTILEX, GPUTILEY, GPUTILEZ = 8)."
 #endif
 #endif
+
+/* EXPERIMENTAL (branch cpp-fused-grouped-lds, not a supported build): the number of post-collision
+   coefficients that the fused kernel of the C++ backends keeps in shared memory at a time,
+   LBFAST_FUSED_SLOTS: 10 (the default, the kernel qualified so far) or 5 (the grouped buffer, half the
+   shared memory, three barriers); and, with 5, LBFAST_FUSED_GROUP_MODE: how a thread holds the
+   coefficients 6-10 until they are written (1 in registers, 2 recomputed from global memory, 3 the
+   updated velocities kept and the second-order moments read again). Both are set in defines.h. */
+#ifndef LBFAST_FUSED_SLOTS
+#define LBFAST_FUSED_SLOTS 10
+#endif
+#ifndef LBFAST_FUSED_GROUP_MODE
+#define LBFAST_FUSED_GROUP_MODE 1
+#endif
+#if LBFAST_FUSED_SLOTS != 10
+#if !defined(LBFAST_CUDA_CPP) && !defined(LBFAST_HIP_CPP)
+#error "LBFAST_FUSED_SLOTS (experimental) applies to the fused kernel of LBFAST_BACKEND=cuda_cpp or hip_cpp only."
+#endif
+#if LBFAST_FUSED_SLOTS != 5
+#error "LBFAST_FUSED_SLOTS (experimental) must be 10 (the default) or 5."
+#endif
+#if LBFAST_FUSED_GROUP_MODE < 1 || LBFAST_FUSED_GROUP_MODE > 3
+#error "LBFAST_FUSED_GROUP_MODE (experimental) must be 1, 2 or 3."
+#endif
+#endif
