@@ -167,6 +167,9 @@ static lbfast_ctx_desc make_desc(int dev, int n, int stepskip, int stream_mode, 
     d.nxskip = d.nyskip = d.nzskip = n / stepskip;
   }
   d.stream_mode = stream_mode;
+  d.abi_version = LBFAST_ABI_VERSION;
+  d.real_bytes = 4;
+  d.host_elem_bytes = d.elem_bytes;
   d.stream = stream;
   return d;
 }

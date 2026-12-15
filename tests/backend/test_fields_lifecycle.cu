@@ -74,6 +74,9 @@ static lbfast_ctx_desc make_desc(int dev, int n, int stepskip, int stream_mode)
     d.nxskip = d.nyskip = d.nzskip = n / stepskip;
   }
   d.stream_mode = stream_mode;
+  d.abi_version = LBFAST_ABI_VERSION;
+  d.real_bytes = 4;
+  d.host_elem_bytes = d.elem_bytes;
   d.stream = 0;
   return d;
 }
@@ -369,8 +372,8 @@ int main()
 
   /* invalid descriptors: refused before any allocation */
   const size_t f3 = free_mem();
-  lbfast_ctx_desc bad[8];
-  for (int q = 0; q < 8; ++q) bad[q] = make_desc(dev, n, skip, 0);
+  lbfast_ctx_desc bad[11];
+  for (int q = 0; q < 11; ++q) bad[q] = make_desc(dev, n, skip, 0);
   bad[0].struct_bytes -= 8;
   bad[1].nx = 100;
   bad[2].nyblock += 1;
@@ -379,8 +382,11 @@ int main()
   bad[5].nxskip = n;
   bad[6].stream_mode = 2;
   bad[7].nbuff = 0;
+  bad[8].abi_version = LBFAST_ABI_VERSION - 1; /* a caller built for another version of the C interface */
+  bad[9].real_bytes = 8;                       /* a caller computing in double precision */
+  bad[10].host_elem_bytes = 2;                 /* host arrays of another element size */
   ok = true;
-  for (int q = 0; q < 8; ++q) {
+  for (int q = 0; q < 11; ++q) {
     c = 99;
     s = lbfast_ctx_create(&bad[q], &c);
     if (s == 0 || c != 0) ok = false;

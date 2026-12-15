@@ -21,6 +21,7 @@
 
 #include "backends/cuda/lbfast_ctx_cuda.h"
 #include "backends/common/lbfast_gpu_runtime.h"
+#include "backends/common/lbfast_precision.h"
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -30,10 +31,10 @@
 
 namespace lbfast_cuda {
 
-/* Kinds of vars_module.f90: db (arithmetic) and strdb (storage) are both single precision here
-   (PRC 4 without MIXEDPRC, enforced by lbfast_backend_check.h). */
-typedef float real_t;
-typedef float store_t;
+/* Kinds of vars_module.f90: db (arithmetic) and strdb (storage), from backends/common/lbfast_precision.h
+   (single precision both, PRC 4 without MIXEDPRC, so far: lbfast_backend_check.h). */
+typedef lbfast_real_t real_t;
+typedef lbfast_store_t store_t;
 
 /* Parameters of vars_module.f90 in kind db: the double-precision value rounded to db, as
    real(x.d0,kind=db) does. The names are those of the Fortran code, used by the stages. */
@@ -312,8 +313,8 @@ __global__ void probe_write_kernel(store_t *field, int nfields, int8_t *isfluid,
 
 /* addresses received by the last launch: isfluid, hfields_in, hfields_out, forces */
 static intptr_t last_pointers[4] = {0, 0, 0, 0};
-/* omega, fx, fy, fz received by the last launch (lbfast_fused_lb_last_scalars) */
-static float last_scalars[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+/* omega, fx, fy, fz received by the last launch, in the arithmetic type (lbfast_fused_lb_last_scalars) */
+static real_t last_scalars[4] = {0, 0, 0, 0};
 /* the pointers of the first launch are checked to be device memory of the current device */
 static bool pointers_checked = false;
 
@@ -344,6 +345,20 @@ extern "C" int lbfast_fused_lb_shared_bytes(void)
   return nbytes_shared;
 }
 
+extern "C" int lbfast_backend_precision(int *real_bytes, int *store_bytes, int *abi_version)
+{
+  *real_bytes = static_cast<int>(sizeof(real_t));
+  *store_bytes = static_cast<int>(sizeof(store_t));
+  *abi_version = LBFAST_ABI_VERSION;
+  return 0;
+}
+
+extern "C" int lbfast_fused_lb_shared_size(int *nbytes)
+{
+  *nbytes = nbytes_shared;
+  return 0;
+}
+
 extern "C" int lbfast_fused_lb_setup(int nbytes)
 {
   if (nbytes != nbytes_shared) return static_cast<int>(gpuErrorInvalidValue);
@@ -355,13 +370,23 @@ extern "C" int lbfast_fused_lb_setup(int nbytes)
   return 0;
 }
 
-extern "C" int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfields_in, float *hfields_out,
-                                      const float *forces, float omega, float fx, float fy, float fz,
+extern "C" int lbfast_fused_lb_launch(const int8_t *isfluid, const void *hfields_in_v, void *hfields_out_v,
+                                      const void *forces_v, int elem_bytes, double omega_d, double fx_d,
+                                      double fy_d, double fz_d,
                                       int nx, int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
                                       int gridx, int gridy, int gridz, int blockx, int blocky, int blockz,
                                       int nbytes, intptr_t stream)
 {
   (void)nzblock;
+  /* the fields hold elements of the storage type of this build, no other */
+  if (elem_bytes != static_cast<int>(sizeof(store_t))) return static_cast<int>(gpuErrorInvalidValue);
+  const store_t *hfields_in = static_cast<const store_t *>(hfields_in_v);
+  store_t *hfields_out = static_cast<store_t *>(hfields_out_v);
+  const store_t *forces = static_cast<const store_t *>(forces_v);
+  /* the scalars in the arithmetic type: an exact conversion of a double, or the original float when the
+     caller widened one */
+  const real_t omega = static_cast<real_t>(omega_d), fx = static_cast<real_t>(fx_d), fy = static_cast<real_t>(fy_d),
+               fz = static_cast<real_t>(fz_d);
   last_pointers[0] = reinterpret_cast<intptr_t>(isfluid);
   last_pointers[1] = reinterpret_cast<intptr_t>(hfields_in);
   last_pointers[2] = reinterpret_cast<intptr_t>(hfields_out);
@@ -397,9 +422,9 @@ extern "C" int lbfast_fused_lb_last_pointers(intptr_t addresses[4])
   return 0;
 }
 
-extern "C" int lbfast_fused_lb_last_scalars(float scalars[4])
+extern "C" int lbfast_fused_lb_last_scalars(double scalars[4])
 {
-  for (int n = 0; n < 4; ++n) scalars[n] = last_scalars[n];
+  for (int n = 0; n < 4; ++n) scalars[n] = static_cast<double>(last_scalars[n]);
   return 0;
 }
 
@@ -414,13 +439,15 @@ extern "C" int lbfast_backend_pointer_info(const void *pointer, intptr_t *addres
   return 0;
 }
 
-extern "C" int lbfast_backend_probe_read(const float *field, int nfields, const int8_t *isfluid, int nx,
-                                         int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
-                                         int npos, const int *pos, float *values, int8_t *isfluid_values,
+extern "C" int lbfast_backend_probe_read(const void *field_v, int elem_bytes, int nfields, const int8_t *isfluid,
+                                         int nx, int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
+                                         int npos, const int *pos, void *values, int8_t *isfluid_values,
                                          intptr_t stream)
 {
   (void)nz;
   (void)nzblock;
+  if (elem_bytes != static_cast<int>(sizeof(store_t))) return static_cast<int>(gpuErrorInvalidValue);
+  const store_t *field = static_cast<const store_t *>(field_v);
   const gpuStream_t s = reinterpret_cast<gpuStream_t>(stream);
   int *dpos = nullptr;
   store_t *dval = nullptr;
@@ -445,13 +472,15 @@ extern "C" int lbfast_backend_probe_read(const float *field, int nfields, const 
   return static_cast<int>(err);
 }
 
-extern "C" int lbfast_backend_probe_write(int what, float *field, int nfields, int8_t *isfluid, int nx,
-                                          int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
-                                          int npos, const int *pos, const float *values,
+extern "C" int lbfast_backend_probe_write(int what, void *field_v, int elem_bytes, int nfields, int8_t *isfluid,
+                                          int nx, int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
+                                          int npos, const int *pos, const void *values,
                                           const int8_t *isfluid_values, intptr_t stream)
 {
   (void)nz;
   (void)nzblock;
+  if (elem_bytes != static_cast<int>(sizeof(store_t))) return static_cast<int>(gpuErrorInvalidValue);
+  store_t *field = static_cast<store_t *>(field_v);
   if (what == 1) isfluid = nullptr;
   else if (what == 2) field = nullptr;
   else return static_cast<int>(gpuErrorInvalidValue);

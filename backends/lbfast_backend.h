@@ -118,14 +118,32 @@ int lbfast_device_driver_mapped(int *mapped);
    CUDA Fortran kernel). Fails when the GPU cannot provide the memory. */
 int lbfast_fused_lb_setup(int nbytes_shared);
 
+/* Version of this C interface: the host checks it with lbfast_backend_precision and passes it in the
+   descriptors (lbfast_ctx_desc.abi_version). Version 2 (2026-12): scalars of the step and of the outputs as
+   double, fields and probe values as untyped pointers with their element size, the kinds of the backend
+   queried at run time, the shared memory of the fused kernel given by the backend. */
+#define LBFAST_ABI_VERSION 2
+
+/* The kinds of the build (backends/common/lbfast_precision.h): bytes of a real of the arithmetic and of a
+   stored real, and LBFAST_ABI_VERSION. The host compares them with its own kinds (db, strdb) at start-up. */
+int lbfast_backend_precision(int *real_bytes, int *store_bytes, int *abi_version);
+
+/* Dynamic shared memory of the fused kernel in bytes: the ten post-collision coefficients of the tile and
+   its halo in the arithmetic type, 10*(T+2)^3*real_bytes. The host checks its own value against it and
+   passes it to lbfast_fused_lb_setup. */
+int lbfast_fused_lb_shared_size(int *nbytes_shared);
+
 /* Launches the second-order fused collide-and-stream kernel (fused_LB_kernel of
    lb_cuda_fused_module.f90, D3Q15, D3Q19 or D3Q27 as LATTICE selects, FUSED_MOMENTS) on the grid
    (gridx,gridy,gridz) of blocks (blockx,blocky,blockz), which must be one block of
    TILE_DIMx x TILE_DIMy x TILE_DIMz threads per
    interior tile: reads hfields_in (halo included), isfluid and, at the nodes that are not fluid,
    forces, and writes the interior of hfields_out. Returns the launch status (cudaGetLastError). */
-int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfields_in, float *hfields_out,
-                           const float *forces, float omega, float fx, float fy, float fz,
+/* The fields are device addresses of elements of elem_bytes bytes, which must be the size of the storage
+   type of the build; omega, fx, fy, fz are converted to the arithmetic type (exactly when it is double, and
+   restoring the original value when the caller widened a float). */
+int lbfast_fused_lb_launch(const int8_t *isfluid, const void *hfields_in, void *hfields_out,
+                           const void *forces, int elem_bytes, double omega, double fx, double fy, double fz,
                            int nx, int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
                            int gridx, int gridy, int gridz, int blockx, int blocky, int blockz,
                            int nbytes_shared, intptr_t stream);
@@ -134,9 +152,10 @@ int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfields_in, float
    hfields_out, forces (0 before the first launch). */
 int lbfast_fused_lb_last_pointers(intptr_t addresses[4]);
 
-/* omega, fx, fy, fz received by the last lbfast_fused_lb_launch, as the kernel received them (0
-   before the first launch): the interface probe prints their bits. */
-int lbfast_fused_lb_last_scalars(float scalars[4]);
+/* omega, fx, fy, fz received by the last lbfast_fused_lb_launch, as the kernel received them (in the
+   arithmetic type), widened exactly to double (0 before the first launch): the interface probe prints
+   their bits. */
+int lbfast_fused_lb_last_scalars(double scalars[4]);
 
 /* Interoperability checks (the probe of lb_cuda_driver_module.f90). */
 
@@ -149,18 +168,18 @@ int lbfast_backend_pointer_info(const void *pointer, intptr_t *address, int *mem
    and component f of a tiled field of nfields components: reads, on the GPU and with the index
    functions of the fused kernel, field(ii,jj,kk,f,myblock) into values[n] and isfluid(i,j,k) into
    isfluid_values[n]. pos, values and isfluid_values are host arrays. */
-int lbfast_backend_probe_read(const float *field, int nfields, const int8_t *isfluid, int nx,
-                              int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
-                              int npos, const int *pos, float *values, int8_t *isfluid_values,
+int lbfast_backend_probe_read(const void *field, int elem_bytes, int nfields, const int8_t *isfluid,
+                              int nx, int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
+                              int npos, const int *pos, void *values, int8_t *isfluid_values,
                               intptr_t stream);
 
 /* Writes, on the GPU at the positions pos (as in lbfast_backend_probe_read), values[n] into
    field(ii,jj,kk,f,myblock) when what is 1, or isfluid_values[n] into isfluid(i,j,k) when what is
    2, and waits for the writes to complete. values and isfluid_values are host arrays. */
-int lbfast_backend_probe_write(int what, float *field, int nfields, int8_t *isfluid, int nx, int ny,
-                               int nz, int nbuff, int nxblock, int nyblock, int nzblock, int npos,
-                               const int *pos, const float *values, const int8_t *isfluid_values,
-                               intptr_t stream);
+int lbfast_backend_probe_write(int what, void *field, int elem_bytes, int nfields, int8_t *isfluid,
+                               int nx, int ny, int nz, int nbuff, int nxblock, int nyblock, int nzblock,
+                               int npos, const int *pos, const void *values,
+                               const int8_t *isfluid_values, intptr_t stream);
 
 /* ------------------------------------------------------------------------------------------------
    Halo exchange of a tiled field set (docs/CUDA_CPP_BACKEND.md, "Halo exchange of the moments").
@@ -326,6 +345,9 @@ typedef struct {
   int nxskip, nyskip, nzskip;       /* output grid (0 without output) */
   int stepskip;                     /* output sampling step (node i*stepskip) */
   int stream_mode;                  /* 0: the stream given below; 1: a stream the context creates */
+  int abi_version;                  /* LBFAST_ABI_VERSION as the caller was built (version 2 and later) */
+  int real_bytes;                   /* bytes of a real of the arithmetic of the caller (db) */
+  int host_elem_bytes;              /* bytes of a stored real in the host arrays (equal to elem_bytes so far) */
   intptr_t stream;                  /* stream_mode 0: the caller's stream (as for the launches) */
 } lbfast_ctx_desc;
 
@@ -382,8 +404,8 @@ int lbfast_field_device_address(intptr_t ctx, int field, void **address);
    interior tile, on the stream of the context. Waits for the whole device before and after the
    launch, as fused_LB_cuda does around the CUDA Fortran kernel, and returns the status of the
    launch or of a synchronization. The shared-memory setup (lbfast_fused_lb_setup) comes first. */
-int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, float omega, float fx, float fy,
-                         float fz);
+int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, double omega, double fx, double fy,
+                         double fz);
 
 /* The output arrays from a buffer of the moments (copy_print of print_module.f90 for the
    one-component flows of FUSED_MOMENTS): on the GPU, rhoprint(i,j,k) and velprint(1:3,i,j,k) of the
@@ -392,8 +414,8 @@ int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, float omega,
    operation rounded), into the output fields of the context; then both are downloaded into the
    host arrays rhoprint and velprint (rho_bytes and vel_bytes: their sizes, those of the fields),
    as productive transfers. */
-int lbfast_print_moments(intptr_t ctx, int field, int moment_update, float fx, float fy, float fz,
-                         float *rhoprint, int64_t rho_bytes, float *velprint, int64_t vel_bytes);
+int lbfast_print_moments(intptr_t ctx, int field, int moment_update, double fx, double fy, double fz,
+                         void *rhoprint, int64_t rho_bytes, void *velprint, int64_t vel_bytes);
 
 /* A halo exchange of the moments created from a context: its stream and GPU are those of the
    context, with which it registers (the context cannot be destroyed before it). The functions with
@@ -419,11 +441,12 @@ int lbfast_halo_count_field(intptr_t handle, int field, int region, int32_t bits
      field 6, element (c,i,j,k): 70*2**23 + m(c + 37*i + 1369*j + 50653*k). */
 int lbfast_field_fill(intptr_t ctx, int field, int32_t bits);
 /* lbfast_backend_probe_read and lbfast_backend_probe_write on the fields of the context: field is
-   a buffer of the moments or forces; isfluid is that of the context (what = 2 writes it). */
-int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const int *pos, float *values,
-                            int8_t *isfluid_values);
+   a buffer of the moments or forces; isfluid is that of the context (what = 2 writes it); values are
+   elements of value_bytes bytes, the storage size of the context (elem_bytes). */
+int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const int *pos, void *values,
+                            int value_bytes, int8_t *isfluid_values);
 int lbfast_field_probe_write(intptr_t ctx, int what, int field, int npos, const int *pos,
-                             const float *values, const int8_t *isfluid_values);
+                             const void *values, int value_bytes, const int8_t *isfluid_values);
 int lbfast_field_count(intptr_t ctx, int field, int32_t bits, int64_t *count);
 int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismatches);
 

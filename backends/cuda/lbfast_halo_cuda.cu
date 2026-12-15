@@ -17,6 +17,7 @@
 #include "backends/lbfast_backend.h"
 #include "backends/cuda/lbfast_ctx_cuda.h"
 
+#include "backends/common/lbfast_precision.h"
 #include "backends/common/lbfast_gpu_runtime.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -43,7 +44,7 @@
 
 namespace lbfast_cuda_halo {
 
-typedef float store_t;
+typedef lbfast_store_t store_t;
 constexpr int TILE_DIMx = GPUTILEX;
 constexpr int TILE_DIMy = GPUTILEY;
 constexpr int TILE_DIMz = GPUTILEZ;

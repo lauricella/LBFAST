@@ -14,6 +14,7 @@
 #include "backends/cuda/lbfast_ctx_cuda.h"
 
 #include "backends/common/lbfast_gpu_runtime.h"
+#include "backends/common/lbfast_precision.h"
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,7 +28,7 @@
 
 namespace lbfast_cuda_fields {
 
-typedef float store_t;
+typedef lbfast_store_t store_t;
 constexpr int TILE_DIMx = GPUTILEX;
 constexpr int TILE_DIMy = GPUTILEY;
 constexpr int TILE_DIMz = GPUTILEZ;
@@ -152,6 +153,21 @@ static bool check_desc(const lbfast_ctx_desc *d, char *msg, size_t len)
   if (d->struct_bytes != static_cast<int>(sizeof(lbfast_ctx_desc))) {
     snprintf(msg, len, "the caller's descriptor has %d bytes, the backend's %d", d->struct_bytes,
              static_cast<int>(sizeof(lbfast_ctx_desc)));
+    return false;
+  }
+  if (d->abi_version != LBFAST_ABI_VERSION) {
+    snprintf(msg, len, "the caller was built for version %d of the C interface, the backend for version %d",
+             d->abi_version, LBFAST_ABI_VERSION);
+    return false;
+  }
+  if (d->real_bytes != static_cast<int>(sizeof(lbfast_real_t))) {
+    snprintf(msg, len, "the caller computes with %d-byte reals, the backend with %d-byte reals", d->real_bytes,
+             static_cast<int>(sizeof(lbfast_real_t)));
+    return false;
+  }
+  if (d->host_elem_bytes != d->elem_bytes) {
+    snprintf(msg, len, "host arrays of %d-byte elements for device fields of %d-byte elements: no conversion "
+             "between them exists so far", d->host_elem_bytes, d->elem_bytes);
     return false;
   }
   const int tile[3] = {TILE_DIMx, TILE_DIMy, TILE_DIMz};
@@ -541,8 +557,8 @@ extern "C" int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismat
       mismatches, "layout check", field);
 }
 
-extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, float omega, float fx, float fy,
-                                    float fz)
+extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, double omega, double fx,
+                                    double fy, double fz)
 {
   Ctx *c = ctx_of(ctx);
   int e = check_field(c, field_in, "lbfast_fused_lb_step (input)", true);
@@ -563,9 +579,8 @@ extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, f
      size of the arithmetic type, not of the storage type of the fields) */
   const int nbytes = lbfast_fused_lb_shared_bytes();
   const int st = lbfast_fused_lb_launch(
-      static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), static_cast<const float *>(c->f[field_in].ptr),
-      static_cast<float *>(c->f[field_out].ptr), static_cast<const float *>(c->f[LBFAST_FIELD_FORCES].ptr), omega, fx,
-      fy, fz, d.nx, d.ny, d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, d.nx / TILE_DIMx, d.ny / TILE_DIMy,
+      static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), c->f[field_in].ptr, c->f[field_out].ptr,
+      c->f[LBFAST_FIELD_FORCES].ptr, static_cast<int>(sizeof(store_t)), omega, fx, fy, fz, d.nx, d.ny, d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, d.nx / TILE_DIMx, d.ny / TILE_DIMy,
       d.nz / TILE_DIMz, TILE_DIMx, TILE_DIMy, TILE_DIMz, nbytes, reinterpret_cast<intptr_t>(c->stream));
   if (st != 0)
     return fail_rt(static_cast<gpuError_t>(st), "device fields: launch of the fused kernel from field %d to field %d",
@@ -574,8 +589,8 @@ extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, f
   return err == gpuSuccess ? 0 : fail_rt(err, "device fields: synchronization after the fused kernel");
 }
 
-extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, float fx, float fy, float fz,
-                                    float *rhoprint, int64_t rho_bytes, float *velprint, int64_t vel_bytes)
+extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, double fx, double fy, double fz,
+                                    void *rhoprint, int64_t rho_bytes, void *velprint, int64_t vel_bytes)
 {
   Ctx *c = ctx_of(ctx);
   int e = check_field(c, field, "lbfast_print_moments", true);
@@ -592,7 +607,7 @@ extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, 
       static_cast<const float *>(c->f[field].ptr), static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr),
       static_cast<float *>(c->f[LBFAST_FIELD_RHOPRINT].ptr), static_cast<float *>(c->f[LBFAST_FIELD_VELPRINT].ptr),
       d.nxskip, d.nyskip, d.nzskip, d.stepskip, d.nx, d.ny, d.nbuff, d.nxblock, d.nxblock * d.nyblock,
-      moment_update, fx, fy, fz);
+      moment_update, static_cast<float>(fx), static_cast<float>(fy), static_cast<float>(fz));
   const gpuError_t err = gpuGetLastError();
   if (err != gpuSuccess) return fail_rt(err, "device fields: launch of the output kernel on field %d", field);
   /* the downloads wait for the kernel (same stream) and for themselves */
@@ -613,15 +628,18 @@ static int probe_field(Ctx *c, int field, const char *what, int *nfields)
   return 0;
 }
 
-extern "C" int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const int *pos, float *values,
-                                       int8_t *isfluid_values)
+extern "C" int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const int *pos, void *values,
+                                       int value_bytes, int8_t *isfluid_values)
 {
   Ctx *c = ctx_of(ctx);
   int nfields = 0;
   const int e = probe_field(c, field, "lbfast_field_probe_read", &nfields);
   if (e) return e;
   const lbfast_ctx_desc &d = c->d;
-  const int st = lbfast_backend_probe_read(static_cast<const float *>(c->f[field].ptr), nfields,
+  if (value_bytes != d.elem_bytes)
+    return fail(gpuErrorInvalidValue, "device fields: probe read of field %d into %d-byte values (the field has "
+                "%d-byte elements)", field, value_bytes, d.elem_bytes);
+  const int st = lbfast_backend_probe_read(c->f[field].ptr, d.elem_bytes, nfields,
                                            static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), d.nx, d.ny,
                                            d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, npos, pos, values,
                                            isfluid_values, reinterpret_cast<intptr_t>(c->stream));
@@ -629,14 +647,17 @@ extern "C" int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const 
 }
 
 extern "C" int lbfast_field_probe_write(intptr_t ctx, int what, int field, int npos, const int *pos,
-                                        const float *values, const int8_t *isfluid_values)
+                                        const void *values, int value_bytes, const int8_t *isfluid_values)
 {
   Ctx *c = ctx_of(ctx);
   int nfields = 0;
   const int e = probe_field(c, field, "lbfast_field_probe_write", &nfields);
   if (e) return e;
   const lbfast_ctx_desc &d = c->d;
-  const int st = lbfast_backend_probe_write(what, static_cast<float *>(c->f[field].ptr), nfields,
+  if (value_bytes != d.elem_bytes)
+    return fail(gpuErrorInvalidValue, "device fields: probe write of %d-byte values into field %d (the field has "
+                "%d-byte elements)", value_bytes, field, d.elem_bytes);
+  const int st = lbfast_backend_probe_write(what, c->f[field].ptr, d.elem_bytes, nfields,
                                             static_cast<int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), d.nx, d.ny, d.nz,
                                             d.nbuff, d.nxblock, d.nyblock, d.nzblock, npos, pos, values,
                                             isfluid_values, reinterpret_cast<intptr_t>(c->stream));

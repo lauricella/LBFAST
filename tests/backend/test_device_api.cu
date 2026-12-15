@@ -72,6 +72,9 @@ static lbfast_ctx_desc make_desc(int dev)
   d.isf_bytes = 1;
   d.print_bytes = 4;
   d.stream_mode = 1;
+  d.abi_version = LBFAST_ABI_VERSION;
+  d.real_bytes = 4;
+  d.host_elem_bytes = d.elem_bytes;
   return d;
 }
 

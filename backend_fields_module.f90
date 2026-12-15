@@ -53,7 +53,7 @@ module backend_fields
 
 #ifdef LBFAST_CPP_BACKEND
    use iso_c_binding
-   use vars, only: nx,ny,nz,nxblock,nyblock,nzblock,strdb,isf,printdb,lprint, &
+   use vars, only: nx,ny,nz,nxblock,nyblock,nzblock,strdb,db,isf,printdb,lprint, &
     nxskip,nyskip,nzskip,stepskip,hfields_flip,hfields_flop,isfluid,forces
    use vars, only: nhfields,nforces,rhoprint,velprint,fx,fy,fz
    use mpi_template, only: myrank,mydev,nbuff,doerror
@@ -105,6 +105,7 @@ contains
    ! Creates the context, with a stream of its own, and the fields; uploads the host state
    subroutine fields_setup()
 
+      integer(c_int) :: real_bytes_be,store_bytes_be,abi_be
       type(lbfast_ctx_desc) :: desc
       integer(c_int) :: istat,ids(lbfast_nfields)
       integer :: codes(3),cmin(3),cmax(3),n,ierr
@@ -162,6 +163,18 @@ contains
        lbfast_field_forces,lbfast_field_rhoprint,lbfast_field_velprint]))call doerror(6, &
        'ERROR: the field identifiers of the C++ backend differ from those of backend_interface_module.f90')
 
+      ! the kinds of the backend and the version of its C interface against those of this host:
+      ! arithmetic db, storage strdb (the device fields), interface lbfast_abi_version
+      istat=lbfast_backend_precision(real_bytes_be,store_bytes_be,abi_be)
+      if(istat/=0)call fail_status('lbfast_backend_precision',istat)
+      if(real_bytes_be/=db .or. store_bytes_be/=strdb .or. abi_be/=lbfast_abi_version)then
+         write(msg,'(3a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)')'ERROR: LBFAST_BACKEND=',lbfast_cpp_name, &
+          ': the backend computes with ',real_bytes_be,'-byte reals and stores ',store_bytes_be, &
+          '-byte reals (C interface version ',abi_be,'), this host with db = ',db,' and strdb = ', &
+          strdb,' (C interface version ',lbfast_abi_version
+         call doerror(6,trim(msg)//'): build the host and the backend with the same defines.h')
+      endif
+
       desc%struct_bytes=int(c_sizeof(desc),c_int)
       desc%device=mydev
       desc%nx=nx
@@ -189,6 +202,9 @@ contains
       ! output kernel, the transfers and the halo exchange run on it, each function waiting for it
       ! (and the fused step for the whole device) before it returns
       desc%stream_mode=1
+      desc%abi_version=lbfast_abi_version
+      desc%real_bytes=int(db,c_int)
+      desc%host_elem_bytes=int(storage_size(hfields_flip)/8,c_int)
       desc%stream=0
       istat=lbfast_ctx_create(desc,ctx)
       if(istat/=0)call fail_status('lbfast_ctx_create',istat)
@@ -338,8 +354,8 @@ contains
       logical, intent(in) :: lupd
       integer(c_int) :: istat
       if(.not. lsetup)call doerror(6,'ERROR: fields_print before fields_setup')
-      istat=lbfast_print_moments(ctx,int(field,c_int),merge(1_c_int,0_c_int,lupd),real(fx,c_float), &
-       real(fy,c_float),real(fz,c_float),rhoprint,nbytes_p(size(rhoprint,kind=c_int64_t)),velprint, &
+      istat=lbfast_print_moments(ctx,int(field,c_int),merge(1_c_int,0_c_int,lupd),real(fx,c_double), &
+       real(fy,c_double),real(fz,c_double),rhoprint,nbytes_p(size(rhoprint,kind=c_int64_t)),velprint, &
        nbytes_p(size(velprint,kind=c_int64_t)))
       if(istat/=0)call fail_status('lbfast_print_moments',istat)
    end subroutine fields_print

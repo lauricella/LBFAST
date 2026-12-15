@@ -32,7 +32,7 @@ module backend_driver
    ! named by identifier; scalars are passed by value. No device address of a field reaches the
    ! Fortran code but in the interface probe.
    use backend_interface, only: lbfast_cpp_name,lbfast_cpp_label,lbfast_cpp_runtime, &
-    lbfast_backend_versions,lbfast_fused_lb_setup, &
+    lbfast_backend_versions,lbfast_fused_lb_setup,lbfast_fused_lb_shared_size, &
     lbfast_fused_lb_last_pointers,lbfast_fused_lb_last_scalars,lbfast_fused_lb_step, &
     lbfast_backend_status_text,lbfast_ctx_synchronize,lbfast_field_info,lbfast_field_device_address, &
     lbfast_field_probe_read,lbfast_field_probe_write,lbfast_field_hfields_flip,lbfast_field_hfields_flop, &
@@ -229,7 +229,8 @@ contains
       logical, save :: lfused_set=.false.
       integer(c_int) :: istat,ierr_cpp,cver,rver,ierr_text
       integer(c_intptr_t), save :: probe_addr(4)
-      real(c_float) :: scalars(4)
+      real(c_double) :: scalars(4)
+      integer(c_int) :: nbytes_be
       logical, save :: lfirst_launch=.true.
       character(len=400) :: cpp_text
 
@@ -244,14 +245,22 @@ contains
          'with a newer '//lbfast_cpp_runtime//' toolkit than the '//lbfast_cpp_runtime//' runtime linked')
         if(pbc_x /= 1 .or. pbc_y /= 1 .or. pbc_z /= 1)call doerror(6,'LBFAST_BACKEND='//lbfast_cpp_name//' is '// &
          'verified only on fully periodic domains (pbc_x = pbc_y = pbc_z = 1); use the default backend')
-        istat = lbfast_fused_lb_setup(int(nbytesf,c_int))
+        ! the shared memory of the kernel as the backend computes it (its arithmetic kind) must be the
+        ! one of this host (db)
+        istat = lbfast_fused_lb_shared_size(nbytes_be)
+        if(istat /= 0 .or. nbytes_be /= nbytesf)then
+          write(cpp_text,'(a,i0,a,i0,a)')'ERROR: the fused kernel of the backend needs ',nbytes_be, &
+           ' bytes of shared memory per block, this host computes ',nbytesf,' (10 coefficients in kind db)'
+          call doerror(6,trim(cpp_text))
+        endif
+        istat = lbfast_fused_lb_setup(nbytes_be)
         if(istat /= 0)call doerror(6,'the fused collide-and-stream kernel needs more shared '// &
          'memory per block than this GPU provides')
         lfused_set=.true.
       endif
 
-      ierr_cpp = lbfast_fused_lb_step(fields_ctx(),hfields_in,hfields_out,real(omega,c_float), &
-       real(fx,c_float),real(fy,c_float),real(fz,c_float))
+      ierr_cpp = lbfast_fused_lb_step(fields_ctx(),hfields_in,hfields_out,real(omega,c_double), &
+       real(fx,c_double),real(fy,c_double),real(fz,c_double))
       ! The GPU power is sampled once every stamp_term steps; integrator integrates it over time.
 #if defined(_NVML) && defined(GETPOWER)
       if(mod(step-1,stamp_term).eq.0)then
@@ -272,7 +281,8 @@ contains
         call cuda_cpp_probe_launch(probe_addr)
         istat = lbfast_fused_lb_last_scalars(scalars)
         write(6,'(a,i0,a,4(1x,z8.8))')lbfast_cpp_name//' probe rank ',myrank, &
-         ': scalars received by the launcher (omega, fx, fy, fz; bits)',transfer(scalars,0_c_int32_t,4)
+         ': scalars received by the launcher (omega, fx, fy, fz; bits)', &
+         transfer(real(scalars,c_float),0_c_int32_t,4)
         call flush(6)
       endif
       lfirst_launch=.false.
@@ -377,9 +387,9 @@ contains
        ': fields of the context on GPU device memory of this rank ',naddr,'/4; device',addr,'; host', &
        hostaddr,'; memory type',mtype,'; device',mdev
       ! 2. reads by the backend against the host copies indexed in Fortran
-      ierr(5)=lbfast_field_probe_read(ctx,fa,nph,posh,va,iva)
-      ierr(6)=lbfast_field_probe_read(ctx,fb,nph,posh,vb,ivb)
-      ierr(7)=lbfast_field_probe_read(ctx,lbfast_field_forces,npf,posf,vf,ivf)
+      ierr(5)=lbfast_field_probe_read(ctx,fa,nph,posh,va,int(storage_size(va)/8,c_int),iva)
+      ierr(6)=lbfast_field_probe_read(ctx,fb,nph,posh,vb,int(storage_size(vb)/8,c_int),ivb)
+      ierr(7)=lbfast_field_probe_read(ctx,lbfast_field_forces,npf,posf,vf,int(storage_size(vf)/8,c_int),ivf)
       nra=0
       nrb=0
       nrf=0
@@ -411,9 +421,9 @@ contains
       allocate(savei,source=isfluid)
       dumf=0.0_c_float
       dumi=0_c_int8_t
-      ierr(8)=lbfast_field_probe_write(ctx,1_c_int,fb,nph,posh,sh,dumi)
-      ierr(9)=lbfast_field_probe_write(ctx,1_c_int,lbfast_field_forces,npf,posf,sf,dumi)
-      ierr(10)=lbfast_field_probe_write(ctx,2_c_int,lbfast_field_forces,nnod,posi,dumf,sisi)
+      ierr(8)=lbfast_field_probe_write(ctx,1_c_int,fb,nph,posh,sh,int(storage_size(sh)/8,c_int),dumi)
+      ierr(9)=lbfast_field_probe_write(ctx,1_c_int,lbfast_field_forces,npf,posf,sf,int(storage_size(sf)/8,c_int),dumi)
+      ierr(10)=lbfast_field_probe_write(ctx,2_c_int,lbfast_field_forces,nnod,posi,dumf,int(storage_size(dumf)/8,c_int),sisi)
       ! the host copies must still hold their values: the writes went to device memory only
       nhost=0
       do m=1,nph
@@ -457,11 +467,11 @@ contains
        ', other elements changed ',nstray,' (whole arrays)'
       ! 4. original values back on the GPU through the backend, then read back by the backend; host
       ! copies: forces and isfluid as before the probe, hfields_flop equal to the GPU
-      ierr(11)=lbfast_field_probe_write(ctx,1_c_int,fb,nph,posh,origb,dumi)
-      ierr(12)=lbfast_field_probe_write(ctx,1_c_int,lbfast_field_forces,npf,posf,origf,dumi)
-      ierr(13)=lbfast_field_probe_write(ctx,2_c_int,lbfast_field_forces,nnod,posi,dumf,origi)
-      ierr(14)=lbfast_field_probe_read(ctx,fb,nph,posh,vb,ivb)
-      ierr(15)=lbfast_field_probe_read(ctx,lbfast_field_forces,npf,posf,vf,ivf)
+      ierr(11)=lbfast_field_probe_write(ctx,1_c_int,fb,nph,posh,origb,int(storage_size(origb)/8,c_int),dumi)
+      ierr(12)=lbfast_field_probe_write(ctx,1_c_int,lbfast_field_forces,npf,posf,origf,int(storage_size(origf)/8,c_int),dumi)
+      ierr(13)=lbfast_field_probe_write(ctx,2_c_int,lbfast_field_forces,nnod,posi,dumf,int(storage_size(dumf)/8,c_int),origi)
+      ierr(14)=lbfast_field_probe_read(ctx,fb,nph,posh,vb,int(storage_size(vb)/8,c_int),ivb)
+      ierr(15)=lbfast_field_probe_read(ctx,lbfast_field_forces,npf,posf,vf,int(storage_size(vf)/8,c_int),ivf)
       nrest=0
       do m=1,nph
         if(same4(vb(m),origb(m)))nrest=nrest+1

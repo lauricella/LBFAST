@@ -77,11 +77,16 @@ module backend_interface
    integer(c_int), parameter :: lbfast_transfer_productive=0
    integer(c_int), parameter :: lbfast_transfer_diagnostic=1
 
+   ! Version of the C interface this host is built for (C: LBFAST_ABI_VERSION); compared with the
+   ! backend's by lbfast_backend_precision and passed in lbfast_ctx_desc%abi_version
+   integer(c_int), parameter :: lbfast_abi_version=2
+
    ! Descriptor of a backend context (C: lbfast_ctx_desc); struct_bytes = c_sizeof(desc)
    type, bind(C) :: lbfast_ctx_desc
       integer(c_int) :: struct_bytes,device,nx,ny,nz,nbuff,nxblock,nyblock,nzblock
       integer(c_int) :: nhfields,nforces,elem_bytes,isf_bytes,print_bytes
       integer(c_int) :: nxskip,nyskip,nzskip,stepskip,stream_mode
+      integer(c_int) :: abi_version,real_bytes,host_elem_bytes
       integer(c_intptr_t) :: stream
    end type lbfast_ctx_desc
 
@@ -179,13 +184,31 @@ module backend_interface
          integer(c_int) :: ierr
       end function lbfast_fused_lb_setup
 
-      function lbfast_fused_lb_launch(isfluid,hfields_in,hfields_out,forces,omega,fx,fy,fz, &
+      ! the kinds of the backend (bytes of an arithmetic and of a stored real) and the version of its
+      ! C interface
+      function lbfast_backend_precision(real_bytes,store_bytes,abi_version) &
+       bind(C,name='lbfast_backend_precision') result(ierr)
+         import :: c_int
+         integer(c_int) :: real_bytes,store_bytes,abi_version
+         integer(c_int) :: ierr
+      end function lbfast_backend_precision
+
+      ! dynamic shared memory of the fused kernel, as the backend computes it
+      function lbfast_fused_lb_shared_size(nbytes_shared) bind(C,name='lbfast_fused_lb_shared_size') &
+       result(ierr)
+         import :: c_int
+         integer(c_int) :: nbytes_shared
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_shared_size
+
+      function lbfast_fused_lb_launch(isfluid,hfields_in,hfields_out,forces,elem_bytes,omega,fx,fy,fz, &
        nx,ny,nz,nbuff,nxblock,nyblock,nzblock,gridx,gridy,gridz,blockx,blocky,blockz, &
        nbytes_shared,stream) bind(C,name='lbfast_fused_lb_launch') result(ierr)
-         import :: c_int,c_float,c_intptr_t
+         import :: c_int,c_double,c_intptr_t
          type(*), dimension(*), intent(in) :: isfluid,hfields_in,forces
          type(*), dimension(*) :: hfields_out
-         real(c_float), value :: omega,fx,fy,fz
+         integer(c_int), value :: elem_bytes
+         real(c_double), value :: omega,fx,fy,fz
          integer(c_int), value :: nx,ny,nz,nbuff,nxblock,nyblock,nzblock
          integer(c_int), value :: gridx,gridy,gridz,blockx,blocky,blockz,nbytes_shared
          integer(c_intptr_t), value :: stream
@@ -201,8 +224,8 @@ module backend_interface
 
       function lbfast_fused_lb_last_scalars(scalars) bind(C,name='lbfast_fused_lb_last_scalars') &
        result(ierr)
-         import :: c_int,c_float
-         real(c_float), dimension(4) :: scalars
+         import :: c_int,c_double
+         real(c_double), dimension(4) :: scalars
          integer(c_int) :: ierr
       end function lbfast_fused_lb_last_scalars
 
@@ -215,27 +238,27 @@ module backend_interface
          integer(c_int) :: ierr
       end function lbfast_backend_pointer_info
 
-      function lbfast_backend_probe_read(field,nfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
+      function lbfast_backend_probe_read(field,elem_bytes,nfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
        nzblock,npos,pos,values,isfluid_values,stream) bind(C,name='lbfast_backend_probe_read') &
        result(ierr)
-         import :: c_int,c_int8_t,c_float,c_intptr_t
+         import :: c_int,c_int8_t,c_intptr_t
          type(*), dimension(*), intent(in) :: field,isfluid
-         integer(c_int), value :: nfields,nx,ny,nz,nbuff,nxblock,nyblock,nzblock,npos
+         integer(c_int), value :: elem_bytes,nfields,nx,ny,nz,nbuff,nxblock,nyblock,nzblock,npos
          integer(c_int), dimension(*), intent(in) :: pos
-         real(c_float), dimension(*) :: values
+         type(*), dimension(*) :: values
          integer(c_int8_t), dimension(*) :: isfluid_values
          integer(c_intptr_t), value :: stream
          integer(c_int) :: ierr
       end function lbfast_backend_probe_read
 
-      function lbfast_backend_probe_write(what,field,nfields,isfluid,nx,ny,nz,nbuff,nxblock,nyblock, &
-       nzblock,npos,pos,values,isfluid_values,stream) bind(C,name='lbfast_backend_probe_write') &
+      function lbfast_backend_probe_write(what,field,elem_bytes,nfields,isfluid,nx,ny,nz,nbuff,nxblock, &
+       nyblock,nzblock,npos,pos,values,isfluid_values,stream) bind(C,name='lbfast_backend_probe_write') &
        result(ierr)
-         import :: c_int,c_int8_t,c_float,c_intptr_t
+         import :: c_int,c_int8_t,c_intptr_t
          type(*), dimension(*) :: field,isfluid
-         integer(c_int), value :: what,nfields,nx,ny,nz,nbuff,nxblock,nyblock,nzblock,npos
+         integer(c_int), value :: what,elem_bytes,nfields,nx,ny,nz,nbuff,nxblock,nyblock,nzblock,npos
          integer(c_int), dimension(*), intent(in) :: pos
-         real(c_float), dimension(*), intent(in) :: values
+         type(*), dimension(*), intent(in) :: values
          integer(c_int8_t), dimension(*), intent(in) :: isfluid_values
          integer(c_intptr_t), value :: stream
          integer(c_int) :: ierr
@@ -444,20 +467,20 @@ module backend_interface
       ! one step of the fused kernel on the fields of the context, by identifier
       function lbfast_fused_lb_step(ctx,field_in,field_out,omega,fx,fy,fz) bind(C,name='lbfast_fused_lb_step') &
        result(ierr)
-         import :: c_int,c_intptr_t,c_float
+         import :: c_int,c_intptr_t,c_double
          integer(c_intptr_t), value :: ctx
          integer(c_int), value :: field_in,field_out
-         real(c_float), value :: omega,fx,fy,fz
+         real(c_double), value :: omega,fx,fy,fz
          integer(c_int) :: ierr
       end function lbfast_fused_lb_step
 
       ! the output arrays from a buffer of the moments, computed on the GPU and downloaded
       function lbfast_print_moments(ctx,field,moment_update,fx,fy,fz,rhoprint,rho_bytes,velprint,vel_bytes) &
        bind(C,name='lbfast_print_moments') result(ierr)
-         import :: c_int,c_intptr_t,c_float,c_int64_t
+         import :: c_int,c_intptr_t,c_double,c_int64_t
          integer(c_intptr_t), value :: ctx
          integer(c_int), value :: field,moment_update
-         real(c_float), value :: fx,fy,fz
+         real(c_double), value :: fx,fy,fz
          type(*), dimension(*) :: rhoprint,velprint
          integer(c_int64_t), value :: rho_bytes,vel_bytes
          integer(c_int) :: ierr
@@ -521,24 +544,24 @@ module backend_interface
          integer(c_int) :: ierr
       end function lbfast_field_fill
 
-      function lbfast_field_probe_read(ctx,field,npos,pos,values,isfluid_values) &
+      function lbfast_field_probe_read(ctx,field,npos,pos,values,value_bytes,isfluid_values) &
        bind(C,name='lbfast_field_probe_read') result(ierr)
-         import :: c_int,c_intptr_t,c_float,c_int8_t
+         import :: c_int,c_intptr_t,c_int8_t
          integer(c_intptr_t), value :: ctx
-         integer(c_int), value :: field,npos
+         integer(c_int), value :: field,npos,value_bytes
          integer(c_int), dimension(*), intent(in) :: pos
-         real(c_float), dimension(*) :: values
+         type(*), dimension(*) :: values
          integer(c_int8_t), dimension(*) :: isfluid_values
          integer(c_int) :: ierr
       end function lbfast_field_probe_read
 
-      function lbfast_field_probe_write(ctx,what,field,npos,pos,values,isfluid_values) &
+      function lbfast_field_probe_write(ctx,what,field,npos,pos,values,value_bytes,isfluid_values) &
        bind(C,name='lbfast_field_probe_write') result(ierr)
-         import :: c_int,c_intptr_t,c_float,c_int8_t
+         import :: c_int,c_intptr_t,c_int8_t
          integer(c_intptr_t), value :: ctx
-         integer(c_int), value :: what,field,npos
+         integer(c_int), value :: what,field,npos,value_bytes
          integer(c_int), dimension(*), intent(in) :: pos
-         real(c_float), dimension(*), intent(in) :: values
+         type(*), dimension(*), intent(in) :: values
          integer(c_int8_t), dimension(*), intent(in) :: isfluid_values
          integer(c_int) :: ierr
       end function lbfast_field_probe_write
