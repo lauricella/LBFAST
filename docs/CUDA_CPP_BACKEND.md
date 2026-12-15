@@ -30,7 +30,10 @@ single precision, selected with a build option:
    Fortran, no CUDA Fortran source is compiled, the executable links the static
    CUDA runtime, and the host code builds with nvfortran without `-acc` and
    `-cuda` or with gfortran
-   ([Build without CUDA Fortran](#build-without-cuda-fortran)).
+   ([Build without CUDA Fortran](#build-without-cuda-fortran));
+6. the HIP backend: the same sources compiled for AMD GPUs through HIP, an
+   experimental backend qualified on AMD MI250X GPUs for the scope below
+   ([HIP backend](#hip-backend)).
 
 The default build still uses CUDA Fortran and is unchanged.
 
@@ -1521,13 +1524,22 @@ HPC-X did.
 
 ## HIP backend
 
-`LBFAST_BACKEND=hip_cpp` (experimental, 2026-12) builds the same backend sources for AMD GPUs through HIP,
-with the scope of `cuda_cpp` ([Scope](#scope)): D3Q19, single precision, one component without obstacles
-(`FUSED_MOMENTS`), 8 x 8 x 8 tiles, fully periodic domain. The Fortran host is the one of `cuda_cpp`
-(gfortran is the first host compiler of the port), the C interface `backends/lbfast_backend.h` is unchanged.
-CUDA Fortran stays the default backend; `cuda_cpp` is unchanged (below). On AMD the backend is qualified for
-that scope on MI250X GCDs with ROCm 6.3.4, up to 16 GCDs on two nodes (LUMI-G, 2026-12-15:
+`LBFAST_BACKEND=hip_cpp` (experimental, 2026-12; in `development` since 2026-12-15) builds the same backend
+sources for AMD GPUs through HIP, with the scope of `cuda_cpp` ([Scope](#scope)): D3Q19, single precision, one
+component without obstacles (`FUSED_MOMENTS`), 8 x 8 x 8 tiles, fully periodic domain. The Fortran host is the
+one of `cuda_cpp` (gfortran is the first host compiler of the port), the C interface `backends/lbfast_backend.h`
+is unchanged. CUDA Fortran stays the default backend; `cuda_cpp` is unchanged (below). On AMD the backend is
+qualified for that scope on MI250X GCDs with ROCm 6.3.4, up to 16 GCDs on two nodes (LUMI-G, 2026-12-15:
 [Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)); no other AMD configuration is qualified.
+
+| | status (2026-12-15) |
+|---|---|
+| implementation | the four host sources of `backends/cuda/` through `backends/common/lbfast_gpu_runtime.h`, make and CMake, the Fortran host of `cuda_cpp`, the backend identity of the restart file (backend code 2 and the platform bit); any configuration outside the scope is refused at build time (`backends/lbfast_backend_check.h`) or at start-up |
+| compilation for AMD | ROCm 6.3.4 (hipcc, AMD clang 18) with GNU Fortran 14.3 through the Cray wrapper `ftn`, make and CMake (LUMI-G); ROCm 7.2.4 of conda-forge for gfx90a with gfortran 12.2.1, compile and link only (Medooza) |
+| qualification on AMD hardware | MI250X GCDs (gfx90a), ROCm 6.3.4, Cray MPICH 8.1.32, up to 16 GCDs on two nodes: unit tests, device mapping, GPU-aware MPI, decompositions, split restarts on one node, Taylor-Green; performance measured without a threshold ([Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)) |
+| HIP on NVIDIA (`LBFAST_HIP_PLATFORM=nvidia`) | a verification build, not a platform for production runs: on the A30 its device code is the SASS of `cuda_cpp` compiled by the same nvcc, and its results are those of `cuda_cpp` except the backend word of the restart file ([Verification](#verification-2026-12-09-medooza-no-amd-gpu), [Verification of the integration](#verification-of-the-integration-on-nvidia-2026-12-15-medooza)) |
+| supported | D3Q19, one component, `PRC 4` without `MIXEDPRC`, `FUSED_MOMENTS`, 8x8x8 tiles, a fully periodic domain without solid nodes, the analytic and `lreadinit` initial conditions, output, exact restart within one build and platform, the GPU-aware MPI halo exchange |
+| not supported, or not qualified (later phases) | two components, walls, open faces, obstacles, `MULTIHIT`, other precisions (FP64 needs 80,000 B of shared memory per block), other lattices, `STRPRC 2`; other ROCm versions, other AMD GPUs, more than two nodes, split restarts over several nodes; no AMD-specific optimisation (the shared-memory layout and the tiles are those of `cuda_cpp`) |
 
 ### One source for CUDA and HIP
 
@@ -1636,6 +1648,30 @@ in the notes repository (`hip_cpp_2026-12/lumi_2026-12-15/REPORT.md` of LBFAST_a
 Not verified on AMD: other ROCm versions (ROCm 7 and the programming environment paired with it),
 `PrgEnv-cray`, more than two nodes, split restart runs on more than one node, other cases than Taylor-Green,
 other AMD GPUs than the MI250X, the achievable bandwidth of the HBM.
+
+### Verification of the integration on NVIDIA (2026-12-15, Medooza)
+
+The commits made on LUMI after `fe8821b` (two build fixes for the LUMI toolchain, under the AMD-only condition
+`LBFAST_HIP_CPP && !LBFAST_HIP_NVIDIA` or for the Cray wrapper only; the changed common unit tests and the
+supplementary test of `tests/backend/amd/`; the restart line of AMD; documentation) were verified on the A30
+GPUs of Medooza before the merge into `development`, on the candidate `3a0893d`, against the published
+`06517bc` and against `fe8821b` (jobs hm_M1-hm_M8; the scripts, logs and the analysis are in the notes
+repository, `hip_merge_2026-12/REPORT.md` of LBFAST_ai). Toolchains: nvfortran 24.3 with HPC-X and nvcc 12.3;
+gfortran 12.2.1 with Open MPI 4.1.6; HIP for NVIDIA with nvcc 12.9 and the HIP 7.2.4 headers.
+
+| | result |
+|---|---|
+| build commands | `make -n` of `nvfortran-mpi` and `gfortran-mpi` for every backend, and the CMake compile commands, flags and link lines, identical to `fe8821b`: `-fallow-argument-mismatch` is added only with the Cray wrapper |
+| compiled code | each build made from `fe8821b` and from the candidate in the same directory: SASS, registers (40 in the fused kernel, no local memory), shared memory and host disassembly of every object identical, except `mpi_module.o` and `print_module.o`, which differ only in the source line numbers passed to the Fortran runtime (+8 after line 559, +11 after line 2824: the lines under the AMD-only condition); the preprocessed sources are identical once line markers and comments are removed. The SASS of the four backend objects is that of `06517bc`, and that of HIP for NVIDIA equals that of `cuda_cpp` compiled by the same nvcc. On AMD (ROCm 7.2.4, compile only) only these two objects change, by the two AMD-only commits |
+| outputs | Taylor-Green `64^3` with a body force, 1 rank, 1x1x2 and 2x2x1: `cuda_fortran` and `cuda_cpp` (nvfortran and gfortran hosts) byte-identical to `06517bc`; HIP for NVIDIA byte-identical to `fe8821b` and, but for the backend word of the restart file, to `cuda_cpp` of the same nvcc; CMake = make; the decompositions identical to one rank; probes PASS. `compile.sh` (the 24 configurations of the default backend) byte-identical to `06517bc` on the benchmark decks, `compile_cmake.sh` = `compile.sh`; smoke suite 8/8; full suite at 1, 2 and 4 ranks PASS with every metric identical to `06517bc`; obstacle decomposition, checkpoints of `06517bc` and of the candidate continued by both (Laplace FP64, Taylor-Green `cuda_fortran` and `cuda_cpp`, face walls), `MALLOC_PERTURB_` and the qualified face-wall wetting decks: identical |
+| unit tests | `cuda` and `hip-nvidia`: device 20/20 (23/23 with HIP), fields 23/23, halo 28/28; under `compute-sanitizer` no leak and only the out-of-memory errors that the tests provoke; the warm-up keeps 0 B of device memory with the CUDA runtime; impossible allocation: n 848, 1.018 x the 25.3 GB of an A30, status 2 (`cudaErrorMemoryAllocation`), no pending error, the next allocation works; built for `hip-amd` without warnings (ROCm 7.2.4) |
+| Taylor-Green `128^3` of the suite (2 ranks) | `cuda_cpp` and HIP for NVIDIA: viscosity error 1.6656341487754966 %, fit RMS 4.829962e-4, the digits of `fe8821b` |
+| restart | files of `06517bc` continued exactly; split runs exact for `cuda_fortran`, `cuda_cpp` (both hosts) and HIP for NVIDIA (1 rank and 2x2x1); refusals across backends, across the platforms of HIP, of reserved and unknown codes and of a reserved bit, with their warm starts, and the readers of `06517bc` on new files: as documented in [`RESTART.md`](RESTART.md); the admission line of HIP for NVIDIA unchanged |
+| GPU-aware MPI oracle, HIP for NVIDIA, 4 ranks | PASS; negative control (Open MPI without its CUDA support): segmentation fault, no PASS, no core file |
+| out of the scope | HIP for NVIDIA and for AMD: D3Q27, D3Q15, FP64, `MIXEDPRC`, two components and `INTERNAL_OBSTACLES` stop the build; a run that is not fully periodic stops at start-up |
+| performance (one and two A30s, Taylor-Green `256^3`, 6 alternated rounds) | step, fused kernel, halo phases and device memory of the candidate against `06517bc` (`cuda_fortran`, `cuda_cpp`) and of HIP for NVIDIA against `cuda_cpp` of the same nvcc: every difference within the spread of the measurements (at most 0.9 %); device memory identical. The 64 cores of the node were busy with processes of another user during the measurements: the comparisons are paired, the absolute times indicative |
+
+CUDA Fortran stays the default backend of make and CMake.
 
 ## Limitations
 
