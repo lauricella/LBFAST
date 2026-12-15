@@ -99,6 +99,9 @@ def run_command(command: Sequence[str], cwd: Path) -> None:
 def build_solver(root: Path, defines: Path, gpu_cc: str, target: str, config=None) -> None:
     configure_defines(defines, config)
     run_command(["make", "clean"], root)
+    stale = root / "main.x"
+    if stale.exists():
+        stale.unlink()   # make clean keeps main.x: a refused build must not leave one to run
     run_command(["make", target, f"GPUCC={gpu_cc}"] +
                 (suite_config.make_arguments(config) if config is not None else []), root)
 

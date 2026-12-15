@@ -104,10 +104,12 @@ subset; selected cases are always executed again.
 (`tests/suite_config.py`, described in [SMOKE_TEST_SUITE.md](SMOKE_TEST_SUITE.md)) are passed to the
 drivers that accept them: so far `run_taylorgreen_validation.py`. With a configuration other than the
 default the other drivers, which build their own fixed configuration, are reported as `SKIP` with the
-reason; without the options every driver runs as before.
+reason; a configuration the backend does not support is checked as a refusal (`REFUSED`: the driver's build stops
+with the expected message), as in the smoke suite; without the options every driver runs as before.
 
 ```bash
-python3 tests/run_full_validation.py --case taylor_green --backend cuda_cpp --lattice 27 --prc 4
+python3 tests/run_full_validation.py --case taylor_green --backend cuda_cpp --lattice 27 --highorder off \
+    --prc 4
 ```
 
 ## Outputs and source restoration

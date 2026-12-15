@@ -179,7 +179,7 @@ suite through `tests/suite_config.py`, change the configuration of every selecte
 |---|---|
 | `--backend cuda_fortran\|cuda_cpp\|hip_cpp` | `LBFAST_BACKEND` passed to make |
 | `--make-var NAME=VALUE` (repeatable) | further make variables, for instance `HIPCC=hipcc HIP_OFFLOAD_ARCH=gfx90a` |
-| `--lattice 15\|19\|27` | `LATTICE`; `HIGHORDER` is then off unless `--highorder on` |
+| `--lattice 15\|19\|27` | `LATTICE`; with 15 or 19 `HIGHORDER` is off unless `--highorder on` (refused by `vars_module.f90`); with 27 it stays on, the suite's default, unless `--highorder off` |
 | `--highorder on\|off` | `HIGHORDER` |
 | `--prc 4\|8`, `--strprc 2\|4\|8` | `PRC` and `STRPRC`; `MIXEDPRC` is defined when they differ |
 | `--components 1\|2` | only the cases with that number of components |
@@ -209,7 +209,7 @@ default configuration only.
 ```bash
 # C++ backend, D3Q19, single precision: Taylor-Green and the oracle pass, the other cases are refused
 python3 tests/run_smoke_tests.py --backend cuda_cpp --lattice 19 --prc 4
-python3 tests/run_smoke_tests.py --backend cuda_cpp --lattice 27 --prc 4 --components 1 \
+python3 tests/run_smoke_tests.py --backend cuda_cpp --lattice 27 --highorder off --prc 4 --components 1 \
     --make-target nvfortran-mpi --mpi-procs 2 --decomposition 1 1 2
 ```
 

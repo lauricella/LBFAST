@@ -17,6 +17,8 @@ import suite_config
 CONFIGURABLE = ("taylor_green",)
 COMPONENTS = {"laplace_csf": 2, "capillary_wave": 2, "lamb_oscillation": 2, "taylor_green": 1,
               "poiseuille_force": 1}
+# INTERNAL_OBSTACLES in the driver's build (POISEUILLE defines it), for suite_config.expected_refusal
+OBSTACLES = {"poiseuille_force": True}
 
 def read_one_row(path):
     with path.open(newline="") as stream:
@@ -231,11 +233,22 @@ def main():
                     raise RuntimeError("the driver {} does not take the configuration options yet"
                                        .format(driver))
                 code = run_driver(command, root, driver_log)
+                refusal = suite_config.expected_refusal(config, COMPONENTS[name],
+                                                        OBSTACLES.get(name, False))
+                if refusal is not None:
+                    # a configuration the backend does not support: the driver's build must stop
+                    # with the expected message (the driver prints the make output to its log)
+                    detail = suite_config.check_build_refusal(
+                        code, binary.exists(), driver_log.read_text(errors="replace"), refusal[1])
+                    status = "REFUSED"
+                    raise StopIteration
                 if code:
                     raise RuntimeError("driver exited with status {}; see {}".format(
                         code, driver_log))
                 metric, tolerance, detail = checker(case_output)
                 status = "PASS"
+            except StopIteration:
+                pass
             except Exception as error:
                 detail = str(error)
                 if status != "SKIP":
@@ -252,7 +265,8 @@ def main():
                 "detail": detail,
             })
             write_results(output / "full_validation_results.csv", results)
-            print("{:<5} {:<20} {}".format(status, name, detail), flush=True)
+            print("{:<7} {:<20} {}".format(status, name, detail) if status == "REFUSED" else
+                  "{:<5} {:<20} {}".format(status, name, detail), flush=True)
             if status == "FAIL" and args.fail_fast:
                 break
     finally:
@@ -264,10 +278,12 @@ def main():
         write_results(output / "full_validation_results.csv", results)
 
     passed = sum(result["status"] == "PASS" for result in results)
+    refused = sum(result["status"] == "REFUSED" for result in results)
     skipped = sum(result["status"] == "SKIP" for result in results)
-    failed = len(results) - passed - skipped
-    print("\n{} passed, {} failed{}".format(passed, failed,
-                                           ", {} skipped".format(skipped) if skipped else ""))
+    failed = len(results) - passed - refused - skipped
+    print("\n{} passed, {} failed{}{}".format(
+        passed, failed, ", {} refused as expected".format(refused) if refused else "",
+        ", {} skipped".format(skipped) if skipped else ""))
     print("results={}".format(output / "full_validation_results.csv"))
     raise SystemExit(0 if failed == 0 and len(results) == len(selected) else 1)
 
