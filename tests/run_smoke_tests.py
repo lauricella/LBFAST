@@ -391,6 +391,8 @@ def oracle_scope(config):
     """Why the oracle does not apply to a configuration (None when it does): one component with
     FUSED_MOMENTS, D3Q15/D3Q19/D3Q27 without HIGHORDER, PRC 4 and STRPRC 4 (its a priori bound is
     that of a single-precision kernel)."""
+    if not (Path(__file__).resolve().parent / "fused_step_oracle.py").exists():
+        return "tests/fused_step_oracle.py is not part of this revision"
     if config["highorder"]:
         return "HIGHORDER (the oracle models the second-order kernel)"
     if config["prc"] != "4" or config["strprc"] != "4":
@@ -618,7 +620,7 @@ def run_build_check(root, tests, output, original, args):
     start = time.monotonic()
     status, detail = "FAIL", ""
     if shutil.which("cmake") is None:
-        status, detail = "SKIP", "cmake not found"
+        status, detail = suite_config.NOT_RUN, "cmake not found"
     else:
         sys.path.insert(0, str(tests))
         import check_build_systems
@@ -693,16 +695,17 @@ def main():
                 local_input.write_text(set_input(local_input.read_text(), lwriterestart=".true."))
             if name == ORACLE_CASE[0]:
                 local_input.write_text(set_input(local_input.read_text(), **ORACLE_INPUT))
-            refusal = suite_config.expected_refusal(CONFIG, *TRAITS[name])
+            refusal = suite_config.expected_refusal(CONFIG, *TRAITS[name],
+                                                    lattices=suite_config.cpp_lattices(root))
             try:
                 if name == ORACLE_CASE[0] and scope is not None:
-                    status = "SKIP"
+                    status = suite_config.NOT_RUN
                     raise RuntimeError("outside the scope of the oracle: " + scope)
                 if args.mpi_procs > 1:
                     try:
                         validate_local_tiles(local_input, args.decomposition)
                     except SystemExit as error:
-                        status = "SKIP"
+                        status = suite_config.NOT_RUN
                         raise RuntimeError("grid and decomposition: {}".format(error))
                 defines.write_text(configure(original, macro))
                 if command(["make", "clean"], root):
@@ -746,22 +749,23 @@ def main():
                 pass
             except Exception as error:
                 detail = str(error)
-                if status not in ("SKIP",):
+                if status != suite_config.NOT_RUN:
                     status = "FAIL"
             results.append({"case": name, "status": status,
                             "seconds": "{:.3f}".format(time.monotonic() - start),
                             "metric": "{:.12e}".format(metric) if math.isfinite(metric) else "",
                             "detail": detail})
-            print("{:<7} {:<20} {}".format(status, name, detail) if status == "REFUSED" else
+            print("{:<7} {:<20} {}".format(status, name, detail) if len(status) > 5 else
                   "{:<5} {:<20} {}".format(status, name, detail), flush=True)
         if build_check:
             if CONFIG["changed"] or args.mpi_procs > 1:
-                results.append({"case": BUILD_CHECK[0], "status": "SKIP", "seconds": "0.000",
+                results.append({"case": BUILD_CHECK[0], "status": suite_config.NOT_RUN, "seconds": "0.000",
                                 "metric": "", "detail": "the make/CMake comparison "
                                 "(check_build_systems.py) runs with the default configuration only"})
             else:
                 results.append(run_build_check(root, tests, output, original, args))
-            print("{:<5} {:<20} {}".format(results[-1]["status"], BUILD_CHECK[0],
+            print(("{:<7} {:<20} {}" if len(results[-1]["status"]) > 5 else "{:<5} {:<20} {}").format(
+                results[-1]["status"], BUILD_CHECK[0],
                                              results[-1]["detail"]), flush=True)
     finally:
         defines.write_text(original)
@@ -772,11 +776,11 @@ def main():
 
     passed = sum(result["status"] == "PASS" for result in results)
     refused = sum(result["status"] == "REFUSED" for result in results)
-    skipped = sum(result["status"] == "SKIP" for result in results)
+    skipped = sum(result["status"] == suite_config.NOT_RUN for result in results)
     failed = len(results) - passed - refused - skipped
     print("\n{} passed, {} failed{}{}".format(
         passed, failed, ", {} refused as expected".format(refused) if refused else "",
-        ", {} skipped".format(skipped) if skipped else ""))
+        ", {} not run".format(skipped) if skipped else ""))
     print("results={}".format(output / "smoke_test_results.csv"))
     raise SystemExit(0 if failed == 0 else 1)
 

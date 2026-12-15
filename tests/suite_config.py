@@ -9,10 +9,16 @@ A configuration that a backend does not support is not a numerical failure. For 
 suite expects the refusal (expected_refusal below): the build must stop with the #error of
 backends/lbfast_backend_check.h or of vars_module.f90, or the run must stop at start-up with the
 backend's message, and the case is then reported as REFUSED (the refusal was checked). A build or
-run that goes through where a refusal is expected, or that stops for another reason, is a FAIL.
+run that goes through where a refusal is expected, or that stops for another reason, is a FAIL: the
+expected message must be the text of an #error directive, and no other compiler error may appear in
+the log (check_build_refusal). A case that is not executed (outside the scope of a check, a grid the
+decomposition cannot cut into tiles, a driver without the options) is NOT RUN, with the reason.
 """
 
+import os
 import re
+
+PASS, FAIL, REFUSED, NOT_RUN = "PASS", "FAIL", "REFUSED", "NOT RUN"
 
 BACKENDS = ("cuda_fortran", "cuda_cpp", "hip_cpp")
 CPP_BACKENDS = ("cuda_cpp", "hip_cpp")
@@ -101,7 +107,20 @@ def make_arguments(config):
     return out + config["make_vars"]
 
 
+def cpp_lattices(root):
+    """The lattices the C++ backends of the source tree at root admit, read from the #error text of
+    backends/lbfast_backend_check.h ("supports only LATTICE 19 (D3Q19)" or "supports only LATTICE
+    15, 19 or 27"); None when the header is absent (no C++ backend)."""
+    path = os.path.join(str(root), "backends", "lbfast_backend_check.h")
+    if not os.path.exists(path):
+        return None
+    with open(path) as stream:
+        m = re.search(r"supports only LATTICE ([0-9 ,or]+)", stream.read())
+    return set(re.findall(r"[0-9]+", m.group(1))) if m else None
+
+
 # The texts the refusals must print (prefixes or fragments of the #error lines and messages)
+CPP_LATTICE = "supports only LATTICE"
 HIGHORDER_LATTICE = "HIGHORDER: if the macro HIGHORDER is defined you MUST USE -DLATTICE=27"
 CPP_HIGHORDER = "does not support HIGHORDER"
 CPP_PRECISION = "supports only single precision (PRC 4, noMIXEDPRC)"
@@ -109,18 +128,21 @@ CPP_COMPONENTS = "supports only one-component flows without internal obstacles"
 CPP_SOLID = "supports no solid node (isfluid = 0)"
 
 
-def expected_refusal(config, components, obstacles=False, solid_nodes=False):
+def expected_refusal(config, components, obstacles=False, solid_nodes=False, lattices=None):
     """The refusal a case must meet in this configuration, or None when it is supported.
 
     components: 1 or 2; obstacles: the case builds with INTERNAL_OBSTACLES; solid_nodes: the case
-    has solid nodes (walls) in a build without obstacles. Returns (stage, fragments): stage
-    "build" (no executable, one of the fragments in the build log) or "run" (nonzero status, one of
-    the fragments in the run log)."""
+    has solid nodes (walls) in a build without obstacles; lattices: the lattices the C++ backends of
+    this revision admit (cpp_lattices). Returns (stage, fragments): stage "build" (no executable,
+    one of the fragments in an #error line of the build log) or "run" (nonzero status, one of the
+    fragments in the run log)."""
     if config["highorder"] and config["lattice"] != "27":
         return ("build", [HIGHORDER_LATTICE])
     backend = config["backend"]
     if backend in CPP_BACKENDS:
         build = []
+        if lattices is not None and config["lattice"] not in lattices:
+            build.append(CPP_LATTICE)
         if config["highorder"]:
             build.append(CPP_HIGHORDER)
         if config["prc"] != "4" or config["mixedprc"]:
@@ -134,14 +156,50 @@ def expected_refusal(config, components, obstacles=False, solid_nodes=False):
     return None
 
 
+# Summary lines that compilers and make print after an #error (not diagnostics of their own)
+_SUMMARY = re.compile(r"errors? detected in the compilation|errors? generated|compilation aborted|"
+                      r"^make(\[[0-9]+\])?: \*\*\*", re.I)
+
+
+def _diagnostic_errors(log_text):
+    """The error diagnostics of a build log: compiler lines with 'error' as a diagnostic (nvcc and
+    hipcc 'file(line): error:', gcc and clang 'file:line:col: error:', gfortran 'Error:', nvfortran
+    'NVFORTRAN-S-'/'NVFORTRAN-F-'), not the summary lines of make and of the compilers."""
+    out = []
+    for line in log_text.splitlines():
+        if _SUMMARY.search(line):
+            continue
+        if (re.search(r"(^|[\s:)])error[\s:]", line) or "Error:" in line or
+                re.match(r"\s*NVFORTRAN-[SF]-", line)):
+            out.append(line.strip())
+    return out
+
+
 def check_build_refusal(code, binary_exists, log_text, fragments):
-    """The build of a refused configuration: no executable and one of the fragments in the log.
-    Returns the detail for the report; raises RuntimeError if the refusal is not the expected one."""
-    found = [f for f in fragments if f in log_text]
-    if code == 0 or binary_exists or not found:
-        raise RuntimeError("expected a build refusal ({}): status {}, executable {}, message {}".format(
-            "; ".join(fragments), code, "built" if binary_exists else "absent",
-            "found" if found else "not found"))
+    """The build of a refused configuration: nonzero status, no executable, one of the fragments in
+    the text of an #error diagnostic, and no other error diagnostic in the log (a build that stops
+    for another reason, or whose message is only echoed, is not a refusal). Returns the detail for
+    the report; raises RuntimeError if the refusal is not the expected one."""
+    errors = _diagnostic_errors(log_text)
+    # source lines of #error directives that compilers echo (clang and hipcc print the diagnostic as
+    # 'error: "message"' and the directive on the next line)
+    echoed = [line for line in log_text.splitlines() if "#error" in line]
+    guard, other = [], []
+    for e in errors:
+        m = re.search(r'error: "([^"]+)', e)
+        if "#error" in e or (m and any(m.group(1)[:60] in h for h in echoed)):
+            guard.append(e)
+        else:
+            other.append(e)
+    unexpected = [g for g in guard if not any(f in g for f in fragments)]
+    found = [f for f in fragments if any(f in g for g in guard)]
+    if code == 0 or binary_exists or not found or other or unexpected:
+        bad = (other + unexpected)[:1]
+        raise RuntimeError("expected a build refusal ({}): status {}, executable {}, #error with the "
+                           "message {}, other errors {}, #error with another message {}{}".format(
+                               "; ".join(fragments), code, "built" if binary_exists else "absent",
+                               "found" if found else "not found", len(other), len(unexpected),
+                               (": " + bad[0][:160]) if bad else ""))
     return "build refused as expected: " + found[0]
 
 

@@ -229,12 +229,13 @@ def main():
                     command.extend(["--make-var", item])
             try:
                 if config["changed"] and name not in CONFIGURABLE:
-                    status = "SKIP"
+                    status = suite_config.NOT_RUN
                     raise RuntimeError("the driver {} does not take the configuration options yet"
                                        .format(driver))
                 code = run_driver(command, root, driver_log)
                 refusal = suite_config.expected_refusal(config, COMPONENTS[name],
-                                                        OBSTACLES.get(name, False))
+                                                        OBSTACLES.get(name, False),
+                                                        lattices=suite_config.cpp_lattices(root))
                 if refusal is not None:
                     # a configuration the backend does not support: the driver's build must stop
                     # with the expected message (the driver prints the make output to its log)
@@ -251,7 +252,7 @@ def main():
                 pass
             except Exception as error:
                 detail = str(error)
-                if status != "SKIP":
+                if status != suite_config.NOT_RUN:
                     status = "FAIL"
             results.append({
                 "case": name,
@@ -265,7 +266,7 @@ def main():
                 "detail": detail,
             })
             write_results(output / "full_validation_results.csv", results)
-            print("{:<7} {:<20} {}".format(status, name, detail) if status == "REFUSED" else
+            print("{:<7} {:<20} {}".format(status, name, detail) if len(status) > 5 else
                   "{:<5} {:<20} {}".format(status, name, detail), flush=True)
             if status == "FAIL" and args.fail_fast:
                 break
@@ -279,11 +280,11 @@ def main():
 
     passed = sum(result["status"] == "PASS" for result in results)
     refused = sum(result["status"] == "REFUSED" for result in results)
-    skipped = sum(result["status"] == "SKIP" for result in results)
+    skipped = sum(result["status"] == suite_config.NOT_RUN for result in results)
     failed = len(results) - passed - refused - skipped
     print("\n{} passed, {} failed{}{}".format(
         passed, failed, ", {} refused as expected".format(refused) if refused else "",
-        ", {} skipped".format(skipped) if skipped else ""))
+        ", {} not run".format(skipped) if skipped else ""))
     print("results={}".format(output / "full_validation_results.csv"))
     raise SystemExit(0 if failed == 0 and len(results) == len(selected) else 1)
 
