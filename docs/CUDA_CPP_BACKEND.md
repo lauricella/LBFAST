@@ -1809,7 +1809,10 @@ restart trailer does not record the variant: a file of one kernel is accepted as
 for A and B in these tests but is not guaranteed by construction (it is for C with a force along several axes), so
 a variant that became selectable in production would need its own build bit. On gfx90a (ROCm 7.2.4, compile only)
 the grouped kernels use 90-128 VGPRs (the ten-slot kernel 42), with spills for D3Q27: the barrier split of the
-gather raises the register allocation; to be measured with the ROCm of LUMI before any choice.
+gather raises the register allocation; to be measured with the ROCm of LUMI before any choice. On the A30 in FP32
+(Taylor-Green `256^3`, medians of 6 rounds) the grouped kernel is slower than the ten-slot one, with the same HBM
+traffic: A +6-7 % per step (2 blocks per SM instead of 3: 47-48 registers), A with `LBFAST_FUSED_MIN_BLOCKS 3` (40
+registers) from -1.7 % to +0.7 %, B and C +15-26 % (more instructions and L2 traffic).
 
 ## Limitations
 
