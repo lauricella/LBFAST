@@ -8,8 +8,9 @@ the Fortran code as the host, which runs the time loop, the MPI exchanges and
 the output, and to move the GPU kernels into C++ backends behind a common C
 interface, as OpenMM does with its CUDA, HIP and OpenCL platforms.
 
-This document describes the first steps, for one configuration, D3Q19 in
-single precision, selected with a build option:
+This document describes the first steps, for one family of configurations,
+the second-order kernel in single precision (D3Q19 first, D3Q15 and D3Q27
+since 2026-12-15, [Lattices](#lattices)), selected with a build option:
 
 1. the second-order fused collide-and-stream kernel `fused_LB_kernel` of
    `lb_cuda_fused_module.f90`, ported to CUDA C++;
@@ -41,7 +42,7 @@ The default build still uses CUDA Fortran and is unchanged.
 
 | Item | C++ backend (`LBFAST_BACKEND=cuda_cpp`) |
 |---|---|
-| Lattice | `LATTICE 19` |
+| Lattice | `LATTICE 15`, `19` or `27`, with the second-order kernel; `HIGHORDER` (the high-order D3Q27 kernel) is refused ([Lattices](#lattices)) |
 | Precision | `PRC 4` without `MIXEDPRC` (storage and arithmetic in single precision) |
 | Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`) |
 | Other macros | no `BOUNCE_BACK`, no `SMAGORINSKI` |
@@ -110,18 +111,20 @@ It is off by default: the ranges use the header-only NVTX 3 of the CUDA
 toolkit (and `libdl`), and nothing in the common C interface depends on it.
 
 Configurations outside the [Scope](#scope) stop the build with a message from
-`backends/lbfast_backend_check.h`, which is included both by the CUDA source
-and by `lb_cuda_driver_module.f90`. For example, with the default `defines.h`
-(two components, high-order D3Q27, double precision):
+`backends/lbfast_backend_check.h`, which is included by the sources of
+`backends/cuda/` and by `backend_driver_module.f90`. For example, with the
+default `defines.h` (two components, high-order D3Q27, double precision) the
+first message is
 
 ```text
-#error "LBFAST_BACKEND=cuda_cpp supports only LATTICE 19 (D3Q19) so far; build this
-configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+#error "LBFAST_BACKEND=cuda_cpp does not support HIGHORDER (the high-order D3Q27 kernel) so far,
+only the second-order kernel of D3Q15, D3Q19 and D3Q27; build this configuration with
+LBFAST_BACKEND=cuda_fortran (the default)."
 ```
 
-The other messages cover double and mixed precision, two-component flows and
-internal obstacles, `BOUNCE_BACK` and `SMAGORINSKI`, and tiles other than
-`8 x 8 x 8`. An unknown value of the option stops `make` and the CMake
+The other messages cover a lattice other than 15, 19 and 27, double and mixed
+precision, two-component flows and internal obstacles, `BOUNCE_BACK` and
+`SMAGORINSKI`, and tiles other than `8 x 8 x 8`. An unknown value of the option stops `make` and the CMake
 configuration with `LBFAST_BACKEND must be cuda_fortran (the default) or
 cuda_cpp`.
 
@@ -180,13 +183,19 @@ stages once, as a list of operations (`stage_ops`), and writes them as Fortran
 (`fused2_stages.h`, byte for byte as before) and as C
 (`backends/common/fused2_stages_c.h`, D3Q15, D3Q19 and D3Q27, without
 `BOUNCE_BACK`). The two kernels therefore perform the same operations in the
-same order, with the same parentheses. After a change of the lattice
-definitions or of the generator, run it from the repository root; the
-regenerated files must be committed together:
+same order, with the same parentheses. The weights `p0`, `p1`, ... that the C
+stages name are generated too, from the definitions of `vars_module.f90`
+(`backends/common/lattice_weights_c.h`, the double-precision quotient rounded
+to the arithmetic type of the kernel, as `real(a.d0/b.d0,kind=db)` does); the
+generator checks with exact fractions that they give the moments of a
+second-order lattice. After a change of the lattice definitions or of the
+generator, run it from the repository root; the regenerated files must be
+committed together:
 
 ```bash
 python3 gen_fused2_stages.py
-git diff --stat fused2_stages.h fusedh_stages.h backends/common/fused2_stages_c.h
+git diff --stat fused2_stages.h fusedh_stages.h backends/common/fused2_stages_c.h \
+  backends/common/lattice_weights_c.h
 ```
 
 ## Interface probe
@@ -308,12 +317,28 @@ which contracts multiply-adds as `nvfortran` does:
 ```bash
 make clean
 make nvfortran-mpi GPUCC=80 LBFAST_BACKEND=cuda_cpp NVCC=nvc++ NVCC_ARCH= \
+  CUDA_LIBDIR=$NVHPC_ROOT/cuda/12.3/lib64 LBFAST_CUDART_LIBS= \
+  LBFAST_RELEASE_LINK_OPT="-O3 -cuda -gpu=cuda12.3" \
   LBFAST_NVCC_FLAGS="-std=c++17 -cuda" \
-  LBFAST_NVCC_RELEASE_GPU_OPTS="-gpu=cc80,lineinfo,ptxinfo,maxregcount:64"
+  LBFAST_NVCC_RELEASE_GPU_OPTS="-gpu=cc80,cuda12.3,lineinfo,ptxinfo,maxregcount:64"
 ```
 
 It must give the bits of the default CUDA Fortran build, with fused
-multiply-add on in both. Replace `80` by the compute capability of the GPU.
+multiply-add on in both. Replace `80` by the compute capability of the GPU,
+and `12.3` and `$NVHPC_ROOT/cuda/12.3` by a CUDA version of the HPC SDK and
+its directory. Since the build without CUDA Fortran (step 5) the recipe needs
+three more settings than before: `-gpu=cuda12.3`, because `nvc++` otherwise
+compiles for an older CUDA, which lacks the API of
+`backends/cuda/lbfast_device_cuda.cu`; `-cuda` at the link, because the
+objects of `nvc++ -cuda` call the CUDA support library of the HPC SDK; and
+`LBFAST_CUDART_LIBS=` with `CUDA_LIBDIR`, so that the executable has one CUDA
+runtime, that of `-cuda`, and not also the static runtime that the supported
+build links. With both runtimes in one executable (only `-cuda` added) the
+moments came out wrong (the single-step reference of
+[Lattices](#lattices) fails by five orders of magnitude) and the run aborted
+at exit with a double free in the CUDA runtime (2026-12-15, jobs cp_B2
+1373842 and cp_V2 1373851 of the notes repository); with one runtime the bits
+are those of CUDA Fortran (job cp_B3 1373859).
 
 To compare two executables, run the same deck with `lwriterestart = .true.`
 and `lrestart_full = .true.` and compare the files `output/restart.raw`, which
@@ -332,11 +357,13 @@ the solid mask):
 | same | same | after steps 9 and 10, without and with a body force | 1 | identical | same |
 | same | same | after steps 9 and 10, without body force | `1x1x2` | identical | same |
 | CUDA Fortran (default) and C++ compiled by `nvc++` | Taylor-Green `128^3` | after steps 1 and 2, and after steps 9 and 10, without body force | 1 | identical | 1371573, 1371590 |
+| CUDA Fortran and C++ (`nvcc`), both without fused multiply-add, D3Q15, D3Q19, D3Q27 | Taylor-Green `64^3` with a body force | after steps 1-2, 9-10, 199-200; frames and `.dat` files of 200 steps | 1 | identical | cp_V1 1373841 (2026-12-15) |
+| CUDA Fortran (default) and C++ compiled by `nvc++` with the recipe above, D3Q15, D3Q19, D3Q27 | same | same | 1 | identical | cp_B3 1373859 |
 
 The builds of job 1371590 are made with the commands above; jobs 1371572 and
 1371573 obtained the same flags by editing a copy of `lbfast_build.mk` and of
 the `Makefile` rule. Not covered: these builds on two ranks with `nvc++`, with
-a body force with `nvc++`, runs longer than 10 steps, other lattices or
+a body force with `nvc++` before 2026-12-15, runs longer than 200 steps, other
 precisions, CMake builds, other GPUs or compiler versions. The SASS
 instruction counts of [Verification](#verification) come from jobs 1371573
 and 1371577. The restart file does not tell these builds apart from the
@@ -474,6 +501,80 @@ and its scalars arrive by value. The CUDA Fortran kernel of this
 configuration has 47 registers since the moment update moved into it
 (`FUSED_MOMENTS`); [`FUSED_KERNELS.md`](FUSED_KERNELS.md) reports 32 for the
 kernel without it.
+
+## Lattices
+
+Since 2026-12-15 the C++ backends run the second-order kernel of D3Q15, D3Q19
+and D3Q27, selected by `LATTICE` as in the default build; `HIGHORDER` stays
+refused. In the kernel only the gather stages and the weights depend on the
+lattice, and both are generated ([Gather stages](#design)). Every other
+D3Q19-specific assumption was looked for:
+
+| Item | Finding |
+|---|---|
+| weights | three D3Q19 constants written by hand in the kernel; now generated for each lattice from `vars_module.f90` (`backends/common/lattice_weights_c.h`) |
+| directions, collision, forcing | the post-collision coefficients up to second order, the moment update of `FUSED_MOMENTS` and the forcing term do not depend on the lattice, as in `fused_LB_kernel`; the directions appear only in the generated stages |
+| shared memory | the ten coefficients of the tile and of its 488 halo nodes, corners included: unchanged (40,000 B) |
+| halo exchange, packing, unpacking, periodic copies | 26 directions, edges and corners included, for every lattice: unchanged; D3Q15 and D3Q27 read every region of the halo, the corners included (D3Q19 does not read the 8 corners) |
+| halo diagnostics | `LBFAST_CUDA_CPP_HALO_POISON=after` poisoned the corners of the first layer, which D3Q15 and D3Q27 read: now only with D3Q19 (with the old poisoning a D3Q27 run ends with every moment NaN) |
+| fields, probes, output arrays, devices | do not depend on the lattice: the SASS of the other three objects of the backend is the same for the three lattices |
+| restart | the trailer records the lattice; a file of another lattice is refused (`RESTART NOT EXACT: lattice: file 27, this build 19`, exit status 2) and continued as a warm start with `lrestart_exact = .false.`; format and backend codes unchanged |
+| unit tests | do not depend on the lattice (they compile the kernel of the configured lattice and do not launch it) |
+
+**Single-step reference.** `tests/fused_step_oracle.py` checks one time step
+of a restart file written with `lrestart_full = .true.`: from the older buffer
+it computes the step in double precision with explicit populations, periodic
+streaming and the moments of the streamed populations, with the lattice built
+from its definition (not from `vars_module.f90` or the generated stages), and
+compares every value of the newer buffer with it against an a priori bound of
+the rounding error of a single-precision kernel. It is independent of the code
+under test, so it also checks what the CUDA Fortran and C++ kernels share (the
+generator); `--controls` shows how far outside the bound wrong references
+fall. One component with `FUSED_MOMENTS`, second order, single precision, a
+fully periodic box:
+
+```bash
+python3 tests/fused_step_oracle.py output/restart.raw --controls
+```
+
+Verification (NVIDIA A30, nvfortran 24.3 with nvcc 12.3; HIP for NVIDIA with
+nvcc 12.9 and the HIP 7.2.4 headers; gfortran 12.2.1 hosts; Taylor-Green
+`64^3` with a body force unless stated; 2026-12-15, jobs cp_B1 1373838 to
+cp_P1 of the notes repository, `cpp_feature_parity_2026-12/`):
+
+| Comparison | D3Q15, D3Q19, D3Q27 |
+|---|---|
+| build | make and CMake, `cuda_cpp` (nvfortran and gfortran hosts) and HIP for NVIDIA; `hip_cpp` for gfx90a, make and CMake (ROCm 7.2.4 of conda-forge, compile and link only) |
+| D3Q19 against `b938424` | SASS of the four backend objects identical (`cuda_cpp`, HIP for NVIDIA), gfx90a assembly of the kernel identical; restart files, frames and `.dat` files identical |
+| single-step reference after steps 2 and 10 | PASS for every build (CUDA Fortran, `cuda_cpp` make and CMake, gfortran host, HIP for NVIDIA, the verification builds): the largest error is 11-17 % of the bound; wrong references are detected (a dropped direction pair 3e4-2e5 times the bound, the off-diagonal factor 2e4-7e4, omega changed by 1e-4 10-35, an axis weight changed by 1e-4 5-11) |
+| CUDA Fortran against C++, both without fused multiply-add; CUDA Fortran against C++ by `nvc++` | identical bit for bit after 1, 10 and 200 steps |
+| CUDA Fortran against C++ by `nvcc` | differ by the contraction of multiply-adds: after 200 steps at most 1.1e-5 of the scale of a field (about 120-170 units in the last place, in `pxy`; at most 13 in `u` and `v`) |
+| HIP for NVIDIA against `cuda_cpp` of the same `nvcc` | SASS identical; outputs identical but for the backend word of the restart file |
+| uniform flow (`VELUNIFORMV`, `w = 0.04`), 100 steps | every field uniform at every node, without and with a body force; without force `w` and `pzz` within 1.4 units in the last place of the initial state in D3Q15 and D3Q19, 7 and 18 in D3Q27, `p*` below 1e-9; single-step reference PASS |
+| conservation, 200 steps | the sum of `p*` changes by 2.8e-6 to 4.0e-6 of the sum of its magnitudes, momentum without force by 1e-9-8e-9 of the sum of its magnitudes, in CUDA Fortran and C++ alike (rounding); with a body force momentum grows by `n F` per step less 3e-4 to 4e-4 of it, in both backends: the half force added to `u` in the moment update is a fixed fraction of the unit in the last place of `u` within a binade, and round-to-nearest loses that fraction systematically |
+| decompositions 1x1x2, 2x1x1, 2x2x1, 2x2x2 against one rank | restart files and frames identical; the last digit of `log(E/E0)` in one row of `taylorgreen.dat` may differ (the reduction order of the FP64 energy sums), in every backend |
+| restart | split 100 + 100 at one rank and at 2x2x2; a checkpoint of one rank continued at 2x2x2 and one of 2x2x2 continued at 1x1x2; an odd checkpoint (time limit at step 105) continued to steps 199 and 200, with and without `lrestart_full`: exact; across backends and across lattices: refused, warm start with `lrestart_exact = .false.` |
+| probes, halo poisoning before and after the exchange | PASS at 2x2x2; runs with them identical to runs without |
+| unit tests, `compute-sanitizer` | device, fields, halo: 20, 23, 28 checks PASS (one visible GPU); no leak |
+| Taylor-Green `128^3` of the suite (2 ranks) | viscosity error 1.6095 %, 1.6656 %, 1.6523 % (D3Q15, D3Q19, D3Q27), fit RMS 4.830e-4: within the criteria (3 %, 2e-3); `cuda_cpp` and HIP for NVIDIA identical, CUDA Fortran within the contraction |
+| outside the scope | `HIGHORDER`, FP64, `MIXEDPRC`, two components, obstacles, `SMAGORINSKI`, `BOUNCE_BACK`, tiles other than 8x8x8 stop the build for `cuda_cpp`, HIP for NVIDIA and for AMD; a run that is not fully periodic stops at start-up |
+
+On AMD D3Q15 and D3Q27 compile for gfx90a with the resources of D3Q19 (42
+VGPRs, 36 SGPRs, no spill, ROCm 7.2.4) but have not run on an AMD GPU.
+
+Performance on one A30 (Taylor-Green `256^3`, 500 steps, medians of 6 alternated rounds, job cp_P1 1373860;
+the CPUs of the node were busy with processes of another user, so the times are indicative):
+
+| Lattice | step: CUDA Fortran / `cuda_cpp` / HIP for NVIDIA (ms) | fused kernel, Nsight Systems median: CUDA Fortran / `cuda_cpp` (us) | registers: CUDA Fortran / `cuda_cpp` / gfx90a VGPRs |
+|---|---|---|---|
+| D3Q15 | 5.533 / 5.008 / 5.063 | 4749 / 4439 | 47 / 40 / 42 |
+| D3Q19 | 5.119 / 4.559 / 4.513 | 4326 / 4002 | 47 / 40 / 42 |
+| D3Q27 | 6.468 / 5.893 / 5.976 | 5592 / 5251 | 47 / 40 / 42 |
+
+The kernel of D3Q15 costs 1.11 times and that of D3Q27 1.31 times the D3Q19 kernel; the shared memory (40,000 B),
+the registers and the device memory of the fields do not depend on the lattice. HIP for NVIDIA is within 0.2 % of
+`cuda_cpp` compiled by the same `nvcc`.
+
 
 ## Halo exchange of the moments
 
@@ -627,7 +728,7 @@ fused kernel) are kept (optimization 2 below).
 |---|---|---|
 | `LBFAST_CUDA_CPP_HALOS` | `backend` (default and only path); `openacc` is refused | up to step 2, `openacc` selected the OpenACC routines of `mpi_module.f90`, kept in the `cuda_cpp` build to compare the two paths in the same executable; since step 3 the moments are no longer in the OpenACC data region, and the value stops the run at start-up with a message (the OpenACC exchange runs in the default build) |
 | `LBFAST_CUDA_CPP_HALO_PROBE` | `0` (default), `1` | before the time loop, on both buffers: the interior gets values that encode the component and the global node, the halo tiles a sentinel (through diagnostic transfers of the context since step 3); after one exchange every node is checked on the host (interior unchanged, every node of the first halo layer equal to its periodic image, corners included, deeper halo tiles unchanged); up to step 2 both paths ran and had to agree; the state of the run is then restored |
-| `LBFAST_CUDA_CPP_HALO_POISON` | `none` (default), `before`, `after`, `both` | `before`: before every exchange the first halo layer (and the receive buffer) is filled with a NaN pattern, and after it no component may still hold it (completeness); `after`: after every exchange the corners of the first halo layer, the halo-tile nodes beyond it and the buffers are filled with NaN, so that any read of them would change the results (regions not to be read) |
+| `LBFAST_CUDA_CPP_HALO_POISON` | `none` (default), `before`, `after`, `both` | `before`: before every exchange the first halo layer (and the receive buffer) is filled with a NaN pattern, and after it no component may still hold it (completeness); `after`: after every exchange the halo-tile nodes beyond the first layer and the buffers are filled with NaN, and with D3Q19 also the corners of the first layer, so that any read of them would change the results (regions not to be read; D3Q15 and D3Q27 read the corners through the directions `(+-1,+-1,+-1)`, so they are not poisoned with these lattices) |
 | `LBFAST_CUDA_CPP_HALO_ORDER` | `normal` (default), `serial` | the periodic copies run after `MPI_Waitall` instead of before: a control run for the overlap measure |
 
 The values are read once, on every rank, and must be the same on all of them
@@ -799,8 +900,9 @@ address-space qualifiers, built at run time); in-order command queues and
    (the only overlap available today is with the periodic copies).
 5. No exchange of the directions that a velocity set does not read (for
    D3Q19 the 8 corners, whose values do not reach the results, as the
-   poisoning after the exchange shows), after checking every reader of the
-   halo, including the moment update of `FUSED_MOMENTS`.
+   poisoning after the exchange shows; D3Q15 and D3Q27 read all 26: an edge
+   node is reached through the directions `(+-1,+-1,+-1)` too), after checking every reader of the halo, including the moment update
+   of `FUSED_MOMENTS`.
 6. Asynchronous periodic copies: `exchange_hfields_intpbc` would only enqueue
    the copies, so that the host enters `MPI_Waitall` while the GPU runs them,
    and the wait for them would move after `MPI_Waitall`, with the one for the
@@ -1525,12 +1627,14 @@ HPC-X did.
 ## HIP backend
 
 `LBFAST_BACKEND=hip_cpp` (experimental, 2026-12; in `development` since 2026-12-15) builds the same backend
-sources for AMD GPUs through HIP, with the scope of `cuda_cpp` ([Scope](#scope)): D3Q19, single precision, one
-component without obstacles (`FUSED_MOMENTS`), 8 x 8 x 8 tiles, fully periodic domain. The Fortran host is the
+sources for AMD GPUs through HIP, with the scope of `cuda_cpp` ([Scope](#scope)): D3Q15, D3Q19 and D3Q27 with the
+second-order kernel, single precision, one component without obstacles (`FUSED_MOMENTS`), 8 x 8 x 8 tiles, fully
+periodic domain. The Fortran host is the
 one of `cuda_cpp` (gfortran is the first host compiler of the port), the C interface `backends/lbfast_backend.h`
 is unchanged. CUDA Fortran stays the default backend; `cuda_cpp` is unchanged (below). On AMD the backend is
-qualified for that scope on MI250X GCDs with ROCm 6.3.4, up to 16 GCDs on two nodes (LUMI-G, 2026-12-15:
-[Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)); no other AMD configuration is qualified.
+qualified for D3Q19 in that scope on MI250X GCDs with ROCm 6.3.4, up to 16 GCDs on two nodes (LUMI-G, 2026-12-15:
+[Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)); D3Q15 and D3Q27 are compiled for gfx90a and verified on
+NVIDIA ([Lattices](#lattices)) but have not run on an AMD GPU; no other AMD configuration is qualified.
 
 | | status (2026-12-15) |
 |---|---|
@@ -1538,8 +1642,8 @@ qualified for that scope on MI250X GCDs with ROCm 6.3.4, up to 16 GCDs on two no
 | compilation for AMD | ROCm 6.3.4 (hipcc, AMD clang 18) with GNU Fortran 14.3 through the Cray wrapper `ftn`, make and CMake (LUMI-G); ROCm 7.2.4 of conda-forge for gfx90a with gfortran 12.2.1, compile and link only (Medooza) |
 | qualification on AMD hardware | MI250X GCDs (gfx90a), ROCm 6.3.4, Cray MPICH 8.1.32, up to 16 GCDs on two nodes: unit tests, device mapping, GPU-aware MPI, decompositions, split restarts on one node, Taylor-Green; performance measured without a threshold ([Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)) |
 | HIP on NVIDIA (`LBFAST_HIP_PLATFORM=nvidia`) | a verification build, not a platform for production runs: on the A30 its device code is the SASS of `cuda_cpp` compiled by the same nvcc, and its results are those of `cuda_cpp` except the backend word of the restart file ([Verification](#verification-2026-12-09-medooza-no-amd-gpu), [Verification of the integration](#verification-of-the-integration-on-nvidia-2026-12-15-medooza)) |
-| supported | D3Q19, one component, `PRC 4` without `MIXEDPRC`, `FUSED_MOMENTS`, 8x8x8 tiles, a fully periodic domain without solid nodes, the analytic and `lreadinit` initial conditions, output, exact restart within one build and platform, the GPU-aware MPI halo exchange |
-| not supported, or not qualified (later phases) | two components, walls, open faces, obstacles, `MULTIHIT`, other precisions (FP64 needs 80,000 B of shared memory per block), other lattices, `STRPRC 2`; other ROCm versions, other AMD GPUs, more than two nodes, split restarts over several nodes; no AMD-specific optimisation (the shared-memory layout and the tiles are those of `cuda_cpp`) |
+| supported | D3Q15, D3Q19 and D3Q27 with the second-order kernel (D3Q15 and D3Q27 since 2026-12-15: verified on NVIDIA, compiled for gfx90a, not yet run on AMD), one component, `PRC 4` without `MIXEDPRC`, `FUSED_MOMENTS`, 8x8x8 tiles, a fully periodic domain without solid nodes, the analytic and `lreadinit` initial conditions, output, exact restart within one build and platform, the GPU-aware MPI halo exchange |
+| not supported, or not qualified (later phases) | two components, walls, open faces, obstacles, `MULTIHIT`, other precisions (FP64 needs 80,000 B of shared memory per block), `HIGHORDER`, `STRPRC 2`; other ROCm versions, other AMD GPUs, more than two nodes, split restarts over several nodes; no AMD-specific optimisation (the shared-memory layout and the tiles are those of `cuda_cpp`) |
 
 ### One source for CUDA and HIP
 
