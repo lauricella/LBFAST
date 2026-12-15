@@ -4,8 +4,14 @@
    fused2_stages.h and in the same order. All ten post-collision Hermite coefficients of the
    tile and its halo are in the shared buffer ABUF(i,j,k,slot); stage k adds the contribution
    of coefficient k from every direction pair (l, l+1) to the output moments: ge to those even
-   in the lattice velocity, go to the odd ones. BOUNCE_BACK is not supported. */
+   in the lattice velocity, go to the odd ones. BOUNCE_BACK is not supported. Each stage n is
+   compiled when LBFAST_GATHER_STAGE(n) is true: every stage unless the including kernel
+   defines the macro to gather one group of stages at a time. */
+#ifndef LBFAST_GATHER_STAGE
+#define LBFAST_GATHER_STAGE(n) 1
+#endif
 #if LATTICE == 19
+#if LBFAST_GATHER_STAGE(1)
   /* stage 1 of 10: zeroth-order coefficient */
   o0=p0*ABUF(li,lj,lk,1);
   /* directions l=1 (1,0,0) and l=2 */
@@ -98,7 +104,9 @@
   oxz=oxz-ge;
   ox=ox-go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(2)
   /* stage 2 of 10: first-order coefficient along x */
   /* directions l=1 (1,0,0) and l=2 */
   fa=ABUF(li-1,lj,lk,2);
@@ -152,7 +160,9 @@
   oxz=oxz+ge;
   ox=ox+go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(3)
   /* stage 3 of 10: first-order coefficient along y */
   /* directions l=3 (0,1,0) and l=4 */
   fa=ABUF(li,lj-1,lk,3);
@@ -206,7 +216,9 @@
   oyz=oyz-ge;
   oy=oy+go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(4)
   /* stage 4 of 10: first-order coefficient along z */
   /* directions l=5 (0,0,1) and l=6 */
   fa=ABUF(li,lj,lk-1,4);
@@ -260,7 +272,9 @@
   oxz=oxz-ge;
   ox=ox-go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(5)
   /* stage 5 of 10: second-order coefficient xx */
   /* directions l=1 (1,0,0) and l=2 */
   fa=ABUF(li-1,lj,lk,5);
@@ -314,7 +328,9 @@
   oxz=oxz-ge;
   ox=ox-go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(6)
   /* stage 6 of 10: second-order coefficient yy */
   /* directions l=3 (0,1,0) and l=4 */
   fa=ABUF(li,lj-1,lk,6);
@@ -368,7 +384,9 @@
   oyz=oyz-ge;
   oy=oy+go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(7)
   /* stage 7 of 10: second-order coefficient zz */
   /* directions l=5 (0,0,1) and l=6 */
   fa=ABUF(li,lj,lk-1,7);
@@ -422,7 +440,9 @@
   oxz=oxz-ge;
   ox=ox-go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(8)
   /* stage 8 of 10: second-order coefficient xy */
   /* directions l=7 (1,1,0) and l=8 */
   fa=ABUF(li-1,lj-1,lk,8);
@@ -446,7 +466,9 @@
   oxy=oxy+ge;
   ox=ox-go;
   oy=oy+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(9)
   /* stage 9 of 10: second-order coefficient xz */
   /* directions l=15 (1,0,1) and l=16 */
   fa=ABUF(li-1,lj,lk-1,9);
@@ -470,7 +492,9 @@
   oxz=oxz+ge;
   ox=ox+go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(10)
   /* stage 10 of 10: second-order coefficient yz */
   /* directions l=11 (0,1,1) and l=12 */
   fa=ABUF(li,lj-1,lk-1,10);
@@ -494,8 +518,10 @@
   oyz=oyz+ge;
   oy=oy-go;
   oz=oz+go;
+#endif
 
 #elif LATTICE == 27
+#if LBFAST_GATHER_STAGE(1)
   /* stage 1 of 10: zeroth-order coefficient */
   o0=p0*ABUF(li,lj,lk,1);
   /* directions l=1 (1,0,0) and l=2 */
@@ -648,7 +674,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(2)
   /* stage 2 of 10: first-order coefficient along x */
   /* directions l=1 (1,0,0) and l=2 */
   fa=ABUF(li-1,lj,lk,2);
@@ -762,7 +790,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(3)
   /* stage 3 of 10: first-order coefficient along y */
   /* directions l=3 (0,1,0) and l=4 */
   fa=ABUF(li,lj-1,lk,3);
@@ -876,7 +906,9 @@
   ox=ox-go;
   oy=oy+go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(4)
   /* stage 4 of 10: first-order coefficient along z */
   /* directions l=5 (0,0,1) and l=6 */
   fa=ABUF(li,lj,lk-1,4);
@@ -990,7 +1022,9 @@
   ox=ox-go;
   oy=oy+go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(5)
   /* stage 5 of 10: second-order coefficient xx */
   /* directions l=1 (1,0,0) and l=2 */
   fa=ABUF(li-1,lj,lk,5);
@@ -1104,7 +1138,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(6)
   /* stage 6 of 10: second-order coefficient yy */
   /* directions l=3 (0,1,0) and l=4 */
   fa=ABUF(li,lj-1,lk,6);
@@ -1218,7 +1254,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(7)
   /* stage 7 of 10: second-order coefficient zz */
   /* directions l=5 (0,0,1) and l=6 */
   fa=ABUF(li,lj,lk-1,7);
@@ -1332,7 +1370,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(8)
   /* stage 8 of 10: second-order coefficient xy */
   /* directions l=7 (1,1,0) and l=8 */
   fa=ABUF(li-1,lj-1,lk,8);
@@ -1416,7 +1456,9 @@
   ox=ox-go;
   oy=oy+go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(9)
   /* stage 9 of 10: second-order coefficient xz */
   /* directions l=15 (1,0,1) and l=16 */
   fa=ABUF(li-1,lj,lk-1,9);
@@ -1500,7 +1542,9 @@
   ox=ox-go;
   oy=oy+go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(10)
   /* stage 10 of 10: second-order coefficient yz */
   /* directions l=11 (0,1,1) and l=12 */
   fa=ABUF(li,lj-1,lk-1,10);
@@ -1584,8 +1628,10 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
 #elif LATTICE == 15
+#if LBFAST_GATHER_STAGE(1)
   /* stage 1 of 10: zeroth-order coefficient */
   o0=p0*ABUF(li,lj,lk,1);
   /* directions l=1 (1,0,0) and l=2 */
@@ -1672,7 +1718,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(2)
   /* stage 2 of 10: first-order coefficient along x */
   /* directions l=1 (1,0,0) and l=2 */
   fa=ABUF(li-1,lj,lk,2);
@@ -1742,7 +1790,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(3)
   /* stage 3 of 10: first-order coefficient along y */
   /* directions l=3 (0,1,0) and l=4 */
   fa=ABUF(li,lj-1,lk,3);
@@ -1812,7 +1862,9 @@
   ox=ox-go;
   oy=oy+go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(4)
   /* stage 4 of 10: first-order coefficient along z */
   /* directions l=5 (0,0,1) and l=6 */
   fa=ABUF(li,lj,lk-1,4);
@@ -1882,7 +1934,9 @@
   ox=ox-go;
   oy=oy+go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(5)
   /* stage 5 of 10: second-order coefficient xx */
   /* directions l=1 (1,0,0) and l=2 */
   fa=ABUF(li-1,lj,lk,5);
@@ -1952,7 +2006,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(6)
   /* stage 6 of 10: second-order coefficient yy */
   /* directions l=3 (0,1,0) and l=4 */
   fa=ABUF(li,lj-1,lk,6);
@@ -2022,7 +2078,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(7)
   /* stage 7 of 10: second-order coefficient zz */
   /* directions l=5 (0,0,1) and l=6 */
   fa=ABUF(li,lj,lk-1,7);
@@ -2092,7 +2150,9 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
+#if LBFAST_GATHER_STAGE(8)
   /* stage 8 of 10: second-order coefficient xy */
   /* directions l=7 (1,1,1) and l=8 */
   fa=ABUF(li-1,lj-1,lk-1,8);
@@ -2154,7 +2214,9 @@
   ox=ox-go;
   oy=oy+go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(9)
   /* stage 9 of 10: second-order coefficient xz */
   /* directions l=7 (1,1,1) and l=8 */
   fa=ABUF(li-1,lj-1,lk-1,9);
@@ -2216,7 +2278,9 @@
   ox=ox-go;
   oy=oy+go;
   oz=oz+go;
+#endif
 
+#if LBFAST_GATHER_STAGE(10)
   /* stage 10 of 10: second-order coefficient yz */
   /* directions l=7 (1,1,1) and l=8 */
   fa=ABUF(li-1,lj-1,lk-1,10);
@@ -2278,5 +2342,6 @@
   ox=ox+go;
   oy=oy-go;
   oz=oz-go;
+#endif
 
 #endif

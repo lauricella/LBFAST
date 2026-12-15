@@ -188,11 +188,18 @@ def stages_c(q):
     operations of stage_ops, in the order and with the parentheses of stages(), on the shared
     buffer addressed by the macro ABUF(i,j,k,slot) of the including kernel. The weight names
     (p0, p1, ..., HALF, invcssq) are constants of the kernel in its arithmetic precision.
-    BOUNCE_BACK is not written: the C kernels do not support it yet."""
+    BOUNCE_BACK is not written: the C kernels do not support it yet.
+
+    Each stage n is enclosed in #if LBFAST_GATHER_STAGE(n) ... #endif, so that a kernel can
+    include the file more than once and gather a group of consecutive stages each time (the
+    grouped shared-memory buffer of the branch cpp-fused-grouped-lds); without a definition of
+    LBFAST_GATHER_STAGE every stage is compiled, which is the ten-slot kernel. The operations
+    and their order are those of stage_ops either way."""
     I = " " * 2
     out = []
     for op in stage_ops(q):
         if op[0] == "stage":
+            out.append(f"#if LBFAST_GATHER_STAGE({op[1]})")
             out.append(f"{I}/* stage {op[1]} of 10: {op[2]} */")
         elif op[0] == "init":
             out.append(f"{I}o0={op[1]}*ABUF(li,lj,lk,{op[2]});")
@@ -207,6 +214,7 @@ def stages_c(q):
             for name, sign, term in upd:
                 out.append(f"{I}{name}={name}{sign}{term};")
         else:
+            out.append("#endif")
             out.append("")
     return out
 
@@ -227,7 +235,12 @@ HEADER_C = [
     "   fused2_stages.h and in the same order. All ten post-collision Hermite coefficients of the",
     "   tile and its halo are in the shared buffer ABUF(i,j,k,slot); stage k adds the contribution",
     "   of coefficient k from every direction pair (l, l+1) to the output moments: ge to those even",
-    "   in the lattice velocity, go to the odd ones. BOUNCE_BACK is not supported. */",
+    "   in the lattice velocity, go to the odd ones. BOUNCE_BACK is not supported. Each stage n is",
+    "   compiled when LBFAST_GATHER_STAGE(n) is true: every stage unless the including kernel",
+    "   defines the macro to gather one group of stages at a time. */",
+    "#ifndef LBFAST_GATHER_STAGE",
+    "#define LBFAST_GATHER_STAGE(n) 1",
+    "#endif",
 ]
 
 def lattice_weights(q):
