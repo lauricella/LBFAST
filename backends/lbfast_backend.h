@@ -119,8 +119,9 @@ int lbfast_device_driver_mapped(int *mapped);
 int lbfast_fused_lb_setup(int nbytes_shared);
 
 /* Launches the second-order fused collide-and-stream kernel (fused_LB_kernel of
-   lb_cuda_fused_module.f90, D3Q19, FUSED_MOMENTS) on the grid (gridx,gridy,gridz) of blocks
-   (blockx,blocky,blockz), which must be one block of TILE_DIMx x TILE_DIMy x TILE_DIMz threads per
+   lb_cuda_fused_module.f90, D3Q15, D3Q19 or D3Q27 as LATTICE selects, FUSED_MOMENTS) on the grid
+   (gridx,gridy,gridz) of blocks (blockx,blocky,blockz), which must be one block of
+   TILE_DIMx x TILE_DIMy x TILE_DIMz threads per
    interior tile: reads hfields_in (halo included), isfluid and, at the nodes that are not fluid,
    forces, and writes the interior of hfields_out. Returns the launch status (cudaGetLastError). */
 int lbfast_fused_lb_launch(const int8_t *isfluid, const float *hfields_in, float *hfields_out,

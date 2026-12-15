@@ -62,9 +62,10 @@
 !       before: before every exchange the first halo layer (and the receive buffer) is filled with
 !       a NaN pattern, which the exchange must overwrite completely (counted
 !       after every exchange: completeness of the exchange);
-!       after: after every exchange the corner nodes of the first halo layer, the deeper halo tiles
-!       and the two buffers are filled with another NaN pattern: regions that
-!       nothing should read before they are written again (any read changes the results)
+!       after: after every exchange the deeper halo tiles and the two buffers are filled with
+!       another NaN pattern: regions that nothing should read before they are written again (any
+!       read changes the results); with D3Q19 also the corner nodes of the first halo layer, which
+!       no D3Q19 direction reads (D3Q15 and D3Q27 read them, through the directions (+-1,+-1,+-1))
 !   LBFAST_CUDA_CPP_HALO_ORDER=serial         the periodic copies run after MPI_Waitall instead of
 !       between the posting of the requests and MPI_Waitall (control run of the overlap measure)
 !------------------------------------------------------------------------------------------------
@@ -291,8 +292,13 @@ contains
           ' exchanges, every node of the first halo layer written by each (rank 0)'
       endif
       if(myrank==0 .and. lpoison_after)then
+#if LATTICE == 19
          write(6,'(2a,i0,a)')lbfast_cpp_label,': halo poisoning after the exchange: ',npoison_after, &
           ' exchanges followed by the poisoning of the corners, the deeper halo tiles and the buffers'
+#else
+         write(6,'(2a,i0,a)')lbfast_cpp_label,': halo poisoning after the exchange: ',npoison_after, &
+          ' exchanges followed by the poisoning of the deeper halo tiles and the buffers (the corners are read)'
+#endif
       endif
       istat=lbfast_halo_destroy(hb)
       if(istat/=0)call fail_status('lbfast_halo_destroy',istat)
@@ -461,14 +467,19 @@ contains
 
    end subroutine check_poison_before
 
-   ! Poisoning after the exchange: the corner nodes of the first halo layer, the halo-tile nodes
-   ! beyond it and, on the backend path, the two buffers (their contents have been used)
+   ! Poisoning after the exchange: the halo-tile nodes beyond the first halo layer and, on the
+   ! backend path, the two buffers (their contents have been used); with D3Q19 also the corner nodes
+   ! of the first halo layer, which no D3Q19 direction reads. D3Q15 and D3Q27 read the corners (the
+   ! directions (+-1,+-1,+-1)): poisoning them would change the results of a correct exchange.
    subroutine poison_after(field)
 
       integer(c_int), intent(in) :: field
       integer(c_int) :: istat
 
+      istat=0
+#if LATTICE == 19
       istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_corners,bits_after)
+#endif
       if(istat==0)istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_deep,bits_after)
       if(istat==0 .and. nrecv>0) &
        istat=lbfast_halo_poison_field(hb,field,lbfast_halo_region_recvbuf,bits_after)
