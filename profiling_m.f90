@@ -56,7 +56,7 @@ module profiling_m
 #elif PRC==8
 #define MPI_MYFLOAT MPI_DOUBLE_PRECISION
 #else
-   //#error "ERROR in specifying PRC"
+#error "PRC must be 4 (single precision) or 8 (double precision)"
 #endif
 #endif
 
