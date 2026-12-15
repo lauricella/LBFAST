@@ -7,8 +7,11 @@
    wrong size or element size or kind, double allocation, invalid descriptors); a failed allocation
    (nothing left, no pending error); the layout codes of every kind of field, and one corrupted
    element found; a context with its own stream; destruction refused while a halo exchange is
-   attached. One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
+   attached. One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails.
+   The checks of the device memory read it after a synchronization of the device, and run after a
+   warm-up (warm_up below) that pays the one-time costs of the GPU runtime first. */
 #include "backends/common/lbfast_gpu_runtime.h"
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,10 +38,18 @@ static const char *text(int status)
   return buf;
 }
 
+/* free device memory once the device has completed its work; a failed call is a failed check */
 static size_t free_mem()
 {
   size_t f = 0, t = 0;
-  (void)gpuMemGetInfo(&f, &t);
+  const gpuError_t e1 = gpuDeviceSynchronize();
+  const gpuError_t e2 = gpuMemGetInfo(&f, &t);
+  if (e1 != gpuSuccess || e2 != gpuSuccess) {
+    char det[120];
+    snprintf(det, sizeof(det), "synchronization status %d, memory information status %d", static_cast<int>(e1),
+             static_cast<int>(e2));
+    check(false, "reading of the free device memory", det);
+  }
   return f;
 }
 
@@ -65,6 +76,97 @@ static lbfast_ctx_desc make_desc(int dev, int n, int stepskip, int stream_mode)
   d.stream_mode = stream_mode;
   d.stream = 0;
   return d;
+}
+
+/* Warm-up, before the first reading of the free memory: one cycle of the operations that the checks
+   below measure, itself not measured, every status checked. A GPU runtime keeps device memory, once per
+   process, at the first use of some of its features: with ROCm 6.3.4 on an MI250X GCD (LUMI, job
+   24517401) 146 MiB at the first work submitted to the GPU, 2 MiB at the first launch of a kernel of each
+   translation unit (its code object), 2 MiB for the first stream created, 4 MiB at the first copy from
+   pageable memory; CUDA 12.2 and later also load the code of a module at the first launch of one of its
+   kernels. Without the warm-up the checks of the memory given back would count that memory as the
+   backend's. The memory kept by the warm-up is printed, not checked. An allocation that the backend made
+   once and never freed would be hidden by the warm-up: tests/backend/amd/alloc_balance.cu (HIP on AMD)
+   and run_unit_tests.sh --sanitizer (CUDA) look for it. */
+static void warm_up(int dev, int n, int skip, const int *fill)
+{
+  const char *stage = "";
+  const size_t w0 = free_mem();
+  /* a context on the caller's stream: the six fields with the fill modes of the checks, a transfer of each
+     field in both directions, the count and code kernels, the release */
+  lbfast_ctx_desc d = make_desc(dev, n, skip, 0);
+  intptr_t c = 0;
+  int st = lbfast_ctx_create(&d, &c);
+  if (st) stage = "create";
+  for (int f = 1; f <= LBFAST_NFIELDS && st == 0; ++f) {
+    st = lbfast_field_alloc(c, f, fill[f], 0x7fc0beef);
+    if (st) stage = "allocation";
+  }
+  for (int f = 1; f <= LBFAST_NFIELDS && st == 0; ++f) {
+    int64_t bytes = 0;
+    int elem = 0, mt = 0, md = -1;
+    st = lbfast_field_info(c, f, &bytes, &elem, &mt, &md);
+    void *h = st == 0 ? calloc(static_cast<size_t>(bytes), 1) : nullptr;
+    if (st == 0 && h == nullptr) st = -1;
+    if (st == 0) st = lbfast_field_upload(c, f, h, bytes, elem, LBFAST_TRANSFER_DIAGNOSTIC);
+    if (st == 0) st = lbfast_field_download(c, f, h, bytes, elem, LBFAST_TRANSFER_DIAGNOSTIC);
+    free(h);
+    if (st) stage = "transfer";
+  }
+  if (st == 0) {
+    int64_t cnt = 0;
+    st = lbfast_field_count(c, LBFAST_FIELD_FORCES, 0, &cnt);
+    if (st == 0) st = lbfast_field_check_codes(c, LBFAST_FIELD_FORCES, &cnt);
+    if (st) stage = "count and codes";
+  }
+  const int sd = lbfast_ctx_destroy(c);
+  if (st == 0 && sd != 0) {
+    st = sd;
+    stage = "destroy";
+  }
+  /* a context with its own stream, as the last checks */
+  if (st == 0) {
+    lbfast_ctx_desc ds = make_desc(dev, 64, 0, 1);
+    const size_t nb = static_cast<size_t>(66) * 66 * 66;
+    int8_t *h = static_cast<int8_t *>(calloc(nb, 1));
+    c = 0;
+    st = h == nullptr ? -1 : lbfast_ctx_create(&ds, &c);
+    if (st == 0) st = lbfast_field_alloc(c, LBFAST_FIELD_ISFLUID, 1, 0);
+    if (st == 0) st = lbfast_field_upload(c, LBFAST_FIELD_ISFLUID, h, static_cast<int64_t>(nb), 1, 0);
+    if (st == 0) st = lbfast_field_download(c, LBFAST_FIELD_ISFLUID, h, static_cast<int64_t>(nb), 1, 0);
+    if (st == 0) st = lbfast_ctx_synchronize(c, 0);
+    const int sd2 = lbfast_ctx_destroy(c);
+    if (st == 0) st = sd2;
+    if (st) stage = "own stream";
+    free(h);
+  }
+  const size_t w1 = free_mem();
+  char det[500];
+  snprintf(det, sizeof(det), "%s%s%s%lld bytes of device memory kept by the GPU runtime after the first cycle "
+           "(printed, not checked)", st ? "failed at " : "", stage, st ? ", " : "",
+           static_cast<long long>(w0) - static_cast<long long>(w1));
+  if (st) snprintf(det + strlen(det), sizeof(det) - strlen(det), "; %s", text(st));
+  check(st == 0, "warm-up: one unmeasured cycle of the operations below, every status", det);
+}
+
+/* The size of an allocation that no GPU can hold: the moments (one field: 512 nodes x 10 components x 4
+   bytes per tile, n/8 + 2 tiles per axis) of the smallest cube, n a multiple of the tile, whose moments
+   exceed the total memory of the GPU. 64-bit integers; false if a product would overflow or n would not
+   fit an int. */
+static bool impossible_size(int64_t total, int *n_out, int64_t *bytes_out)
+{
+  const int64_t per_tile = 512LL * 10 * 4;
+  for (int64_t n = T; n <= INT_MAX - 2 * T; n += T) {
+    const int64_t nb = n / T + 2;
+    if (nb > INT64_MAX / nb || nb * nb > INT64_MAX / nb || nb * nb * nb > INT64_MAX / per_tile) return false;
+    const int64_t b = nb * nb * nb * per_tile;
+    if (b > total) {
+      *n_out = static_cast<int>(n);
+      *bytes_out = b;
+      return true;
+    }
+  }
+  return false;
 }
 
 /* codes of the layout probe (backends/lbfast_backend.h) */
@@ -132,12 +234,13 @@ int main()
         "identifier table 1..6 in the documented order");
 
   /* creation, allocation, release */
+  const int fill[LBFAST_NFIELDS + 1] = {0, 0, 0, 0, 1, 1, 2};
+  warm_up(dev, n, skip, fill);
   lbfast_ctx_desc d = make_desc(dev, n, skip, 0);
   const size_t f0 = free_mem();
   intptr_t c = 0;
   s = lbfast_ctx_create(&d, &c);
   check(s == 0 && c != 0, "create (128^3, output grid 64^3, the caller's stream)", text(s));
-  const int fill[LBFAST_NFIELDS + 1] = {0, 0, 0, 0, 1, 1, 2};
   int64_t sum = 0;
   bool ok = true;
   for (int f = 1; f <= LBFAST_NFIELDS; ++f) {
@@ -287,19 +390,42 @@ int main()
   check(ok && lbfast_ctx_create(nullptr, &c) != 0 && c == 0 && free_mem() == f3,
         "invalid descriptors refused, handle 0, nothing allocated", det);
 
-  /* a failed allocation leaves nothing */
-  lbfast_ctx_desc big = make_desc(dev, 1024, 0, 0); /* moments: 45 GB */
-  s = lbfast_ctx_create(&big, &c);
-  const size_t f4 = free_mem();
-  const int ra = lbfast_field_alloc(c, LBFAST_FIELD_HFIELDS_FLIP, 0, 0);
-  const gpuError_t last = gpuGetLastError();
-  const int rb = lbfast_field_alloc(c, LBFAST_FIELD_ISFLUID, 1, 0);
-  snprintf(det, sizeof(det), "status %d (%s), pending error %d", ra, text(ra), static_cast<int>(last));
+  /* a failed allocation leaves nothing: moments larger than the whole GPU, sized from its total memory
+     (a fixed 1024^3, 45 GB, fits the 64 GB of an MI250X GCD: LUMI, job 24502956) */
+  size_t mfree = 0, mtotal = 0;
+  const gpuError_t em = gpuMemGetInfo(&mfree, &mtotal);
+  int nbig = 0;
+  int64_t mom = 0;
+  const bool sized = em == gpuSuccess && impossible_size(static_cast<int64_t>(mtotal), &nbig, &mom);
+  snprintf(det, sizeof(det), "status %d, n %d, moments %lld bytes = %.4f x the total %zu", static_cast<int>(em), nbig,
+           static_cast<long long>(mom), mtotal > 0 ? static_cast<double>(mom) / static_cast<double>(mtotal) : 0.0,
+           mtotal);
+  check(sized, "size of the impossible allocation: from the total memory of the GPU, larger than it, no overflow", det);
+  int ra = -1, rb = -1;
+  gpuError_t last = gpuSuccess;
+  char rtext[401] = "not attempted";
+  size_t f4 = 0;
+  c = 0;
+  s = -1;
+  if (sized) {
+    lbfast_ctx_desc big = make_desc(dev, nbig, 0, 0);
+    s = lbfast_ctx_create(&big, &c);
+    f4 = free_mem();
+    ra = lbfast_field_alloc(c, LBFAST_FIELD_HFIELDS_FLIP, 0, 0);
+    last = gpuGetLastError();                     /* read at once: no call in between */
+    snprintf(rtext, sizeof(rtext), "%s", text(ra)); /* the message of this failure */
+    rb = lbfast_field_alloc(c, LBFAST_FIELD_ISFLUID, 1, 0);
+  }
+  snprintf(det, sizeof(det), "n %d: status %d (%s), expected %d; pending error %d; next allocation %d", nbig, ra, rtext,
+           static_cast<int>(gpuErrorMemoryAllocation), static_cast<int>(last), rb);
   check(s == 0 && ra == static_cast<int>(gpuErrorMemoryAllocation) && last == gpuSuccess && rb == 0 &&
         lbfast_field_device_address(c, LBFAST_FIELD_HFIELDS_FLIP, &a) != 0,
-        "allocation of the 45 GB moments of 1024^3 fails: field absent, no pending error, the next allocation works", det);
-  lbfast_field_free(c, LBFAST_FIELD_ISFLUID);
-  check(free_mem() == f4, "device memory back after the failed and the freed allocation");
+        "allocation of moments larger than the GPU fails with the out-of-memory status: field absent, no pending "
+        "error, the next allocation works", det);
+  if (sized) lbfast_field_free(c, LBFAST_FIELD_ISFLUID);
+  const size_t f5 = free_mem();
+  snprintf(det, sizeof(det), "free before %zu, after %zu", f4, f5);
+  check(sized && f5 == f4, "device memory back after the failed and the freed allocation", det);
   lbfast_ctx_destroy(c);
 
   /* a context with its own stream */
@@ -315,7 +441,9 @@ int main()
   snprintf(det, sizeof(det), "stream %p, %s", reinterpret_cast<void *>(st), text(s));
   check(s == 0 && st != 0 && memcmp(hi, gi, sizeof(hi)) == 0, "own stream: transfers bit for bit", det);
   s = lbfast_ctx_destroy(c);
-  check(s == 0 && free_mem() == f3, "own stream destroyed with the context, memory back");
+  const size_t f6 = free_mem();
+  snprintf(det, sizeof(det), "status %d, free before %zu, after %zu", s, f3, f6);
+  check(s == 0 && f6 == f3, "own stream destroyed with the context, memory back", det);
 
   printf("SUMMARY %d passed, %d failed\n", npass, nfail);
   return nfail == 0 ? 0 : 1;

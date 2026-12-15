@@ -5,7 +5,9 @@
    (the second allocation fails: the first one is freed, no handle, no stale CUDA error), a rank
    without MPI directions (all periodic: no buffers, the work runs), null handles and descriptors (the
    handle is 0 after any refusal), invalid descriptors, field addresses (host memory, a third
-   address). One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
+   address). One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails.
+   The checks of the device memory read it after a synchronization of the device, and run after a
+   warm-up that pays the one-time costs of the GPU runtime first (see test_fields_lifecycle.cu). */
 #include "backends/common/lbfast_gpu_runtime.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -32,10 +34,18 @@ static const char *text(int status)
   return buf;
 }
 
+/* free device memory once the device has completed its work; a failed call is a failed check */
 static size_t free_mem()
 {
   size_t f = 0, t = 0;
-  (void)gpuMemGetInfo(&f, &t);
+  const gpuError_t e1 = gpuDeviceSynchronize();
+  const gpuError_t e2 = gpuMemGetInfo(&f, &t);
+  if (e1 != gpuSuccess || e2 != gpuSuccess) {
+    char det[120];
+    snprintf(det, sizeof(det), "synchronization status %d, memory information status %d", static_cast<int>(e1),
+             static_cast<int>(e2));
+    check(false, "reading of the free device memory", det);
+  }
   return f;
 }
 
@@ -99,13 +109,31 @@ int main()
   const int z_only[3] = {0, 0, 1}, none[3] = {0, 0, 0}, all[3] = {1, 1, 1};
   const size_t nfield = static_cast<size_t>(n[0] / 8 + 2) * (n[1] / 8 + 2) * (n[2] / 8 + 2) * 512 * ncomp;
   float *field = nullptr, *field2 = nullptr, *field3 = nullptr;
-  (void)gpuMalloc(&field, nfield * sizeof(float));
-  (void)gpuMalloc(&field2, nfield * sizeof(float));
-  (void)gpuMalloc(&field3, nfield * sizeof(float));
-  (void)gpuMemset(field, 0, nfield * sizeof(float));
-  (void)gpuDeviceSynchronize();
   char det[300];
   lbfast_halo_desc d;
+  /* warm-up (as in test_fields_lifecycle.cu): the fields of the test, then one creation, exchange and
+     release of the 2x2x2 rank of check 1, not measured, every status checked; the memory that the GPU
+     runtime keeps after this first cycle (the code object of the halo kernels, 2 MiB on an MI250X GCD:
+     LUMI, job 24517401) is printed, not checked */
+  gpuError_t ew = gpuMalloc(&field, nfield * sizeof(float));
+  if (ew == gpuSuccess) ew = gpuMalloc(&field2, nfield * sizeof(float));
+  if (ew == gpuSuccess) ew = gpuMalloc(&field3, nfield * sizeof(float));
+  if (ew == gpuSuccess) ew = gpuMemset(field, 0, nfield * sizeof(float));
+  if (ew == gpuSuccess) ew = gpuDeviceSynchronize();
+  {
+    make_desc(&d, n, ncomp, dev, all);
+    const size_t w0 = free_mem();
+    intptr_t hw = 0;
+    int sw = ew == gpuSuccess ? lbfast_halo_create(&d, 0, &hw) : -1;
+    if (sw == 0) sw = exchange(hw, field);
+    const int sw2 = lbfast_halo_destroy(hw);
+    const size_t w1 = free_mem();
+    snprintf(det, sizeof(det), "fields status %d, exchange status %d, release status %d; %lld bytes of device memory "
+             "kept by the GPU runtime after the first cycle (printed, not checked)", static_cast<int>(ew), sw, sw2,
+             static_cast<long long>(w0) - static_cast<long long>(w1));
+    check(ew == gpuSuccess && sw == 0 && sw2 == 0, "warm-up: the fields of the test and one unmeasured exchange, every "
+          "status", det);
+  }
 
   /* 1. complete creation and release, rank of a 2x2x2 decomposition (26 MPI directions) */
   make_desc(&d, n, ncomp, dev, all);
@@ -172,8 +200,8 @@ int main()
   f0 = free_mem();
   h = 12345;
   st = lbfast_halo_create(&d, 0, &h);
+  const gpuError_t last = gpuGetLastError(); /* read at once: no call in between */
   f1 = free_mem();
-  const gpuError_t last = gpuGetLastError();
   snprintf(det, sizeof(det), "status %d, handle %ld, free before %zu, after %zu, " LBFAST_GPU_PREFIX "GetLastError %d; text: %s", st,
            static_cast<long>(h), f0, f1, static_cast<int>(last), text(st));
   check(st == static_cast<int>(gpuErrorMemoryAllocation) && h == 0 && f1 == f0 && last == gpuSuccess,

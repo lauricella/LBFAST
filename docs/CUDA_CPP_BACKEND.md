@@ -958,6 +958,29 @@ builds each test with `nvcc` and the sources of `backends/cuda/` in a
 temporary directory and runs it on the current GPU; `defines.h` must be
 configured as for a `cuda_cpp` build (the tests include it).
 
+The checks of the device memory read it after a synchronization of the
+device, and run after a warm-up: one cycle of the measured operations through
+the backend, not measured, every status checked. A GPU runtime keeps device
+memory once per process at the first use of some of its features; with ROCm
+6.3.4 on an MI250X GCD (LUMI, job 24517401) 146 MiB at the first work
+submitted to the GPU, 2 MiB at the first launch of a kernel of each
+translation unit (its code object), 2 MiB for the first stream created and
+4 MiB at the first copy from pageable memory, the same amounts with or
+without LBFAST; CUDA 12.2 and later also load a module at the first launch of
+one of its kernels. The tests print the memory kept by the warm-up and do not
+check it; every check after it keeps its criterion (the memory given back
+equal to the byte, the allocation within the bytes of the fields plus 32 MiB).
+The failed allocation uses the moments of the smallest cube whose moments
+exceed the total memory of the GPU (computed in 64-bit integers with an
+overflow check), so that it fails on any GPU, and checks the out-of-memory
+status, read with its message right after the call. An allocation that the
+backend made once and never freed would be hidden by the warm-up: on CUDA
+`--sanitizer` looks for it, on AMD the supplementary test
+`tests/backend/amd/run_alloc_balance.sh`, which counts every `hipMalloc`,
+`hipFree` and stream of the backend through the linker (`--wrap`) over
+repeated cycles of the fields, of the halo exchange and of a failed
+allocation.
+
 ### Verification
 
 Taylor-Green D3Q19 single precision, NVIDIA A30, NVHPC 24.3, against `61fbe19`
