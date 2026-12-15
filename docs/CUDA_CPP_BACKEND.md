@@ -1588,6 +1588,10 @@ A file records the backend as a code in bits 16-19 of its build word, and the pl
 (code 2 only): `cuda_fortran` 0, `cuda_cpp` 1, `hip_cpp` 2 (docs/RESTART.md, section 3). Codes 0 and 1 are
 the bits of every earlier file. A continuation across two backends, or across the two platforms of HIP, is
 refused (X4c) and is a warm start with `lrestart_exact = .false.`; a split run within one build is exact.
+At every load rank 0 prints the admission-limits line of `docs/RESTART.md` (section 6) for `hip_cpp`: on
+AMD it states the extent of the qualified split runs (Taylor-Green D3Q19 single precision, 1 and 8 GCDs of
+one MI250X node, ROCm 6.3.4; LUMI, job 24523220) and leaves the other runs to be qualified; on NVIDIA it
+says that the split runs are still to be qualified. The line is a message: no check depends on it.
 
 ### Verification (2026-12-09, Medooza; no AMD GPU)
 

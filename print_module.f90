@@ -2821,8 +2821,19 @@ contains
       do b=0,16
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
       enddo
-      ! backend code 2, the C++ HIP backend: split runs not yet qualified on AMD GPUs
+      ! backend code 2, the C++ HIP backend. On AMD GPUs the Taylor-Green D3Q19 single-precision split
+      ! runs of 1 and 8 GCDs of one MI250X node with ROCm 6.3.4 are exact (LUMI, 2026-12-15, job
+      ! 24523220): the line states that extent and leaves every other case to be qualified. On NVIDIA
+      ! GPUs (HIP for NVIDIA, a verification build, decision H5) split runs are not qualified. A message
+      ! only: the backend code and the platform are checked by restart_check_file (X4c).
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+      if(ibits(bits,16,4)==2)write(6,'(a)')'WARNING: restart: the C++ HIP backend on AMD GPUs (backend '// &
+       'code 2) has restart tests only for Taylor-Green D3Q19 single-precision split runs on 1 and 8 GCDs '// &
+       'of one MI250X node (ROCm 6.3.4): bitwise continuation of other runs is still to be qualified '// &
+       '(docs/RESTART.md, admission limits)'
+#else
       if(ibits(bits,16,4)==2)call q('the C++ HIP backend (backend code 2)')
+#endif
       if(LATTICE/=27)call q('LATTICE /= 27')
       if(strdb==2)call q('STRPRC 2')
 #ifndef ASYNCMPI
