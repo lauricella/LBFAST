@@ -188,9 +188,12 @@ suite through `tests/suite_config.py`, change the configuration of every selecte
 A configuration that the backend does not support is not a numerical failure, but its refusal is
 checked: the build must stop with the `#error` of `backends/lbfast_backend_check.h` (or of
 `vars_module.f90`), or the run must stop at start-up with the backend's message, and the case is
-then reported as `REFUSED`. For the C++ backends these are the two-component cases and the open
-faces (build) and the Poiseuille channel, whose walls are solid nodes (run). A build or run that
-goes through where a refusal is expected, or stops for another reason, is a `FAIL`.
+then reported as `REFUSED`. For the C++ backends these are the two-component cases, the open faces
+and the Poiseuille channel, whose builds define `INTERNAL_OBSTACLES` (`defines.h`): all refused at the
+build; the start-up refusal (solid nodes in a build without obstacles) is checked when a case has
+them. The stale `main.x` of the previous case is removed before every build (`make clean` keeps it).
+A build or run that goes through where a refusal is expected, or stops for another reason, is a
+`FAIL`.
 
 The case `fused_step_oracle` runs the independent single-step reference
 (`tests/fused_step_oracle.py`, numpy needed) on the restart file of Taylor-Green `32^3` after 10

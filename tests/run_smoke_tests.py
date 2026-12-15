@@ -403,11 +403,12 @@ def oracle_scope(config):
     return None
 
 
-# Traits of the cases for suite_config.expected_refusal: components, INTERNAL_OBSTACLES, solid
-# nodes in a build without obstacles (the walls of the Poiseuille channel)
+# Traits of the cases for suite_config.expected_refusal: components, INTERNAL_OBSTACLES (POISEUILLE
+# defines it in defines.h, as the open faces need it), solid nodes in a build without obstacles (none
+# of these cases)
 TRAITS = {"laplace_csf": (2, False, False), "capillary_wave": (2, False, False),
           "lamb_oscillation": (2, False, False), "taylor_green": (1, False, False),
-          "poiseuille_force": (1, False, True), "generic_no_benchmark": (2, False, False),
+          "poiseuille_force": (1, True, False), "generic_no_benchmark": (2, False, False),
           "open_faces": (1, True, False), "fused_step_oracle": (1, False, False),
           "build_systems": (2, False, False)}
 
@@ -707,6 +708,8 @@ def main():
                 if command(["make", "clean"], root):
                     raise RuntimeError("make clean failed")
                 build_log = case_dir / "build.log"
+                if binary.exists():
+                    binary.unlink()   # make clean keeps main.x: a refused build must not find one
                 code = command(["make", args.make_target, "GPUCC=" + args.gpu_cc] +
                                suite_config.make_arguments(CONFIG), root, build_log)
                 if refusal is not None and refusal[0] == "build":
