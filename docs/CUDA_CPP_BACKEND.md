@@ -1544,7 +1544,9 @@ of headers over the CUDA runtime (HIP for NVIDIA, `hipother`): the sources are c
 `__HIP_PLATFORM_NVIDIA__` and linked with the static CUDA runtime, as `cuda_cpp`; the headers of HIP 7.2
 need CUDA >= 12.8. The build system states the platform (`LBFAST_HIP_NVIDIA`), and the portability header
 stops the build if the compiler targets the other one. `tests/backend/run_unit_tests.sh --backend
-hip-amd|hip-nvidia` builds the unit tests for HIP (`--build-only` on a node without the GPU).
+hip-amd|hip-nvidia` builds the unit tests for HIP (`--build-only` on a node without the GPU);
+`tests/backend/amd/run_alloc_balance.sh` builds and runs the supplementary test of AMD, the balance of the
+backend's device allocations and streams (see the unit tests under "Diagnostics" of the device fields).
 
 ### Restart
 
