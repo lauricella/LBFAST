@@ -173,7 +173,7 @@ module vars
 #warning "PRC 8: double precision activated"
    integer, parameter :: db=8 !kind(1.0)
 #else
-   //#error "ERROR in specifying PRC"
+#error "PRC must be 4 (single precision) or 8 (double precision)"
 #endif
 
 #ifdef MIXEDPRC
@@ -187,7 +187,7 @@ module vars
 #warning "STRPRC 8: double precision activated for storaging"
    integer, parameter :: strdb=8 !kind(1.0)
 #else
-   //#error "ERROR in specifying STRPRC"
+#error "STRPRC must be 2, 4 or 8 when MIXEDPRC is defined"
 #endif
 #else
    integer, parameter :: strdb=db !kind(1.0)
