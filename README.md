@@ -195,6 +195,19 @@ instead. `CSF` and `DENSRATIO` act on the phase field and exist only with
 `TAYLORGREEN` and `POISEUILLE` switch `CSF` off themselves, as they do
 `TWOCOMPONENT` and `DENSRATIO`).
 
+**Half-precision storage on more than one rank (corrected in 2026-12).** With
+`MIXEDPRC` and `STRPRC 2` the halo exchanges of the stored fields (moments, `phi`,
+auxiliary fields, forces) used the optional MPI datatype `MPI_REAL2`. Open MPI
+builds whose configure found no Fortran `REAL*2` define it with size 0, as do
+both installations of the Medooza cluster, so in releases `v1.0.0` to `v1.2.0`
+a `STRPRC 2` run on more than one MPI rank exchanged no halo value, without
+any error, and its results are wrong; one-rank runs, and every run with 4- or
+8-byte storage, are not affected. The halos now move the 2-byte values as
+bytes, and the start-up checks that the MPI datatypes of the arithmetic,
+storage and `isfluid` kinds have the size of their kind, stopping every rank
+otherwise. A checkpoint written by an affected run holds the result of stale
+halos: loading it with a corrected build does not make it valid.
+
 `DOBENCHMARK`, defined in the default `defines.h`, gives default values to the
 main parameters before the input is read and enables the initial conditions of
 the benchmarks. One selector macro chooses the benchmark: `TAYLORGREEN`,
@@ -530,7 +543,8 @@ Qualified (2026-12, O8, O10-C, O12): one or more non-periodic axes, with
 transverse axes periodic or bounded by walls; edge lines and vertices between
 open faces and walls; obstacles touching the first fluid plane; one and two
 components; D3Q15, D3Q19, D3Q27 (with and without `HIGHORDER`); 8- and 4-byte
-reals and `MIXEDPRC` with `STRPRC 2`; decompositions that cut the faces, edges
+reals and `MIXEDPRC` with `STRPRC 2` (the latter on one rank: see "Half-precision
+storage on more than one rank" below); decompositions that cut the faces, edges
 and vertices; exact restart. Two limits remain: the rebuilt populations carry no
 body-force term (the walls of `openbc = 0` neither: with a body force the wall
 behaves as moving at `-F/2` in the velocity convention of the fluid nodes, an
