@@ -1247,7 +1247,18 @@ GPUs (after `CUDA_VISIBLE_DEVICES`), `uuid` and `pci` identify the physical
 GPU. `contexts_after_MPI_Init` is the state recorded after `MPI_Init` and the
 count, before the selection: a GPU context created by the MPI library during
 `MPI_Init` would appear there, apart from the one LBFAST creates;
-`contexts_now` must show the selected GPU only. `driver_mapped_*` tell whether
+`contexts_now` must show the selected GPU only. The two vendors activate the
+primary context at different moments. With CUDA (12.0 and later)
+`cudaSetDevice` initializes the primary context, so the selected GPU is
+already active in the line after the selection, as in the example. With HIP on
+AMD there is no context of the driver: `hipDevicePrimaryCtxGetState`
+(deprecated) reports an "active" flag of the runtime's device, which the first
+allocation sets (not `hipSetDevice`, not `hipMemGetInfo`) and which stays set
+after every release (measured with ROCm 6.3.4, LUMI, job 24517401). On AMD
+`contexts_now` is therefore 0 in the line after the selection and shows the
+selected GPU in the line at the end of the run (the context of the fields
+allocates at the setup); with the `select_gpu` wrapper of LUMI every rank sees
+one GCD, so the field has one digit. `driver_mapped_*` tell whether
 `libcuda` was mapped before and after `MPI_Init`; with `nvfortran -cuda` it is
 mapped at start-up (a dependency of the executable), so the context fields are
 the evidence. The work area of step 4 compares the report with the launcher
