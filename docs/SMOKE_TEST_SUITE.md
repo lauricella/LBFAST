@@ -169,6 +169,47 @@ Individual inputs, build and run logs, compact diagnostics, and the aggregate
 ignored by Git. Use `--keep-results` to preserve existing case directories
 when rerunning a subset.
 
+## Other configurations: backend, lattice, precision, components, ranks
+
+Without the options below the suite builds and runs what it always did (LATTICE 27 with
+HIGHORDER, PRC 8, STRPRC 8, the Makefile's backend, one rank). The options, shared with the full
+suite through `tests/suite_config.py`, change the configuration of every selected case:
+
+| option | effect |
+|---|---|
+| `--backend cuda_fortran\|cuda_cpp\|hip_cpp` | `LBFAST_BACKEND` passed to make |
+| `--make-var NAME=VALUE` (repeatable) | further make variables, for instance `HIPCC=hipcc HIP_OFFLOAD_ARCH=gfx90a` |
+| `--lattice 15\|19\|27` | `LATTICE`; `HIGHORDER` is then off unless `--highorder on` |
+| `--highorder on\|off` | `HIGHORDER` |
+| `--prc 4\|8`, `--strprc 2\|4\|8` | `PRC` and `STRPRC`; `MIXEDPRC` is defined when they differ |
+| `--components 1\|2` | only the cases with that number of components |
+| `--mpi-procs N --decomposition PX PY PZ [--launcher srun]` | every run through the MPI launcher (an MPI make target is required); a case whose grid cannot be cut into 8-node tiles by the decomposition is skipped with the reason |
+
+A configuration that the backend does not support is not a numerical failure, but its refusal is
+checked: the build must stop with the `#error` of `backends/lbfast_backend_check.h` (or of
+`vars_module.f90`), or the run must stop at start-up with the backend's message, and the case is
+then reported as `REFUSED`. For the C++ backends these are the two-component cases and the open
+faces (build) and the Poiseuille channel, whose walls are solid nodes (run). A build or run that
+goes through where a refusal is expected, or stops for another reason, is a `FAIL`.
+
+The case `fused_step_oracle` runs the independent single-step reference
+(`tests/fused_step_oracle.py`, numpy needed) on the restart file of Taylor-Green `32^3` after 10
+steps with a body force: every moment of every node must be within its a priori bound of a
+single-precision kernel. It is selected by default whenever the configuration is in its scope (one
+component, D3Q15/D3Q19/D3Q27 without HIGHORDER, `PRC 4`, `STRPRC 4`), so the default selection
+(PRC 8, HIGHORDER) is unchanged; named with `--case` outside its scope it is skipped with the
+reason. With more than one rank the IEEE flags reported at STOP are not checked (the MPI library
+raises its own), and the restart refusal on another grid is checked only when `lx = 40` can be cut
+into tiles by the decomposition. The comparison of make and CMake (`build_systems`) runs with the
+default configuration only.
+
+```bash
+# C++ backend, D3Q19, single precision: Taylor-Green and the oracle pass, the other cases are refused
+python3 tests/run_smoke_tests.py --backend cuda_cpp --lattice 19 --prc 4
+python3 tests/run_smoke_tests.py --backend cuda_cpp --lattice 27 --prc 4 --components 1 \
+    --make-target nvfortran-mpi --mpi-procs 2 --decomposition 1 1 2
+```
+
 ## Rank layout with an obstacle on the rank boundaries
 
 `tests/run_obstacle_decomposition.py` checks that a two-component run with an

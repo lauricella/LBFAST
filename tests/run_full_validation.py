@@ -10,6 +10,13 @@ import sys
 import time
 from pathlib import Path
 
+import suite_config
+
+# The drivers that accept the configuration options of suite_config (the others build their own
+# fixed configuration, so a changed configuration skips them, with the reason in the results)
+CONFIGURABLE = ("taylor_green",)
+COMPONENTS = {"laplace_csf": 2, "capillary_wave": 2, "lamb_oscillation": 2, "taylor_green": 1,
+              "poiseuille_force": 1}
 
 def read_one_row(path):
     with path.open(newline="") as stream:
@@ -167,7 +174,12 @@ def main():
     parser.add_argument("--case", action="append", choices=[case[0] for case in CASES])
     parser.add_argument("--keep-results", action="store_true")
     parser.add_argument("--fail-fast", action="store_true")
+    suite_config.add_config_arguments(parser)
     args = parser.parse_args()
+    config = suite_config.resolve(
+        args, {"LATTICE": "27", "HIGHORDER": True, "PRC": "8", "STRPRC": "8"})
+    if config["changed"]:
+        print("configuration: " + suite_config.describe(config), flush=True)
     make_target = args.make_target or ("nvfortran-mpi" if args.mpi_procs > 1 else "nvfortran")
     if args.mpi_procs > 1 and "mpi" not in make_target.lower():
         raise SystemExit("--mpi-procs greater than one requires an MPI Make target")
@@ -175,6 +187,8 @@ def main():
         raise SystemExit("an MPI Make target requires --mpi-procs 2 or 4")
 
     selected = [case for case in CASES if not args.case or case[0] in args.case]
+    if args.components:
+        selected = [case for case in selected if COMPONENTS[case[0]] == int(args.components)]
     output = tests / "full_results"
     if output.exists() and not args.keep_results:
         shutil.rmtree(str(output))
@@ -203,7 +217,19 @@ def main():
                                 "--decomposition"] +
                                [str(value) for value in decomposition] +
                                ["--launcher", args.launcher])
+            if config["changed"]:
+                command.extend(["--lattice", config["lattice"], "--highorder",
+                                "on" if config["highorder"] else "off", "--prc", config["prc"],
+                                "--strprc", config["strprc"]])
+                if config["backend"]:
+                    command.extend(["--backend", config["backend"]])
+                for item in config["make_vars"]:
+                    command.extend(["--make-var", item])
             try:
+                if config["changed"] and name not in CONFIGURABLE:
+                    status = "SKIP"
+                    raise RuntimeError("the driver {} does not take the configuration options yet"
+                                       .format(driver))
                 code = run_driver(command, root, driver_log)
                 if code:
                     raise RuntimeError("driver exited with status {}; see {}".format(
@@ -212,6 +238,8 @@ def main():
                 status = "PASS"
             except Exception as error:
                 detail = str(error)
+                if status != "SKIP":
+                    status = "FAIL"
             results.append({
                 "case": name,
                 "status": status,
@@ -236,8 +264,10 @@ def main():
         write_results(output / "full_validation_results.csv", results)
 
     passed = sum(result["status"] == "PASS" for result in results)
-    failed = len(results) - passed
-    print("\n{} passed, {} failed".format(passed, failed))
+    skipped = sum(result["status"] == "SKIP" for result in results)
+    failed = len(results) - passed - skipped
+    print("\n{} passed, {} failed{}".format(passed, failed,
+                                           ", {} skipped".format(skipped) if skipped else ""))
     print("results={}".format(output / "full_validation_results.csv"))
     raise SystemExit(0 if failed == 0 and len(results) == len(selected) else 1)
 
