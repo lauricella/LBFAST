@@ -19,6 +19,7 @@
 #include "backends/lbfast_backend_check.h"
 #include "backends/lbfast_backend.h"
 
+#include "backends/cuda/lbfast_ctx_cuda.h"
 #include "backends/common/lbfast_gpu_runtime.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -336,6 +337,11 @@ extern "C" int lbfast_backend_versions(int *compiled_version, int *runtime_versi
 {
   *compiled_version = LBFAST_GPU_COMPILED_VERSION;
   return static_cast<int>(gpuRuntimeGetVersion(runtime_version));
+}
+
+extern "C" int lbfast_fused_lb_shared_bytes(void)
+{
+  return nbytes_shared;
 }
 
 extern "C" int lbfast_fused_lb_setup(int nbytes)
