@@ -766,8 +766,10 @@ HIP backend would provide the host file only (`hipMalloc`,
 `hipStreamSynchronize`, `hipPointerGetAttributes`) and include the same two
 headers. Since step 3 the moments reach the exchange by identifier from the
 context, so the CCE Fortran counterpart of `host_data use_device` with
-`type(*)` dummies is no longer needed for them; still to be verified on LUMI-G:
-Cray MPICH with `MPICH_GPU_SUPPORT_ENABLED=1` on `hipMalloc` buffers.
+`type(*)` dummies is no longer needed for them. Cray MPICH 8.1.32 with
+`MPICH_GPU_SUPPORT_ENABLED=1` on `hipMalloc` buffers was verified on LUMI-G on
+2026-12-15 (the oracle of device buffers and the exchange of the moments, 8 and
+16 GCDs; [Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)).
 
 OpenCL needs more: a `cl_mem` is a handle without an address that MPI can
 use, so the buffers need the Intel unified shared memory extension (and an
@@ -1523,7 +1525,9 @@ HPC-X did.
 with the scope of `cuda_cpp` ([Scope](#scope)): D3Q19, single precision, one component without obstacles
 (`FUSED_MOMENTS`), 8 x 8 x 8 tiles, fully periodic domain. The Fortran host is the one of `cuda_cpp`
 (gfortran is the first host compiler of the port), the C interface `backends/lbfast_backend.h` is unchanged.
-CUDA Fortran stays the default backend; `cuda_cpp` is unchanged (below).
+CUDA Fortran stays the default backend; `cuda_cpp` is unchanged (below). On AMD the backend is qualified for
+that scope on MI250X GCDs with ROCm 6.3.4, up to 16 GCDs on two nodes (LUMI-G, 2026-12-15:
+[Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)); no other AMD configuration is qualified.
 
 ### One source for CUDA and HIP
 
@@ -1607,9 +1611,31 @@ What ran where (job r6_H1 1372521 unless stated):
 | HIP on AMD (gfx90a, hipcc 7.2.4 of conda-forge, compile and link only) | make (`gfortran-mpi`) and CMake build and link (one MPI library, one libgfortran, libamdhip64 7.2); fused kernel 42 VGPRs, 36 SGPRs, no spill, no scratch; unit tests built; on a node without an AMD GPU the executable stops with exit status 6, "no GPU visible to this rank" |
 | restart (H1) | files of `cuda_fortran` and `cuda_cpp` of `06517bc` continued exactly (byte-identical to the uninterrupted runs); split runs of HIP on NVIDIA exact; across backends (HIP/CUDA C++, HIP/CUDA Fortran, both directions) and across the platforms of HIP (the platform bit mutated): refused with exit status 2 and the X4c line, continued with `lrestart_exact = .false.`; a reader of `06517bc` on a file of HIP: refused (cuda_cpp: X4c naming the file `cuda_fortran` and X4 `build bit 17`, `build bit 20`; cuda_fortran: X4) and continued as a warm start with `.false.`; an unknown code (7), a named code without backend (3, OpenCL) and a reserved bit (21) refused by name |
 
-Not verified: anything on an AMD GPU (the LUMI kit, `hip_cpp_2026-12/lumi/` of the work area, holds the
-scripts, not run); GPU-aware MPI with device buffers of HIP on Cray MPICH; occupancy, bandwidth and
-scaling on MI250X; the CMake build with the ROCm installation of LUMI.
+Not verified on Medooza: anything on an AMD GPU; it was verified on LUMI-G afterwards (next section).
+
+### Verification on AMD (2026-12-15, LUMI-G)
+
+LBFAST `ca3c9f8` (its restart line revised in `6f0c615`, checked by job 24523845); AMD Instinct MI250X GCDs
+(gfx90a), ROCm 6.3.4 (HIP 6.3.42134, AMD clang 18), PrgEnv-gnu 8.6.0 with GNU Fortran 14.3.0 through the Cray
+wrapper `ftn`, Cray MPICH 8.1.32 with its GTL for GPU-aware MPI, CMake 3.28.3; make (`ftn-mpi`) and CMake
+builds; one MPI rank per GCD, LUMI's `select_gpu` wrapper (`ROCR_VISIBLE_DEVICES=$SLURM_LOCALID`) and the CPU
+binding of the LUMI-G documentation; Taylor-Green D3Q19 single precision. The jobs, logs and the analysis are
+in the notes repository (`hip_cpp_2026-12/lumi_2026-12-15/REPORT.md` of LBFAST_ai).
+
+| | result |
+|---|---|
+| unit tests (device, fields, halo) and the allocation balance of `tests/backend/amd/` | PASS: 20/20, 23/23, 28/28, 18/18 (job 24523173); the backend leaves no allocation or stream after any cycle; the GPU runtime keeps memory once per process (146 MiB at the first work, 2 MiB per code object, 2 MiB for the first stream, 4 MiB at the first pageable copy), paid by the warm-ups of the tests |
+| device mapping, 8 ranks on the 8 GCDs of a node | 8 distinct PCI addresses, `ROCR_VISIBLE_DEVICES` equal to the node-local rank; `contexts_now` 0 after the selection and 1 at the end (device report above) |
+| GPU-aware MPI oracle (device buffers, ring and all pairs) | PASS on 8 ranks of one node and on 16 ranks of two nodes; negative control (`MPICH_GPU_SUPPORT_ENABLED=0`): MPICH error, no PASS (jobs 24523173, 24523298) |
+| Taylor-Green `64^3`, 200 steps: decompositions 1x1x2, 2x2x1, 2x2x2 against one GCD; CMake against make; interface, fields and halo probes at 2x2x2 | restart file and `.dat` files byte-identical; probes PASS, the run with probes identical to the run without (job 24523220) |
+| Taylor-Green `128^3`, 200 steps, 2x2x4 over two nodes | byte-identical to one GCD; halo probe PASS on the 16 ranks (job 24523298) |
+| restart | split runs (100 + 100) exact at 1 GCD and 2x2x2; a file of `cuda_cpp` (A30, nvcc 12.3) refused with X4c (exit status 2) and continued with `lrestart_exact = .false.` (job 24523220); files of HIP on NVIDIA, `cuda_fortran`, code 3 and `v1.1.2` (made from a file of this build) refused and continued as warm starts, the same with and without `6f0c615` (job 24523845) |
+| Taylor-Green `128^3` of the suite (2 ranks, 1x1x2) | viscosity error 1.6656346 %, fit RMS 4.830e-4 (A30, `cuda_cpp` and HIP on NVIDIA: 1.66563 %, 4.830e-4) |
+| performance, measured without a threshold (job 24523356) | `256^3` on one GCD: 3.63 ms per step, 4.62 GLUPS; fused kernel 3.127 ms (87.5 % of the GPU time), 429 GB/s effective (80 B per node per step), 7.4 resident waves per CU (one block of 512 threads per CU: the 40,000 B of LDS); weak scaling (`256^3` per GCD) to 61.2 GLUPS on 16 GCDs (efficiency 0.82), strong scaling of `512^3` to 54.3 GLUPS on 16 GCDs (0.68) |
+
+Not verified on AMD: other ROCm versions (ROCm 7 and the programming environment paired with it),
+`PrgEnv-cray`, more than two nodes, split restart runs on more than one node, other cases than Taylor-Green,
+other AMD GPUs than the MI250X, the achievable bandwidth of the HBM.
 
 ## Limitations
 
@@ -1636,3 +1662,6 @@ scaling on MI250X; the CMake build with the ROCm installation of LUMI.
   other users; the runs with four ranks, two per node, used only free GPUs.
   The two-node timings are therefore indicative, and the benchmark was not
   repeated under clean conditions.
+  With `hip_cpp` the exchange was also verified on the MI250X GCDs of LUMI-G
+  (Cray MPICH 8.1.32, GNU Fortran 14.3.0): 8 ranks on one node and 16 ranks
+  on two nodes ([Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)).
