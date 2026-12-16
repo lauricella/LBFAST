@@ -8,10 +8,12 @@
      the context always outlives the exchanges that use its stream and fields.
    - lbfast_device_selected: the device selected through lbfast_device_select, or -1 before any
      selection (lbfast_device_cuda.cu holds it); lbfast_ctx_create refuses another device.
-   - lbfast_fused_lb_shared_bytes: the dynamic shared memory of the fused kernel, the size of its
-     buffer of post-collision coefficients in the arithmetic kind (lbfast_fused_cuda.cu holds it):
-     the step of the context launches with it, so that the size is computed in one place, with the
-     type of the buffer, and not again with the storage type. */
+   - lbfast_fused_lb_selected_shape: the compute extent along z (8: S, 4: Tp) and the dynamic shared
+     memory of the fused kernel chosen by lbfast_fused_lb_setup, the size of its buffer of
+     post-collision coefficients in the arithmetic kind (lbfast_fused_cuda.cu holds it; status
+     nonzero and zeros before the setup): the step of the context launches with them, so that the
+     size is computed in one place, with the type of the buffer, and not again with the storage
+     type. */
 #ifndef LBFAST_CTX_CUDA_H
 #define LBFAST_CTX_CUDA_H
 
@@ -24,7 +26,7 @@ extern "C" {
 void lbfast_backend_set_detail(const char *text);
 int lbfast_ctx_attach(intptr_t ctx, int delta);
 int lbfast_device_selected(void);
-int lbfast_fused_lb_shared_bytes(void);
+int lbfast_fused_lb_selected_shape(int *compute_tz, int *nbytes);
 
 #ifdef __cplusplus
 }

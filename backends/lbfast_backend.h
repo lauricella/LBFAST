@@ -113,31 +113,51 @@ int lbfast_device_contexts(int n, int *active);
    the driver before the backend did. */
 int lbfast_device_driver_mapped(int *mapped);
 
-/* Once, before the first launch: allows nbytes_shared bytes of dynamic shared memory per block for
-   the fused kernel and prefers the largest shared-memory carveout (as fused_LB_cuda does for the
-   CUDA Fortran kernel). Fails when the GPU cannot provide the memory. */
-int lbfast_fused_lb_setup(int nbytes_shared);
+/* Compute geometries of the fused kernel (EXPERIMENTAL): the variant codes of lbfast_fused_lb_setup. Both
+   keep the 8 x 8 x 8 storage tiles and the layout of every field; they differ in the nodes a block computes.
+   LBFAST_FUSED_S: one block per storage tile (the kernel of CUDA Fortran), 512 threads, the ten coefficients
+   of 10 x 10 x 10 nodes in shared memory. LBFAST_FUSED_TP: the compute tile 8 x 8 x 4, half a storage tile,
+   the two halves consecutive in the block order (blockIdx.x), 256 threads, 10 x 10 x 6 nodes. */
+#define LBFAST_FUSED_S 0
+#define LBFAST_FUSED_TP 1
+
+/* The default variant of this build: LBFAST_FUSED_S in single precision; with 8-byte arithmetic
+   LBFAST_FUSED_S on NVIDIA and LBFAST_FUSED_TP on AMD. The host may choose another one. */
+int lbfast_fused_lb_default_variant(int *variant);
+
+/* Compute extent along z (8 or 4), threads per block and dynamic shared memory in bytes of a variant: the
+   ten post-collision coefficients of the compute tile and its halo in the arithmetic type,
+   10 x 10 x 10 x (compute_tz + 2) x real_bytes. The host checks its own value against it. Invalid value for
+   an unknown code. */
+int lbfast_fused_lb_geometry(int variant, int *compute_tz, int *threads, int *nbytes_shared);
+
+/* The largest dynamic shared memory per block of the current device (CUDA: the opt-in limit; HIP on AMD:
+   the LDS of a workgroup), so that the host can refuse a variant that does not fit with a message of its own. */
+int lbfast_fused_lb_device_shared_limit(int *nbytes);
+
+/* Once, before the first launch: selects the variant of the following launches, allows its nbytes_shared
+   bytes (the value of lbfast_fused_lb_geometry) of dynamic shared memory per block and prefers the largest
+   shared-memory carveout (as fused_LB_cuda does for the CUDA Fortran kernel). Fails when the GPU cannot
+   provide the memory. */
+int lbfast_fused_lb_setup(int variant, int nbytes_shared);
 
 /* Version of this C interface: the host checks it with lbfast_backend_precision and passes it in the
    descriptors (lbfast_ctx_desc.abi_version). Version 2 (2026-12): scalars of the step and of the outputs as
    double, fields and probe values as untyped pointers with their element size, the kinds of the backend
-   queried at run time, the shared memory of the fused kernel given by the backend. */
+   queried at run time, the shared memory of the fused kernel given by the backend for the compute geometry
+   chosen by the host (variants S and Tp, lbfast_fused_lb_geometry). */
 #define LBFAST_ABI_VERSION 2
 
 /* The kinds of the build (backends/common/lbfast_precision.h): bytes of a real of the arithmetic and of a
    stored real, and LBFAST_ABI_VERSION. The host compares them with its own kinds (db, strdb) at start-up. */
 int lbfast_backend_precision(int *real_bytes, int *store_bytes, int *abi_version);
 
-/* Dynamic shared memory of the fused kernel in bytes: the ten post-collision coefficients of the tile and
-   its halo in the arithmetic type, 10*(T+2)^3*real_bytes. The host checks its own value against it and
-   passes it to lbfast_fused_lb_setup. */
-int lbfast_fused_lb_shared_size(int *nbytes_shared);
-
 /* Launches the second-order fused collide-and-stream kernel (fused_LB_kernel of
    lb_cuda_fused_module.f90, D3Q15, D3Q19 or D3Q27 as LATTICE selects, FUSED_MOMENTS) on the grid
-   (gridx,gridy,gridz) of blocks (blockx,blocky,blockz), which must be one block of
-   TILE_DIMx x TILE_DIMy x TILE_DIMz threads per
-   interior tile: reads hfields_in (halo included), isfluid and, at the nodes that are not fluid,
+   (gridx,gridy,gridz) of blocks (blockx,blocky,blockz), with the variant chosen by lbfast_fused_lb_setup,
+   which must be one block of TILE_DIMx x TILE_DIMy x compute_tz threads per compute tile, the
+   TILE_DIMz / compute_tz compute tiles of an interior storage tile consecutive in x (gridx =
+   (TILE_DIMz / compute_tz) nx / TILE_DIMx): reads hfields_in (halo included), isfluid and, at the nodes that are not fluid,
    forces, and writes the interior of hfields_out. Returns the launch status (cudaGetLastError). */
 /* The fields are device addresses of elements of elem_bytes bytes, which must be the size of the storage
    type of the build; omega, fx, fy, fz are converted to the arithmetic type (exactly when it is double, and

@@ -55,12 +55,30 @@ constexpr int TILE_DIMz = GPUTILEZ;
 constexpr int TILEVOL = TILE_DIMx * TILE_DIMy * TILE_DIMz;
 constexpr int nhfields = 10;
 constexpr int nforces = 3;
-constexpr int nhx = TILE_DIMx + 2, nhy = TILE_DIMy + 2, nhz = TILE_DIMz + 2;
-constexpr int nthreads = TILE_DIMx * TILE_DIMy * TILE_DIMz;
+constexpr int nhx = TILE_DIMx + 2, nhy = TILE_DIMy + 2;
 constexpr int nring = 2 * nhx + 2 * TILE_DIMy;
-constexpr int nhalo = nhx * nhy * nhz - nthreads;
-/* dynamic shared memory of the kernel: ten coefficients of the tile and its halo, kind db */
-constexpr int nbytes_shared = 10 * nhx * nhy * nhz * static_cast<int>(sizeof(real_t));
+
+/* Compute geometry of the fused kernel (EXPERIMENTAL, LBFAST_ai cpp_lds_precision_2026-12/COMPUTE_TILE_PLAN.md):
+   a block computes CTZ consecutive z-layers of one storage tile, which keeps its 8 x 8 x 8 layout (node_tile,
+   tiled, the halo tiles, the MPI buffers and every other kernel are unchanged). CTZ = TILE_DIMz is the kernel of
+   the Fortran code (variant S: one block per storage tile); CTZ = 4 is the compute tile 8 x 8 x 4 (variant Tp: two
+   blocks per storage tile, the two halves consecutive in blockIdx.x, the sibling-adjacent order). The per-node
+   algebra (the collision, the ten stores, the gather stages and their order) is the same source for every CTZ:
+   only the block-to-node map, the extent nhz of the shared buffer, the halo distribution and the output index
+   depend on it. The ten coefficients of the CTZ layers and their halo, kind db, are in dynamic shared memory:
+   10 x 10 x 10 x (CTZ + 2) x sizeof(real_t) bytes (S: 40,000 B in FP32, 80,000 B in FP64; Tp: 24,000 / 48,000 B). */
+template <int CTZ>
+struct ComputeTile {
+  static_assert(CTZ >= 1 && TILE_DIMz % CTZ == 0, "the compute extent divides the storage tile");
+  static constexpr int r = TILE_DIMz / CTZ;                       /* compute tiles per storage tile */
+  static constexpr int nhz = CTZ + 2;                             /* z extent of the shared buffer */
+  static constexpr int nthreads = TILE_DIMx * TILE_DIMy * CTZ;    /* one thread per computed node */
+  static constexpr int nhalo = nhx * nhy * nhz - nthreads;        /* halo nodes of the shared buffer */
+  static constexpr int nbytes_shared = 10 * nhx * nhy * nhz * static_cast<int>(sizeof(real_t));
+};
+/* the variants (backends/lbfast_backend.h: LBFAST_FUSED_S, LBFAST_FUSED_TP) */
+constexpr int CTZ_S = TILE_DIMz;
+constexpr int CTZ_TP = 4;
 
 /* abuf(hi,hj,hk,slot) of the Fortran kernel, abuf(0:nhx-1,0:nhy-1,0:nhz-1,1:10), column major */
 #define ABUF(i, j, k, s) abuf[(i) + nhx * ((j) + nhy * ((k) + nhz * ((s) - 1)))]
@@ -95,9 +113,11 @@ __device__ __forceinline__ size_t isfluid_offset(int i, int j, int k, int nx, in
          ex * (static_cast<size_t>(j - 1 + nbuff) + ey * static_cast<size_t>(k - 1 + nbuff));
 }
 
-/* fused_LB_kernel: one block per interior tile, one thread per node of the tile. The Fortran
+/* fused_LB_kernel: one block per compute tile (CTZ layers of an interior storage tile; the whole tile
+   with CTZ = TILE_DIMz, as in the Fortran kernel), one thread per node of the compute tile. The Fortran
    kernel receives its scalars by reference; here omega, fx, fy, fz and the sizes are passed by
    value (the same values), nxblock and nxyblock replace the constants nxblock_d and nxyblock_d. */
+template <int CTZ>
 __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
                                 const store_t *__restrict__ hfields_in,
                                 store_t *__restrict__ hfields_out,
@@ -106,7 +126,12 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
                                 const int nx, const int ny, const int nbuff,
                                 const int nxblock, const int nxyblock)
 {
-  /* all ten post-collision Hermite coefficients of the tile and its halo */
+  /* the compute geometry (ComputeTile); ABUF uses nhz */
+  constexpr int r = ComputeTile<CTZ>::r;
+  constexpr int nhz = ComputeTile<CTZ>::nhz;
+  constexpr int nthreads = ComputeTile<CTZ>::nthreads;
+  constexpr int nhalo = ComputeTile<CTZ>::nhalo;
+  /* all ten post-collision Hermite coefficients of the compute tile and its halo */
   extern __shared__ real_t abuf[];
 
   real_t press, u, v, w, pxx, pyy, pzz, pxy, pxz, pyz;
@@ -120,7 +145,11 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
   const int li = threadIdx.x + 1;
   const int lj = threadIdx.y + 1;
   const int lk = threadIdx.z + 1;
-  const int bx = blockIdx.x + 1, by = blockIdx.y + 1, bz = blockIdx.z + 1;
+  /* the storage tile (bx, by, bz, from 1 as in the Fortran kernel) and the offset koff of the compute tile in it
+     along z: the r compute tiles of a storage tile are consecutive in blockIdx.x (with r = 1: bx = blockIdx.x + 1,
+     koff = 0, the Fortran map) */
+  const int bx = blockIdx.x / r + 1, by = blockIdx.y + 1, bz = blockIdx.z + 1;
+  const int koff = (blockIdx.x % r) * CTZ;
   const int ithread = (li - 1) + TILE_DIMx * (lj - 1) + TILE_DIMx * TILE_DIMy * (lk - 1);
   /* Fortran: intblock=blockIdx%x+blockIdx%y*nxblock_d+blockIdx%z*nxyblock_d+1 */
   const int intblock = bx + by * nxblock + bz * nxyblock + 1;
@@ -140,7 +169,7 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
         hk = 0;
         hj = ih / nhx;
         hi = ih - hj * nhx;
-      } else if (ih < nhx * nhy + TILE_DIMz * nring) {
+      } else if (ih < nhx * nhy + CTZ * nring) {
         int ir = ih - nhx * nhy;
         hk = ir / nring + 1;
         ir = ir - (hk - 1) * nring;
@@ -156,7 +185,7 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
           hi = ir - nhx - 2 * TILE_DIMy;
         }
       } else {
-        const int ir = ih - nhx * nhy - TILE_DIMz * nring;
+        const int ir = ih - nhx * nhy - CTZ * nring;
         hk = nhz - 1;
         hj = ir / nhx;
         hi = ir - hj * nhx;
@@ -166,7 +195,7 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
     /* coordinates (i,j,k) of the node in the subdomain, from 0 to n+1, and its tile */
     const int i = (bx - 1) * TILE_DIMx + hi;
     const int j = (by - 1) * TILE_DIMy + hj;
-    const int k = (bz - 1) * TILE_DIMz + hk;
+    const int k = (bz - 1) * TILE_DIMz + koff + hk;
     int myblock, ii, jj, kk;
     node_tile(i, j, k, nxblock, nxyblock, myblock, ii, jj, kk);
     const int isf = isfluid[isfluid_offset(i, j, k, nx, ny, nbuff)];
@@ -270,18 +299,18 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
 
 #include "backends/common/fused2_stages_c.h"
 
-  /* the node of this thread is an interior node: its tile is intblock and ii=li, jj=lj, kk=lk;
+  /* the node of this thread is an interior node: its tile is intblock and ii=li, jj=lj, kk=lk+koff;
      the diagonal moments are stored as Hermite moments, sum_l (c_la^2 - cs^2) f_l */
-  hfields_out[tiled(li, lj, lk, 1, nhfields, intblock)] = static_cast<store_t>(o0);
-  hfields_out[tiled(li, lj, lk, 2, nhfields, intblock)] = static_cast<store_t>(ox);
-  hfields_out[tiled(li, lj, lk, 3, nhfields, intblock)] = static_cast<store_t>(oy);
-  hfields_out[tiled(li, lj, lk, 4, nhfields, intblock)] = static_cast<store_t>(oz);
-  hfields_out[tiled(li, lj, lk, 5, nhfields, intblock)] = static_cast<store_t>(qxx - cssq * o0);
-  hfields_out[tiled(li, lj, lk, 6, nhfields, intblock)] = static_cast<store_t>(qyy - cssq * o0);
-  hfields_out[tiled(li, lj, lk, 7, nhfields, intblock)] = static_cast<store_t>(qzz - cssq * o0);
-  hfields_out[tiled(li, lj, lk, 8, nhfields, intblock)] = static_cast<store_t>(oxy);
-  hfields_out[tiled(li, lj, lk, 9, nhfields, intblock)] = static_cast<store_t>(oxz);
-  hfields_out[tiled(li, lj, lk, 10, nhfields, intblock)] = static_cast<store_t>(oyz);
+  hfields_out[tiled(li, lj, lk + koff, 1, nhfields, intblock)] = static_cast<store_t>(o0);
+  hfields_out[tiled(li, lj, lk + koff, 2, nhfields, intblock)] = static_cast<store_t>(ox);
+  hfields_out[tiled(li, lj, lk + koff, 3, nhfields, intblock)] = static_cast<store_t>(oy);
+  hfields_out[tiled(li, lj, lk + koff, 4, nhfields, intblock)] = static_cast<store_t>(oz);
+  hfields_out[tiled(li, lj, lk + koff, 5, nhfields, intblock)] = static_cast<store_t>(qxx - cssq * o0);
+  hfields_out[tiled(li, lj, lk + koff, 6, nhfields, intblock)] = static_cast<store_t>(qyy - cssq * o0);
+  hfields_out[tiled(li, lj, lk + koff, 7, nhfields, intblock)] = static_cast<store_t>(qzz - cssq * o0);
+  hfields_out[tiled(li, lj, lk + koff, 8, nhfields, intblock)] = static_cast<store_t>(oxy);
+  hfields_out[tiled(li, lj, lk + koff, 9, nhfields, intblock)] = static_cast<store_t>(oxz);
+  hfields_out[tiled(li, lj, lk + koff, 10, nhfields, intblock)] = static_cast<store_t>(oyz);
 }
 
 /* Probe kernels: the index functions of the fused kernel applied to given positions. */
@@ -317,6 +346,19 @@ static intptr_t last_pointers[4] = {0, 0, 0, 0};
 static real_t last_scalars[4] = {0, 0, 0, 0};
 /* the pointers of the first launch are checked to be device memory of the current device */
 static bool pointers_checked = false;
+/* the compute geometry chosen by lbfast_fused_lb_setup (LBFAST_FUSED_S or LBFAST_FUSED_TP; -1 before the setup) */
+static int selected_variant = -1;
+
+/* compute extent along z and dynamic shared memory of a variant (0 for an unknown code) */
+static int variant_ctz(int variant)
+{
+  return variant == LBFAST_FUSED_S ? CTZ_S : (variant == LBFAST_FUSED_TP ? CTZ_TP : 0);
+}
+static int variant_bytes(int variant)
+{
+  return variant == LBFAST_FUSED_S ? ComputeTile<CTZ_S>::nbytes_shared
+                                   : (variant == LBFAST_FUSED_TP ? ComputeTile<CTZ_TP>::nbytes_shared : 0);
+}
 
 static gpuError_t check_device_pointer(const void *p)
 {
@@ -340,9 +382,11 @@ extern "C" int lbfast_backend_versions(int *compiled_version, int *runtime_versi
   return static_cast<int>(gpuRuntimeGetVersion(runtime_version));
 }
 
-extern "C" int lbfast_fused_lb_shared_bytes(void)
+extern "C" int lbfast_fused_lb_selected_shape(int *compute_tz, int *nbytes)
 {
-  return nbytes_shared;
+  *compute_tz = variant_ctz(selected_variant);
+  *nbytes = variant_bytes(selected_variant);
+  return selected_variant < 0 ? static_cast<int>(gpuErrorInvalidValue) : 0;
 }
 
 extern "C" int lbfast_backend_precision(int *real_bytes, int *store_bytes, int *abi_version)
@@ -353,20 +397,54 @@ extern "C" int lbfast_backend_precision(int *real_bytes, int *store_bytes, int *
   return 0;
 }
 
-extern "C" int lbfast_fused_lb_shared_size(int *nbytes)
+extern "C" int lbfast_fused_lb_default_variant(int *variant)
 {
-  *nbytes = nbytes_shared;
+  /* single precision: S, the qualified kernel, on every platform. 8-byte arithmetic (PRC 8, with or without
+     MIXEDPRC): S on NVIDIA, whose opt-in shared memory per block holds its 80,000 B on the GPUs of the C++
+     backends (checked by the host before the setup), Tp on AMD, where a workgroup has 64 KiB of LDS. */
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+  *variant = sizeof(real_t) == 4 ? LBFAST_FUSED_S : LBFAST_FUSED_TP;
+#else
+  *variant = LBFAST_FUSED_S;
+#endif
   return 0;
 }
 
-extern "C" int lbfast_fused_lb_setup(int nbytes)
+extern "C" int lbfast_fused_lb_geometry(int variant, int *compute_tz, int *threads, int *nbytes_shared)
 {
-  if (nbytes != nbytes_shared) return static_cast<int>(gpuErrorInvalidValue);
+  const int ctz = variant_ctz(variant);
+  if (ctz == 0) return static_cast<int>(gpuErrorInvalidValue);
+  *compute_tz = ctz;
+  *threads = TILE_DIMx * TILE_DIMy * ctz;
+  *nbytes_shared = variant_bytes(variant);
+  return 0;
+}
+
+extern "C" int lbfast_fused_lb_device_shared_limit(int *nbytes)
+{
+  int dev = 0, v = 0;
+  gpuError_t err = gpuGetDevice(&dev);
+  if (err == gpuSuccess) err = gpuDeviceGetAttribute(&v, gpuDevAttrSharedMemPerBlockOptin, dev);
+  *nbytes = v;
+  return static_cast<int>(err);
+}
+
+extern "C" int lbfast_fused_lb_setup(int variant, int nbytes)
+{
+  if (variant_ctz(variant) == 0 || nbytes != variant_bytes(variant)) return static_cast<int>(gpuErrorInvalidValue);
   /* allow the dynamic shared memory and prefer the largest shared carveout; as in fused_LB_cuda,
      the status of the carveout preference is not checked */
-  gpuError_t err = gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel), gpuFuncAttributeMaxDynamicSharedMemorySize, nbytes);
-  if (err != gpuSuccess) return static_cast<int>(err);
-  (void)gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel), gpuFuncAttributePreferredSharedMemoryCarveout, 100);
+  gpuError_t err;
+  if (variant == LBFAST_FUSED_S) {
+    err = gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel<CTZ_S>), gpuFuncAttributeMaxDynamicSharedMemorySize, nbytes);
+    if (err != gpuSuccess) return static_cast<int>(err);
+    (void)gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel<CTZ_S>), gpuFuncAttributePreferredSharedMemoryCarveout, 100);
+  } else {
+    err = gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel<CTZ_TP>), gpuFuncAttributeMaxDynamicSharedMemorySize, nbytes);
+    if (err != gpuSuccess) return static_cast<int>(err);
+    (void)gpuFuncSetAttribute(LBFAST_GPU_KERNEL(fused_LB_kernel<CTZ_TP>), gpuFuncAttributePreferredSharedMemoryCarveout, 100);
+  }
+  selected_variant = variant;
   return 0;
 }
 
@@ -395,11 +473,13 @@ extern "C" int lbfast_fused_lb_launch(const int8_t *isfluid, const void *hfields
   last_scalars[1] = fx;
   last_scalars[2] = fy;
   last_scalars[3] = fz;
-  /* the launch configuration must be the one the kernel is written for: one block per interior
-     tile, one thread per node of the tile */
-  if (blockx != TILE_DIMx || blocky != TILE_DIMy || blockz != TILE_DIMz ||
-      gridx * TILE_DIMx != nx || gridy * TILE_DIMy != ny || gridz * TILE_DIMz != nz ||
-      nbytes != nbytes_shared)
+  /* the launch configuration must be the one the selected kernel is written for: one block per compute tile
+     (r = TILE_DIMz / CTZ of them per interior storage tile, consecutive in x), one thread per node of the
+     compute tile */
+  const int ctz = variant_ctz(selected_variant);
+  if (ctz == 0 || blockx != TILE_DIMx || blocky != TILE_DIMy || blockz != ctz ||
+      gridx * TILE_DIMx != (TILE_DIMz / ctz) * nx || gridy * TILE_DIMy != ny || gridz * TILE_DIMz != nz ||
+      nbytes != variant_bytes(selected_variant))
     return static_cast<int>(gpuErrorInvalidConfiguration);
   if (!pointers_checked) {
     const void *p[4] = {isfluid, hfields_in, hfields_out, forces};
@@ -410,9 +490,12 @@ extern "C" int lbfast_fused_lb_launch(const int8_t *isfluid, const void *hfields
     pointers_checked = true;
   }
   const dim3 grid(gridx, gridy, gridz), block(blockx, blocky, blockz);
-  fused_LB_kernel<<<grid, block, nbytes, reinterpret_cast<gpuStream_t>(stream)>>>(
-      isfluid, hfields_in, hfields_out, forces, omega, fx, fy, fz, nx, ny, nbuff, nxblock,
-      nxblock * nyblock);
+  if (selected_variant == LBFAST_FUSED_S)
+    fused_LB_kernel<CTZ_S><<<grid, block, nbytes, reinterpret_cast<gpuStream_t>(stream)>>>(
+        isfluid, hfields_in, hfields_out, forces, omega, fx, fy, fz, nx, ny, nbuff, nxblock, nxblock * nyblock);
+  else
+    fused_LB_kernel<CTZ_TP><<<grid, block, nbytes, reinterpret_cast<gpuStream_t>(stream)>>>(
+        isfluid, hfields_in, hfields_out, forces, omega, fx, fy, fz, nx, ny, nbuff, nxblock, nxblock * nyblock);
   return static_cast<int>(gpuGetLastError());
 }
 

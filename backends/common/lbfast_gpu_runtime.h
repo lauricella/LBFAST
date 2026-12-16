@@ -68,6 +68,8 @@
 #define gpuFuncAttributePreferredSharedMemoryCarveout cudaFuncAttributePreferredSharedMemoryCarveout
 #define gpuDevAttrClockRate cudaDevAttrClockRate
 #define gpuDevAttrGpuOverlap cudaDevAttrGpuOverlap
+/* the largest dynamic shared memory a block can opt in to */
+#define gpuDevAttrSharedMemPerBlockOptin cudaDevAttrMaxSharedMemoryPerBlockOptin
 
 #define gpuMalloc cudaMalloc
 #define gpuFree cudaFree
@@ -148,6 +150,13 @@
 #define gpuDevAttrClockRate hipDeviceAttributeClockRate
 /* CUDA's GpuOverlap is "asyncEngineCount > 0"; the backend reports only whether it is nonzero */
 #define gpuDevAttrGpuOverlap hipDeviceAttributeAsyncEngineCount
+/* the largest dynamic shared memory a block can use: on NVIDIA the opt-in limit of CUDA, on AMD the LDS of a
+   workgroup (64 KiB on gfx90a) */
+#ifdef LBFAST_HIP_NVIDIA
+#define gpuDevAttrSharedMemPerBlockOptin hipDeviceAttributeSharedMemPerBlockOptin
+#else
+#define gpuDevAttrSharedMemPerBlockOptin hipDeviceAttributeMaxSharedMemoryPerBlock
+#endif
 
 #define gpuMalloc hipMalloc
 #define gpuFree hipFree

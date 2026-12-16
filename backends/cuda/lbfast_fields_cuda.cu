@@ -575,13 +575,16 @@ extern "C" int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, d
   /* the whole device first, as fused_LB_cuda before the launch of the CUDA Fortran kernel */
   gpuError_t err = gpuDeviceSynchronize();
   if (err != gpuSuccess) return fail_rt(err, "device fields: synchronization before the fused kernel");
-  /* the size of the shared buffer of the kernel, in its arithmetic kind (with MIXEDPRC, 10*(T+2)^3 times the
-     size of the arithmetic type, not of the storage type of the fields) */
-  const int nbytes = lbfast_fused_lb_shared_bytes();
+  /* the compute geometry chosen at the setup and the size of the shared buffer of the kernel, in its
+     arithmetic kind (with MIXEDPRC, the size of the arithmetic type, not of the storage type of the fields):
+     one block per compute tile, TILE_DIMz / ctz of them per interior storage tile, consecutive in x */
+  int ctz = 0, nbytes = 0;
+  (void)lbfast_fused_lb_selected_shape(&ctz, &nbytes);
+  const int r = ctz > 0 ? TILE_DIMz / ctz : 1;
   const int st = lbfast_fused_lb_launch(
       static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr), c->f[field_in].ptr, c->f[field_out].ptr,
-      c->f[LBFAST_FIELD_FORCES].ptr, static_cast<int>(sizeof(store_t)), omega, fx, fy, fz, d.nx, d.ny, d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, d.nx / TILE_DIMx, d.ny / TILE_DIMy,
-      d.nz / TILE_DIMz, TILE_DIMx, TILE_DIMy, TILE_DIMz, nbytes, reinterpret_cast<intptr_t>(c->stream));
+      c->f[LBFAST_FIELD_FORCES].ptr, static_cast<int>(sizeof(store_t)), omega, fx, fy, fz, d.nx, d.ny, d.nz, d.nbuff, d.nxblock, d.nyblock, d.nzblock, r * d.nx / TILE_DIMx, d.ny / TILE_DIMy,
+      d.nz / TILE_DIMz, TILE_DIMx, TILE_DIMy, ctz, nbytes, reinterpret_cast<intptr_t>(c->stream));
   if (st != 0)
     return fail_rt(static_cast<gpuError_t>(st), "device fields: launch of the fused kernel from field %d to field %d",
                    field_in, field_out);

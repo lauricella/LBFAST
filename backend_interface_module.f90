@@ -80,6 +80,8 @@ module backend_interface
    ! Version of the C interface this host is built for (C: LBFAST_ABI_VERSION); compared with the
    ! backend's by lbfast_backend_precision and passed in lbfast_ctx_desc%abi_version
    integer(c_int), parameter :: lbfast_abi_version=2
+   ! compute geometries of the fused kernel (backends/lbfast_backend.h: LBFAST_FUSED_S, LBFAST_FUSED_TP)
+   integer(c_int), parameter :: lbfast_fused_s=0,lbfast_fused_tp=1
 
    ! Descriptor of a backend context (C: lbfast_ctx_desc); struct_bytes = c_sizeof(desc)
    type, bind(C) :: lbfast_ctx_desc
@@ -178,11 +180,38 @@ module backend_interface
 
       ! ------------------------------------------------------------- fused kernel
 
-      function lbfast_fused_lb_setup(nbytes_shared) bind(C,name='lbfast_fused_lb_setup') result(ierr)
+      ! the compute geometry (variant: lbfast_fused_s, lbfast_fused_tp) of the following launches and
+      ! its dynamic shared memory
+      function lbfast_fused_lb_setup(variant,nbytes_shared) bind(C,name='lbfast_fused_lb_setup') result(ierr)
          import :: c_int
-         integer(c_int), value :: nbytes_shared
+         integer(c_int), value :: variant,nbytes_shared
          integer(c_int) :: ierr
       end function lbfast_fused_lb_setup
+
+      ! the default variant of the build and platform
+      function lbfast_fused_lb_default_variant(variant) bind(C,name='lbfast_fused_lb_default_variant') &
+       result(ierr)
+         import :: c_int
+         integer(c_int) :: variant
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_default_variant
+
+      ! compute extent along z, threads per block and dynamic shared memory of a variant
+      function lbfast_fused_lb_geometry(variant,compute_tz,threads,nbytes_shared) &
+       bind(C,name='lbfast_fused_lb_geometry') result(ierr)
+         import :: c_int
+         integer(c_int), value :: variant
+         integer(c_int) :: compute_tz,threads,nbytes_shared
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_geometry
+
+      ! the largest dynamic shared memory per block of the current device
+      function lbfast_fused_lb_device_shared_limit(nbytes) bind(C,name='lbfast_fused_lb_device_shared_limit') &
+       result(ierr)
+         import :: c_int
+         integer(c_int) :: nbytes
+         integer(c_int) :: ierr
+      end function lbfast_fused_lb_device_shared_limit
 
       ! the kinds of the backend (bytes of an arithmetic and of a stored real) and the version of its
       ! C interface
@@ -192,14 +221,6 @@ module backend_interface
          integer(c_int) :: real_bytes,store_bytes,abi_version
          integer(c_int) :: ierr
       end function lbfast_backend_precision
-
-      ! dynamic shared memory of the fused kernel, as the backend computes it
-      function lbfast_fused_lb_shared_size(nbytes_shared) bind(C,name='lbfast_fused_lb_shared_size') &
-       result(ierr)
-         import :: c_int
-         integer(c_int) :: nbytes_shared
-         integer(c_int) :: ierr
-      end function lbfast_fused_lb_shared_size
 
       function lbfast_fused_lb_launch(isfluid,hfields_in,hfields_out,forces,elem_bytes,omega,fx,fy,fz, &
        nx,ny,nz,nbuff,nxblock,nyblock,nzblock,gridx,gridy,gridz,blockx,blocky,blockz, &
