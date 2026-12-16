@@ -28,7 +28,9 @@ must.
 | category | what is checked | criterion |
 |---|---|---|
 | `TRANSPORT` | the MPI datatypes of the halo exchanges, with `tests/mpi_datatype_probe.F90` on two ranks (host buffers): the 2-byte storage type (`MPI_Type_contiguous(2, MPI_BYTE)`), `MPI_REAL`, `MPI_DOUBLE_PRECISION`, `MPI_INTEGER1` | size and extent of one element, lower bound 0; all 65,536 binary16 patterns, binary32 and binary64 patterns of every exponent (zeros, subnormals, infinities, quiet and signalling NaNs, both signs) and the 256 int8 values arrive bit for bit with the expected byte count, sent as `n` elements and as one contiguous type of `n` elements. `MPI_REAL2` is only reported |
-| `DECOMPOSITION` | each grid against one rank: every array and the solid mask of `output/restart.raw` (written whole, `lrestart_full`), every RAW frame, the `.xdmf` files, the `.dat` diagnostics | arrays, mask and frames bit for bit; `.xdmf` the same content (section 3); `.dat` the same rows, columns and step column (their values reported, section 3) |
+| `DECOMPOSITION` | each grid against one rank: the fields, i.e. every array and the solid mask of `output/restart.raw` (written whole, `lrestart_full`) and every RAW frame (3D and planes) | bit for bit |
+| `METADATA` | each grid against one rank: the `.xdmf` files | the same content (section 3) |
+| `DIAGNOSTICS` | each grid against one rank: the `.dat` files | the same rows, columns and step column; their values reported, not judged (section 3) |
 | `RESTART` | a checkpoint written on one grid and continued on another, against the uninterrupted one-rank run | restart arrays, mask and the RAW frames of both runs bit for bit |
 | `NEGATIVE` | the comparison applied to a build whose halo messages of the moments are empty | the comparison must FAIL (section 4) |
 | `STABILITY` | each run: exit status, the step reached, every value of the restart arrays and frames | status 0, the expected step, no NaN or infinity |
@@ -62,8 +64,16 @@ missing halo exchange could not change a state that does not change.
   `DataItem`, the MPI-IO writer of a run on several ranks (`write_file_raw_par`) no `Endian` attribute, which XDMF
   reads as the native byte order, the same on a little-endian host. So the files of one rank and of several ranks
   are not byte-identical but equivalent; this is reported (`xdmf of N files equivalent, not identical`) and does
-  not fail the case. Any other difference (dimensions, type, precision, file name, another byte order) fails it.
-  The missing attribute of the MPI-IO writer is a small inconsistency of the writers, recorded, not changed.
+  not fail the case (the plane writer of one rank writes the value after a line break, `Endian="\n Little"`,
+  also accepted as the same order). Any other difference (dimensions, type, precision, file name, another byte
+  order) is a `METADATA` failure, reported with the value of one rank and that of the grid; the fields keep their
+  own verdict.
+- Two inconsistencies of the writers found by these tests, recorded, not changed (output code, outside the
+  task): the missing `Endian` of the MPI-IO writers; and the `.xdmf` of a **2D plane** written by the MPI-IO
+  writer on a grid where rank 0 holds no part of the plane (`write_file_raw_par2D` writes it from rank 0 with
+  `gsizes_plane`, which `print_module.f90` sets only on the ranks that hold the plane): its dimensions are not
+  those of the plane (the obstacle case, plane `y = 33`, on 2x2x1 and 1x2x2), while the RAW plane itself is bit
+  for bit right. The extended tier reports it as a `METADATA` failure of those grids.
 - The trailer of the restart file holds scalars that are global sums (the phase-mass target): they are not compared
   as fields.
 

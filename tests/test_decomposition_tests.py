@@ -122,24 +122,31 @@ class Compare(unittest.TestCase):
     def test_outputs(self):
         write_run(self.tmp / "ref")
         write_run(self.tmp / "same")
-        f, m, d, rep = rd.compare_outputs(self.tmp / "ref", self.tmp / "same")
-        self.assertEqual((f, m, d, rep), ([], [], [], []))
+        f, m, d, rep, mrep, nx = rd.compare_outputs(self.tmp / "ref", self.tmp / "same")
+        self.assertEqual((f, m, d, rep, mrep, nx), ([], [], [], [], [], 3))
         write_run(self.tmp / "frame", frame_flip=True)
         self.assertEqual(rd.compare_outputs(self.tmp / "ref", self.tmp / "frame")[0], ["frame out_rho_000040.raw"])
         # another dimension: a metadata problem
         write_run(self.tmp / "xdmf", xdmf_text=xdmf(dims="8 8 32"))
-        self.assertEqual(len(rd.compare_outputs(self.tmp / "ref", self.tmp / "xdmf")[1]), 3)
+        meta = rd.compare_outputs(self.tmp / "ref", self.tmp / "xdmf")[1]
+        self.assertEqual(len(meta), 3)
+        self.assertIn("'8 8 16' on one rank, '8 8 32' on this grid", meta[0])
         # the MPI-IO writer without Endian: equivalent on a little-endian host, reported, not a problem
         write_run(self.tmp / "endian", xdmf_text=xdmf(endian=""))
-        f, m, d, rep = rd.compare_outputs(self.tmp / "ref", self.tmp / "endian")
+        f, m, d, rep, mrep, nx = rd.compare_outputs(self.tmp / "ref", self.tmp / "endian")
         self.assertEqual((f, m, d), ([], [], []))
-        self.assertTrue(rep and "3 files equivalent" in rep[0])
+        self.assertTrue(mrep and "3 of 3 files equivalent" in mrep[0])
+        # the plane writer: a line break before the value
+        write_run(self.tmp / "ws", xdmf_text=xdmf(endian=' Endian="\n Little"'))
+        f, m, d, rep, mrep, nx = rd.compare_outputs(self.tmp / "endian", self.tmp / "ws")
+        self.assertEqual(m, [])
+        self.assertTrue(mrep and "white space" in mrep[0])
         # another byte order is a problem
         write_run(self.tmp / "big", xdmf_text=xdmf(endian=' Endian="Big"'))
         self.assertEqual(len(rd.compare_outputs(self.tmp / "ref", self.tmp / "big")[1]), 3)
         # last digits of a global sum: reported, not a problem
         write_run(self.tmp / "sum", dat_rows=["10 1.0000000001E+00 -1.0E-02", "20 9.9000000000E-01 -2.0E-02"])
-        f, m, d, rep = rd.compare_outputs(self.tmp / "ref", self.tmp / "sum")
+        f, m, d, rep, mrep, nx = rd.compare_outputs(self.tmp / "ref", self.tmp / "sum")
         self.assertEqual((f, m, d), ([], [], []))
         self.assertTrue(rep and rep[0].startswith("taylorgreen.dat 1.0e-10"))
         # another step or another number of rows: a problem

@@ -22,6 +22,8 @@ Five categories, reported apart:
                  exchange and the whole report is FAIL.
   STABILITY      exit status 0, the step reached, every value of the restart arrays and frames
                  finite.
+For every grid the fields (DECOMPOSITION), the .xdmf metadata (METADATA) and the .dat diagnostics
+(DIAGNOSTICS) have separate verdicts.
 Accuracy against analytic solutions is not judged here (tests/run_full_validation.py).
 
 Why bit for bit. A node is updated from its neighbours only, the halo messages carry the stored
@@ -39,11 +41,12 @@ initial one (otherwise a missing halo exchange could not change anything).
 Diagnostics and metadata. The .dat files hold global sums (the Taylor-Green energy, the Laplace
 pressure jump, ...), whose last digits depend on the order of the reduction over the ranks: their
 largest relative difference is reported, and it never decides a PASS; another number of rows or
-columns, or another step column, is a FAIL. The .xdmf files (metadata: global dimensions, type and
-file name) must have the same content: the writer of one rank puts Endian="Little" in them, the MPI-IO
-writer of several ranks no Endian attribute, which XDMF reads as the native order, the same on a
-little-endian host; such a difference is reported as equivalent, any other one is a FAIL. time.dat and
-the logs are not compared.
+columns, or another step column, is a DIAGNOSTICS FAIL. The .xdmf files (metadata: global dimensions,
+type and file name) must have the same content: the writer of one rank puts Endian="Little" in them
+(the plane writer with a line break before the value), the MPI-IO writer of several ranks no Endian
+attribute, which XDMF reads as the native order, the same on a little-endian host; such a difference is
+reported as equivalent, any other one (another dimension, type or byte order) is a METADATA FAIL. time.dat
+and the logs are not compared.
 
 Every configuration is built with an MPI Make target (default nvfortran-mpi) in its own copy of
 the sources (OUTPUT/build/NAME): the repository and its defines.h are not modified. Every run is
@@ -401,8 +404,15 @@ def xdmf_canonical(path):
         return None
     elements, endians = [], set()
     for el in root.iter():
-        attrs = dict(el.attrib)
-        endians.add(attrs.pop("Endian", None))
+        attrs = {k: " ".join(v.split()) for k, v in el.attrib.items()}
+        e = el.attrib.get("Endian")
+        if e is not None and e != e.strip():
+            endians.add("'{}' (with white space)".format(e.strip()))
+        attrs.pop("Endian", None)
+        if e is not None and e == e.strip():
+            endians.add(e)
+        elif e is None:
+            endians.add(None)
         elements.append((el.tag, tuple(sorted(attrs.items())), (el.text or "").strip()))
     return elements, endians
 
@@ -416,10 +426,16 @@ def compare_xdmf(a, b):
     if ca is None or cb is None:
         return "DIFFER", "not XML"
     if ca[0] != cb[0]:
-        diff = [x for x, y in zip(ca[0], cb[0]) if x != y]
-        return "DIFFER", "content: {}".format(diff[0] if diff else "number of elements")
+        diff = [(x, y) for x, y in zip(ca[0], cb[0]) if x != y]
+        if not diff:
+            return "DIFFER", "number of elements"
+        (tag, xa, _), (_, xb, _) = diff[0]
+        da, db_ = dict(xa), dict(xb)
+        keys = [k for k in sorted(set(da) | set(db_)) if da.get(k) != db_.get(k)]
+        return "DIFFER", "{} {}: '{}' on one rank, '{}' on this grid".format(
+            tag, ",".join(keys), ";".join(str(da.get(k)) for k in keys), ";".join(str(db_.get(k)) for k in keys))
     host = "Little" if sys.byteorder == "little" else "Big"
-    ok = {None, "Native", host}
+    ok = {None, "Native", host, "'{}' (with white space)".format(host)}
     if (ca[1] | cb[1]) <= ok:
         return "EQUIVALENT", "Endian attribute {} against {} (the same byte order on this host)".format(
             "/".join(sorted(str(e) for e in ca[1])), "/".join(sorted(str(e) for e in cb[1])))
@@ -440,8 +456,9 @@ def dat_rows(path):
 
 
 def compare_outputs(ref, other):
-    """Frames (bit for bit), .xdmf (bytes), .dat (structure; largest relative difference).
-    Returns (field problems, metadata problems, diagnostics problems, diagnostics report)."""
+    """Frames (bit for bit), .xdmf (content), .dat (structure; largest relative difference).
+    Returns (field problems, metadata problems, diagnostics problems, diagnostics report,
+    metadata report, number of .xdmf files compared)."""
     fields, meta, diag, report = [], [], [], []
     fa = sorted(p.relative_to(ref).as_posix() for p in (ref / "output").glob("out_*.raw"))
     fb = sorted(p.relative_to(other).as_posix() for p in (other / "output").glob("out_*.raw"))
@@ -454,17 +471,18 @@ def compare_outputs(ref, other):
     xb = sorted(p.relative_to(other).as_posix() for p in other.rglob("*.xdmf"))
     if xa != xb:
         meta.append("xdmf lists differ")
-    equivalent = {}
+    equivalent, nx = {}, 0
     for f in xa:
         if f not in xb:
             continue
+        nx += 1
         verdict, detail = compare_xdmf(ref / f, other / f)
         if verdict == "DIFFER":
-            meta.append("xdmf {}: {}".format(Path(f).name, detail))
+            meta.append("{}: {}".format(Path(f).name, detail))
         elif verdict == "EQUIVALENT":
             equivalent.setdefault(detail, []).append(Path(f).name)
-    for detail, names in equivalent.items():
-        report.append("xdmf of {} files equivalent, not identical: {}".format(len(names), detail))
+    metarep = ["{} of {} files equivalent, not identical: {}".format(len(names), nx, detail)
+               for detail, names in equivalent.items()]
     for path in sorted(ref.glob("*.dat")):
         if path.name == "time.dat":
             continue
@@ -489,7 +507,7 @@ def compare_outputs(ref, other):
                 elif not isinstance(x, float) and x != y:
                     diag.append(path.name + ": text differs")
         report.append("{} {:.1e}".format(path.name, worst))
-    return fields, meta, diag, report
+    return fields, meta, diag, report, metarep, nx
 
 
 # ---------------------------------------------------------------------------------------- tests
@@ -573,13 +591,18 @@ def decomposition(args, out, report, cfg, binary, layouts):
         report.add("STABILITY", name, grid, PASS if unstable is None else FAIL, unstable or
                    "status 0, step {}, every value finite".format(nsteps))
         field = compare_restart(base / "1x1x1" / "output" / "restart.raw", d / "output" / "restart.raw")
-        frames, meta, diag, rep = compare_outputs(base / "1x1x1", d)
-        problems = ([field] if field else []) + frames + meta + diag
+        frames, meta, diag, rep, metarep, nx = compare_outputs(base / "1x1x1", d)
+        problems = ([field] if field else []) + frames
         nframes = len(list((d / "output").glob("out_*.raw")))
         report.add("DECOMPOSITION", name, grid, PASS if not problems else FAIL,
-                   ("restart arrays, mask and {} frames bit for bit; xdmf same content; diagnostics and metadata "
-                    "(not judged): {}".format(nframes, "; ".join(rep) or "identical"))
+                   "restart arrays, mask and {} frames bit for bit".format(nframes)
                    if not problems else "; ".join(problems)[:600])
+        report.add("METADATA", name, grid, PASS if not meta else FAIL,
+                   ("{} .xdmf files: same content{}".format(nx, ("; " + "; ".join(metarep)) if metarep else ", identical")
+                    if not meta else "; ".join(meta)[:600]))
+        report.add("DIAGNOSTICS", name, grid, PASS if not diag else FAIL,
+                   ("same rows, columns and steps; values (order of the global sums, not judged): {}".format(
+                       ", ".join(rep) or "identical") if not diag else "; ".join(diag)[:600]))
 
 
 def restart_test(args, out, report, cfg, binary, first, second):
