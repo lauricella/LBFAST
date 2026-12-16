@@ -375,6 +375,13 @@ These lines are messages only: they change no check and no decision of the reade
 exact continuation across backends or platforms stays refused (X4c), and a warm start
 (`lrestart_exact = .false.`) stays the way to continue such a file.
 
+EXPERIMENTAL (branch `cpp-precision-tp`, not in `development`): a C++ build with 8-byte arithmetic
+(`PRC 8`, with or without `MIXEDPRC` `STRPRC 4`) also prints `WARNING: restart: 8-byte arithmetic
+(PRC 8) in the C++ backends (EXPERIMENTAL) has no restart test: ...`. The compute geometry of the
+fused kernel (`LBFAST_FUSED_TILE`, S or Tp) is not recorded in the file; S and Tp give byte-identical
+results in every case measured on NVIDIA, so a continuation across them is exact there
+([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Precisions and compute geometries).
+
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond the
 Taylor-Green split runs (instrumented and plain; on more than one rank only after the correction of
 the 2-byte halo transport of 2026-12, in `development` and in `v1.2.1`, see section 7), builds without

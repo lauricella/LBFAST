@@ -1821,6 +1821,49 @@ The regression on the A30 GPUs of Medooza, against `99a1b74` (D3Q19 and every `c
 | C++ backends, three lattices | single-step oracle PASS; CUDA Fortran = `cuda_cpp` without fused multiply-add, and = `cuda_cpp` compiled by nvc++ with it; CMake = make; the gfortran host = the nvfortran host from the same checkpoint; decompositions 1x1x2, 2x1x1, 2x2x1, 2x2x2 and 1x1x8 byte-identical to one rank (restart files, frames, planes and their `.xdmf`; `taylorgreen.dat` as recorded in [Lattices](#lattices)); probes and halo poisoning PASS and identical to the runs without; GPU-aware MPI oracle PASS; split runs, changes of grid and odd checkpoints exact; refusals across backends and lattices with their warm starts; uniform flow and conservation as on `efa4cc0`; unit tests (with `compute-sanitizer`: no leak) PASS; Taylor-Green `128^3` 1.6095065594 %, 1.6656341488 %, 1.6523020863 % |
 | restart admission lines | only the text changes: the preprocessed `print_module.f90` differs only in `restart_q_lines`, every other object and every function of `print_module.o` but `restart_q_lines` is identical (line numbers passed to the Fortran runtime aside), the runs give the same exit status and files and the same `out.log` but for the admission lines |
 
+## Precisions and compute geometries (EXPERIMENTAL, branch `cpp-precision-tp`)
+
+**Not in `development`, not qualified.** This branch admits, experimentally, 8-byte arithmetic in the C++ backends
+and the compute tile Tp of the fused kernel; the qualified scope of the backends stays single precision with the
+kernel S. Everything below is the state of the branch; nothing changes for a build of `development`.
+
+| | content |
+|---|---|
+| C interface version 2 | `LBFAST_ABI_VERSION 2` (`backends/lbfast_backend.h`): the kinds of the backend queried at start-up (`lbfast_backend_precision`: bytes of the arithmetic and storage types, interface version) and compared with the host (`db`, `strdb`), which stops on any mismatch; the scalars of the step and of the output (`omega`, `fx`, `fy`, `fz`) as `double`, converted explicitly to the arithmetic type by the backend; fields and probe values as untyped pointers with their element size, checked against the storage type; versioned descriptors (`lbfast_ctx_desc` with `abi_version`, `real_bytes`, `host_elem_bytes`); the shared memory of the fused kernel from the backend, in the arithmetic type (the size of the storage type was used by the step of a context: a latent defect for `MIXEDPRC`, corrected); bit patterns of the diagnostics as 64-bit integers of the width of the element (no implicit truncation or widening) |
+| compute geometries | the fused kernel is a template on its compute extent along z: **S** (8x8x8, one block of 512 threads per storage tile, the kernel of CUDA Fortran) and **Tp** (8x8x4, half a storage tile, 256 threads, the two halves consecutive in the block order); the storage tiles, the layout of every field, the halo tiles, the MPI buffers and every other kernel are unchanged; one source of the per-node algebra (collision, stores, generated gather stages) for both |
+| shared memory | ten coefficients of the compute tile and its halo, in the arithmetic type: S 40,000 B (FP32) / 80,000 B (8-byte arithmetic), Tp 24,000 B / 48,000 B |
+| selection | `LBFAST_FUSED_TILE`: unset = the default of the build (S in single precision; with 8-byte arithmetic S on NVIDIA, Tp on AMD), `8x8x8` or `S`, `8x8x4` or `Tp`; the same on every rank; the host checks the shared memory of the backend against its own value and against the limit of the device (CUDA: the opt-in limit; AMD: the 64 KiB of LDS of a workgroup) and stops with a message, never falling back to another geometry or precision; rank 0 prints the variant, the compute tile, the threads, the shared memory and the kinds |
+| precisions | `PRC 4` (qualified); EXPERIMENTAL `PRC 8` and `PRC 8` `MIXEDPRC` `STRPRC 4`; refused: `PRC 4` with `MIXEDPRC`, `STRPRC 8` with `MIXEDPRC`, `STRPRC 2` |
+| mixed precision | the operations of `fused_LB_kernel` of CUDA Fortran: moments read from 4-byte storage and widened exactly; the moment update in 8 bytes with the force of the arithmetic kind, its results rounded to the storage kind; the collision with the force rounded to the storage kind; the coefficients, the shared buffer and the gather in 8 bytes; the ten outputs rounded once to the storage kind; halo buffers and MPI messages of 4-byte values; restart files of 4-byte values (trailer: `strdb` 4, `db` 8); the output velocity as `copy_print` |
+| restart | no change of format; files of 8-byte arithmetic carry `db = 8` (and `RB = 8` in FP64); a switch of precision is refused (exit status 2) and continued as a warm start; the compute geometry is not in the file: S and Tp give byte-identical results in every case measured, so a continuation across them is exact there (section Verification below); the admission line `8-byte arithmetic (PRC 8) in the C++ backends (EXPERIMENTAL) has no restart test` is printed at every accepted load |
+
+### Verification (A30, Medooza; no AMD GPU)
+
+Builds of D3Q15, D3Q19, D3Q27 in single precision, double precision and mixed 8/4: `cuda_cpp` (nvfortran and gfortran
+hosts, make and CMake), HIP for NVIDIA, CUDA Fortran (the reference), the builds without fused multiply-add, and hip_cpp
+for gfx90a (compile only); Taylor-Green with a body force on three axes. Jobs pt_B1-B3, pt_V1-V5 (notes repository,
+`precision_tp_2026-12/`).
+
+| | result |
+|---|---|
+| single precision | every GPU function of `development` has the same SASS in the branch (the S instantiation of the fused kernel included); S and Tp byte-identical to `development` (17 files of 200 steps, three lattices, `cuda_cpp` and HIP for NVIDIA); the oracle of the branch gives the output of the oracle before the change |
+| resources (nvcc 12.3, sm_80; ROCm 7.2.4, gfx90a) | no spill in any configuration; registers / VGPRs of the fused kernel: FP32 S 40 / 42, Tp 39-40 / 44; FP64 S 54 / 54, Tp 48 / 58; mixed S 56 / 58, Tp 53 / 62 (D3Q27) |
+| single-step oracle | PASS in every precision, lattice, geometry and build, CUDA Fortran included (126 runs): worst difference over the a priori bound 0.10-0.16 in FP64, 0.70-0.76 in mixed (where the storage roundings dominate); the wrong references detected |
+| S against Tp | byte-identical in every case measured: every file of 200 steps at one rank and 2x2x2, for `cuda_cpp`, HIP for NVIDIA and the gfortran host, FP32, FP64 and mixed, three lattices; uniform flow; Taylor-Green `128^3` |
+| CUDA Fortran against C++ | bit for bit without fused multiply-add after 1, 10, 200 steps (S and Tp, FP64 and mixed, three lattices); with it, FP64 within 6-150 ulp of the scale of each field after 200 steps (contraction); in mixed precision the FP64 differences are usually rounded away by the 4-byte storage (D3Q19: identical after 200 steps) |
+| uniform flow | every field exactly uniform, with and without a body force; FP64: `w` = `0.04 + 100 fz` within 6e-16 |
+| conservation (200 steps) | FP64: `p*` within 1.3e-14 of the sum of its magnitudes, momentum increase equal to `n steps F` within 8e-15 (relative); mixed: `p*` 7.5e-10, momentum increase -1.45e-4 of `n steps F` (the rounding of the velocity update to 4-byte storage under a weak force; FP32 -2.9e-4) |
+| decompositions | 1x1x2, 2x1x1, 2x2x1, 2x2x2, 1x1x8 byte-identical to one rank (restart files, frames, planes, `.xdmf`), S and Tp; `taylorgreen.dat` differs at most by one unit of the last printed digit of `log(E/E0)` (1e-11), within the a priori bound of the reordering of its real64 sums (1.2e-10) |
+| restart | split runs, changes of grid, odd checkpoints, S -> Tp and Tp -> S (also with a change of grid): exact (restart file and frames), FP64 and mixed, three lattices; across precisions and backends refused (exit status 2) and continued as warm starts |
+| probes, poisoning | interface, fields and halo probes PASS (35 lines, no FAIL) and runs identical to the runs without; halo poisoning before and after every exchange and fields poisoning on host and device: identical (72 of 72) |
+| unit tests | device 26, fields 23, halo 28 checks PASS in every precision (`cuda`, `hip-nvidia`); under `compute-sanitizer` no leak and only the out-of-memory errors the tests provoke; built for `hip-amd` |
+| `compute-sanitizer` on the solver | racecheck 0 hazards (18 runs: three precisions, three lattices, S and Tp), synccheck 0 errors; memcheck no leak and no invalid access (4 API errors per run, all from the device query of UCX in `MPI_Init`) |
+| Taylor-Green `128^3` of the suite | FP64: viscosity error 1.6222498757 % (D3Q15), 1.6734469977 % (D3Q19), 1.6563818008 % (D3Q27), CUDA Fortran, S and Tp identical; mixed 1.6222503 %, 1.6734451 %, 1.6563834 % (S = Tp; CUDA Fortran within 7e-7 points); criteria 3 % and 2e-3 met |
+| start-up refusals | an invalid `LBFAST_FUSED_TILE` and values that differ between ranks stop the run (exit 6); `pbc_x = 0` refused |
+
+Not verified: anything on an AMD GPU (the LUMI package `precision_tp_2026-12/lumi_fp64/` of the notes repository is
+prepared, not run), more than one node, other cases than Taylor-Green and the uniform flow, `STRPRC 2`, `HIGHORDER`.
+
 ## Limitations
 
 - Only the configuration of the [Scope](#scope) is supported. Double
