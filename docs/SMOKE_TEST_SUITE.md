@@ -276,3 +276,10 @@ small diffuse-interface geometries. A passing smoke test establishes basic
 build and runtime integrity, not quantitative agreement with the reference
 period, viscosity, or stationary pressure jump. Use the full drivers linked
 from the main README for scientific validation.
+
+The qualitative checks of this suite do not detect a decomposition-dependent
+result: in 2026-12 a run with half-precision storage on two ranks whose halo
+exchanges moved nothing passed the Laplace, Taylor-Green and Poiseuille checks.
+Decomposition independence is checked quantitatively, against one rank and bit
+for bit, by `tests/run_decomposition_tests.py`
+([`DECOMPOSITION_TESTS.md`](DECOMPOSITION_TESTS.md)).
