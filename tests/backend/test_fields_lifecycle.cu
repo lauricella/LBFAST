@@ -154,12 +154,12 @@ static void warm_up(int dev, int n, int skip, const int *fill)
 }
 
 /* The size of an allocation that no GPU can hold: the moments (one field: 512 nodes x 10 components x 4
-   bytes per tile, n/8 + 2 tiles per axis) of the smallest cube, n a multiple of the tile, whose moments
+   bytes per tile in single precision, 8 with 8-byte storage, n/8 + 2 tiles per axis) of the smallest cube, n a multiple of the tile, whose moments
    exceed the total memory of the GPU. 64-bit integers; false if a product would overflow or n would not
    fit an int. */
 static bool impossible_size(int64_t total, int *n_out, int64_t *bytes_out)
 {
-  const int64_t per_tile = 512LL * 10 * 4;
+  const int64_t per_tile = 512LL * 10 * static_cast<int64_t>(sizeof(lbfast_store_t));
   for (int64_t n = T; n <= INT_MAX - 2 * T; n += T) {
     const int64_t nb = n / T + 2;
     if (nb > INT64_MAX / nb || nb * nb > INT64_MAX / nb || nb * nb * nb > INT64_MAX / per_tile) return false;
@@ -261,12 +261,14 @@ int main()
     int elem = 0, mtype = 0, mdev = -1;
     if (s == 0) s = lbfast_field_info(c, f, &bytes, &elem, &mtype, &mdev);
     const int nb = d.nxblock * d.nyblock * d.nzblock;
-    const int64_t expect = f <= 2 ? 512LL * 10 * nb * 4
+    /* moments and forces in the storage type of the build, isfluid 1 byte, the output arrays 4 bytes */
+    const int64_t expect = f <= 2 ? 512LL * 10 * nb * static_cast<int64_t>(sizeof(lbfast_store_t))
                          : f == 3 ? static_cast<int64_t>(n + 2) * (n + 2) * (n + 2)
-                         : f == 4 ? 512LL * 3 * nb * 4
+                         : f == 4 ? 512LL * 3 * nb * static_cast<int64_t>(sizeof(lbfast_store_t))
                          : f == 5 ? 4LL * (n / skip) * (n / skip) * (n / skip)
                                   : 12LL * (n / skip) * (n / skip) * (n / skip);
-    if (s != 0 || bytes != expect || elem != (f == 3 ? 1 : 4) || mtype != 2 || mdev != dev) ok = false;
+    const int expect_elem = f == 3 ? 1 : (f >= 5 ? 4 : static_cast<int>(sizeof(lbfast_store_t)));
+    if (s != 0 || bytes != expect || elem != expect_elem || mtype != 2 || mdev != dev) ok = false;
     sum += bytes;
   }
   const size_t f1 = free_mem();
@@ -310,12 +312,13 @@ int main()
     int elem = 0, mt = 0, md = 0;
     lbfast_field_info(c, LBFAST_FIELD_HFIELDS_FLIP, &bytes, &elem, &mt, &md);
     void *h = malloc(bytes);
-    const int r1 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, h, bytes - 4, 4, 0);
+    /* each call wrong in one argument only: the element size is the one of the field (elem) */
+    const int r1 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, h, bytes - elem, elem, 0);
     const int r2 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, h, bytes, 1, 0);
-    const int r3 = lbfast_field_upload(c, 0, h, bytes, 4, 0);
-    const int r4 = lbfast_field_upload(c, 7, h, bytes, 4, 0);
-    const int r5 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, h, bytes, 4, 2);
-    const int r6 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, nullptr, bytes, 4, 0);
+    const int r3 = lbfast_field_upload(c, 0, h, bytes, elem, 0);
+    const int r4 = lbfast_field_upload(c, 7, h, bytes, elem, 0);
+    const int r5 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, h, bytes, elem, 2);
+    const int r6 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, nullptr, bytes, elem, 0);
     const int r7 = lbfast_field_alloc(c, LBFAST_FIELD_HFIELDS_FLIP, 0, 0);
     snprintf(det, sizeof(det), "wrong size: %s", text(r1));
     check(r1 && r2 && r3 && r4 && r5 && r6 && r7,

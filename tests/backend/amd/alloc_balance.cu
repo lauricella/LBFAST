@@ -299,7 +299,7 @@ template <class F> static void repeat(const char *what, F cycle)
 /* as in test_fields_lifecycle.cu: the smallest cube whose moments exceed total, overflow checked */
 static bool impossible_size(int64_t total, int *n_out, int64_t *bytes_out)
 {
-  const int64_t per_tile = 512LL * 10 * 4;
+  const int64_t per_tile = 512LL * 10 * static_cast<int64_t>(sizeof(lbfast_store_t));
   for (int64_t n = T; n <= INT_MAX - 2 * T; n += T) {
     const int64_t nb = n / T + 2;
     if (nb > INT64_MAX / nb || nb * nb > INT64_MAX / nb || nb * nb * nb > INT64_MAX / per_tile) return false;
