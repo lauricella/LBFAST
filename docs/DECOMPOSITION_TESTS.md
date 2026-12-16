@@ -124,8 +124,11 @@ implemented: the fields bit for bit identical up to the first step at which the 
 `|delta| <= 2 gamma_n sum|x_i|` with `gamma_n = n u / (1 - n u)`, `u = 2^-53`; after it, a growth of the
 difference that stays below the difference between two orders of the same sum on one rank.
 
-## 6. Cost
+## 6. Cost and present outcome
 
-On a node with four A30 GPUs: the smoke tier builds 4 executables (in parallel) and makes about 15 short runs;
-the extended tier builds 23 executables and makes about 150 runs of `32^3` to `64^3` (see the job logs of the
-qualification for the times measured).
+Measured on one node with four A30 GPUs (2026-12-16): the smoke tier, 4 builds in parallel and 15 runs, 56-74 s
+of wall time, all 30 tests `PASS`; the extended tier, 23 builds (8 in parallel) and about 170 runs, 400-520 s, every
+`DECOMPOSITION`, `RESTART`, `NEGATIVE`, `STABILITY` and `DIAGNOSTICS` test `PASS`, 15 grids `NOT RUN` (they do not
+cut those domains into 8x8x8 tiles), and four `METADATA` failures: the `.xdmf` of the plane `y = 33` of the
+obstacle case on 2x2x1 and 1x2x2 declares the dimensions `0 0 0` (section 3; the RAW plane is bit for bit right).
+With `--make-arg LBFAST_BACKEND=cuda_cpp --config tg_q19_p4s4`: every test `PASS` (44 s).
