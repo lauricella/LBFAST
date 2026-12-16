@@ -1,7 +1,7 @@
 # LBFAST v1.2.1: Changes Since v1.2.0
 
-This document summarizes the changes included in LBFAST `v1.2.1` relative to the `v1.2.0` release
-(tag `v1.2.0`, commit `c2f553e`).
+This document summarizes the changes included in LBFAST `v1.2.1`, released on 16 December 2026,
+relative to the `v1.2.0` release (tag `v1.2.0`, commit `c2f553e`).
 
 ## Release scope
 
