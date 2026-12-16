@@ -2865,6 +2865,11 @@ contains
       endif
 #endif
       if(strdb==2)call q('STRPRC 2')
+#ifdef LBFAST_CPP_BACKEND
+      ! EXPERIMENTAL (branch cpp-precision-tp): 8-byte arithmetic in the C++ backends, no qualified
+      ! restart test yet
+      if(db==8)call q('8-byte arithmetic (PRC 8) in the C++ backends (EXPERIMENTAL)')
+#endif
 #ifndef ASYNCMPI
       call q('a build without ASYNCMPI')
 #endif

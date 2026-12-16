@@ -17,8 +17,10 @@
 #ifdef HIGHORDER
 #error "LBFAST_BACKEND=cuda_cpp does not support HIGHORDER (the high-order D3Q27 kernel) so far, only the second-order kernel of D3Q15, D3Q19 and D3Q27; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
-#if PRC != 4 || defined(MIXEDPRC)
-#error "LBFAST_BACKEND=cuda_cpp supports only single precision (PRC 4, noMIXEDPRC) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+/* precisions: single precision (PRC 4 without MIXEDPRC, qualified) and, EXPERIMENTAL (branch cpp-precision-tp,
+   not qualified), double precision (PRC 8 without MIXEDPRC) */
+#if !(PRC == 4 && !defined(MIXEDPRC)) && !(PRC == 8 && !defined(MIXEDPRC))
+#error "LBFAST_BACKEND=cuda_cpp supports only single precision (PRC 4, noMIXEDPRC) and, experimentally, double precision (PRC 8, noMIXEDPRC) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
 #if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || defined(MULTIHIT) || !defined(FUSED_MOMENTS)
 #error "LBFAST_BACKEND=cuda_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
@@ -40,8 +42,10 @@
 #ifdef HIGHORDER
 #error "LBFAST_BACKEND=hip_cpp does not support HIGHORDER (the high-order D3Q27 kernel) so far, only the second-order kernel of D3Q15, D3Q19 and D3Q27; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
-#if PRC != 4 || defined(MIXEDPRC)
-#error "LBFAST_BACKEND=hip_cpp supports only single precision (PRC 4, noMIXEDPRC) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+/* precisions: as for cuda_cpp (double precision EXPERIMENTAL; on AMD the default compute geometry with 8-byte
+   arithmetic is Tp, the only one whose shared buffer fits the 64 KiB of LDS of a workgroup) */
+#if !(PRC == 4 && !defined(MIXEDPRC)) && !(PRC == 8 && !defined(MIXEDPRC))
+#error "LBFAST_BACKEND=hip_cpp supports only single precision (PRC 4, noMIXEDPRC) and, experimentally, double precision (PRC 8, noMIXEDPRC) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
 #if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || defined(MULTIHIT) || !defined(FUSED_MOMENTS)
 #error "LBFAST_BACKEND=hip_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
