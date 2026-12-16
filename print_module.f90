@@ -2821,20 +2821,49 @@ contains
       do b=0,16
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
       enddo
-      ! backend code 2, the C++ HIP backend. On AMD GPUs the Taylor-Green D3Q19 single-precision split
-      ! runs of 1 and 8 GCDs of one MI250X node with ROCm 6.3.4 are exact (LUMI, 2026-12-15, job
-      ! 24523220): the line states that extent and leaves every other case to be qualified. On NVIDIA
-      ! GPUs (HIP for NVIDIA, a verification build, decision H5) split runs are not qualified. A message
-      ! only: the backend code and the platform are checked by restart_check_file (X4c).
+      ! backend code 2, the C++ HIP backend. On AMD GPUs (MI250X, ROCm 6.3.4, LUMI) the single-precision
+      ! one-component Taylor-Green runs of the second-order kernel are exact: split runs and changes of
+      ! the process grid within one node (1 to 8 GCDs) for D3Q15, D3Q19 and D3Q27 (jobs 24523220,
+      ! 24561926, 24562346), and changes between 1 GCD and 2x2x4 GCDs on two nodes for D3Q19 and D3Q27
+      ! only (job 24565383). The line states that extent for the lattice of this build and leaves every
+      ! other case to be qualified. On NVIDIA GPUs (HIP for NVIDIA, a verification build, decision H5)
+      ! split runs are not qualified. A message only: the backend code and the platform are checked by
+      ! restart_check_file (X4c).
 #if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
-      if(ibits(bits,16,4)==2)write(6,'(a)')'WARNING: restart: the C++ HIP backend on AMD GPUs (backend '// &
-       'code 2) has restart tests only for Taylor-Green D3Q19 single-precision split runs on 1 and 8 GCDs '// &
-       'of one MI250X node (ROCm 6.3.4): bitwise continuation of other runs is still to be qualified '// &
-       '(docs/RESTART.md, admission limits)'
+      if(ibits(bits,16,4)==2)then
+        if(LATTICE==15)then
+          write(6,'(a)')'WARNING: restart: the C++ HIP backend on AMD GPUs (backend code 2) has restart '// &
+           'tests only for single-precision Taylor-Green runs of D3Q15 on MI250X GPUs with ROCm 6.3.4: '// &
+           'split runs and changes of the process grid within one node (1 to 8 GCDs); bitwise continuation '// &
+           'of other runs, across nodes included, is still to be qualified (docs/RESTART.md, admission limits)'
+        else
+          write(6,'(a,i0,a)')'WARNING: restart: the C++ HIP backend on AMD GPUs (backend code 2) has '// &
+           'restart tests only for single-precision Taylor-Green runs of D3Q',LATTICE,' on MI250X GPUs '// &
+           'with ROCm 6.3.4: split runs and changes of the process grid within one node (1 to 8 GCDs) and '// &
+           'between 1 GCD and 16 GCDs on two nodes (2x2x4); bitwise continuation of other runs is still '// &
+           'to be qualified (docs/RESTART.md, admission limits)'
+        endif
+      endif
 #else
       if(ibits(bits,16,4)==2)call q('the C++ HIP backend (backend code 2)')
 #endif
-      if(LATTICE/=27)call q('LATTICE /= 27')
+      ! the lattice. The restart tests of the second-order kernel (D3Q15, D3Q19, D3Q27 without
+      ! HIGHORDER, which needs LATTICE 27) are one-component single-precision Taylor-Green runs with
+      ! FUSED_MOMENTS (CUDA Fortran, the C++ CUDA backend and HIP for NVIDIA on A30 GPUs; the C++ HIP
+      ! backend on AMD GPUs, line above) and, for D3Q19, the 2-byte storage runs; the other restart
+      ! tests use D3Q27 with HIGHORDER. Until 2026-12 the line was 'LATTICE /= 27' (none for D3Q27
+      ! without HIGHORDER). A message only.
+#ifndef HIGHORDER
+      if(LATTICE==19)then
+        write(6,'(a)')'WARNING: restart: D3Q19 (second order) has restart tests only for one-component '// &
+         'Taylor-Green runs with FUSED_MOMENTS in single precision and with 2-byte storage: bitwise '// &
+         'continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)'
+      else
+        write(6,'(a,i0,a)')'WARNING: restart: D3Q',LATTICE,' (second order) has restart tests only for '// &
+         'one-component Taylor-Green runs with FUSED_MOMENTS in single precision: bitwise continuation of '// &
+         'other runs is still to be qualified (docs/RESTART.md, admission limits)'
+      endif
+#endif
       if(strdb==2)call q('STRPRC 2')
 #ifndef ASYNCMPI
       call q('a build without ASYNCMPI')

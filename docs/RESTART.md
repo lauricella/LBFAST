@@ -349,19 +349,37 @@ start-up), bit 16 (backend code 1, the C++ CUDA backend: Taylor-Green D3Q19 sing
 runs, 1 to 4 ranks on one node and 8 ranks on two nodes, and since 2026-12-15 D3Q15 and D3Q27
 split runs, section 7; the backend has no state of its own), and
 for backend code 2 (`hip_cpp`, line `the C++ HIP backend (backend code 2)` in a build for NVIDIA),
-`LATTICE /= 27`, `STRPRC 2`, a build without `ASYNCMPI` and `openbc = 1`. A build of `hip_cpp` for
-AMD, whose Taylor-Green D3Q19 single-precision split runs on 1 and 8 GCDs of one MI250X node with
-ROCm 6.3.4 are qualified (section 7), prints in place of the `hip_cpp` line `WARNING: restart: the
-C++ HIP backend on AMD GPUs (backend code 2) has restart tests only for Taylor-Green D3Q19
-single-precision split runs on 1 and 8 GCDs of one MI250X node (ROCm 6.3.4): bitwise continuation
-of other runs is still to be qualified (docs/RESTART.md, admission limits)`. These lines are
-messages only: they change no check and no decision of the reader.
+`STRPRC 2`, a build without `ASYNCMPI` and `openbc = 1`. Two lines state a qualified extent instead
+of its absence (since 2026-12, after the AMD qualification of D3Q15 and D3Q27; until then a line
+`LATTICE /= 27` was printed for D3Q15 and D3Q19 and none for D3Q27 without `HIGHORDER`):
+
+- **the lattice**, in every build of the second-order kernel (D3Q15, D3Q19, D3Q27 without
+  `HIGHORDER`; `HIGHORDER` needs D3Q27): `WARNING: restart: D3Q15 (second order) has restart tests
+  only for one-component Taylor-Green runs with FUSED_MOMENTS in single precision: bitwise
+  continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)`, the same
+  for D3Q27, and for D3Q19 `... in single precision and with 2-byte storage: ...`. Those are the
+  restart tests of the second-order kernel in section 7 (CUDA Fortran, the C++ CUDA backend and HIP
+  for NVIDIA on A30 GPUs; the C++ HIP backend on AMD GPUs; the 2-byte storage runs with CUDA Fortran);
+  every other restart test of section 7 uses D3Q27 with `HIGHORDER`;
+- **the C++ HIP backend on AMD GPUs** (a build of `hip_cpp` for AMD, in place of the `hip_cpp` line),
+  with the extent qualified on MI250X GPUs with ROCm 6.3.4 (section 7) for the lattice of the build:
+  D3Q19 and D3Q27 `WARNING: restart: the C++ HIP backend on AMD GPUs (backend code 2) has restart
+  tests only for single-precision Taylor-Green runs of D3Q19 on MI250X GPUs with ROCm 6.3.4: split
+  runs and changes of the process grid within one node (1 to 8 GCDs) and between 1 GCD and 16 GCDs on
+  two nodes (2x2x4); bitwise continuation of other runs is still to be qualified (docs/RESTART.md,
+  admission limits)` (D3Q27 in its place); D3Q15 `... runs of D3Q15 on MI250X GPUs with ROCm 6.3.4:
+  split runs and changes of the process grid within one node (1 to 8 GCDs); bitwise continuation of
+  other runs, across nodes included, is still to be qualified (docs/RESTART.md, admission limits)`.
+
+These lines are messages only: they change no check and no decision of the reader. In particular an
+exact continuation across backends or platforms stays refused (X4c), and a warm start
+(`lrestart_exact = .false.`) stays the way to continue such a file.
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond the
 Taylor-Green split runs (instrumented and plain; on more than one rank only after the correction of
 the 2-byte halo transport of 2026-12, in `development` and in `v1.2.1`, see section 7), builds without
-`ASYNCMPI`, D3Q19, D3Q15 and D3Q27 without `HIGHORDER` beyond the single-precision Taylor-Green split runs of
-section 7 (the line `LATTICE /= 27` is still printed for D3Q15 and D3Q19: a message, conservative),
+`ASYNCMPI`, D3Q19, D3Q15 and D3Q27 without `HIGHORDER` beyond the single-precision Taylor-Green runs of
+section 7 (and the 2-byte storage runs of D3Q19), D3Q15 restarts across nodes on AMD GPUs,
 `BCPHIFLUX` (inflow saved as scalar 2; compiled), `BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`,
 `BUOYANCY_FORCING`, `IMPOSED_PRESSURE_GRADIENT`, `WETTABILITY` (no state of their own
 by reading; `REPULSIVE_FLUX` compiled), `SMAGORINSKI` beyond Taylor-Green (no state
