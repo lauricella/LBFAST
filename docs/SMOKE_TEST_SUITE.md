@@ -71,10 +71,18 @@ files written by the test (a sphere of `phi` of radius 8 at the centre,
 `p* = 0.002 phi`, a velocity whose three components and products are nonzero),
 three times: with `radius`, without `radius`, and with `nsteps = 0` and
 `lwriterestart`, which writes the initial state. The runs must end with status
-0, every frame must be finite, frame 0 of `phi` must be `phi.raw` itself, the
-runs with and without `radius` must write the same frames byte for byte, and
-the second-order moments of the initial state (restart arrays 105-110) must be
-`u_a u_b` of the velocity read (arrays 102-104), bit for bit: `lreadinit`
+0, every frame must be finite, frame 0 of `phi` must be `phi.raw` stored in the
+storage kind (`phi.raw` itself with 8- and 4-byte storage, its binary16 image
+with `STRPRC 2`), the runs with and without `radius` must write the same frames
+byte for byte, `p*`, `u`, `v`, `w` of the initial state (restart arrays
+101-104) must be the RAW values stored in the storage kind, and the
+second-order moments (arrays 105-110) must be `u_a u_b` of the velocity read,
+rounded once to the storage kind, bit for bit (the restart file holds 8-byte
+reals with 8-byte storage, 4-byte reals otherwise, and its trailer records the
+storage kind, checked against the build). The rounding comes from
+`tests/storage_model.py`, an oracle built on the IEEE conversions of Python's
+`struct` module, not from the solver; before 2026-12 the check required an
+8-byte restart file and failed with any 4-byte storage for that reason alone: `lreadinit`
 starts at the equilibrium of the fields read, and nothing the generic
 condition computes from `radius` survives (O10-B). From O7 to O10-B a fourth
 leg required `radius` with `lreadinit` in two-component builds, whose
@@ -210,7 +218,22 @@ steps with a body force: every moment of every node must be within its a priori 
 single-precision kernel. It is selected by default whenever the revision has the reference script
 and the configuration is in its scope (one component, D3Q15/D3Q19/D3Q27 without HIGHORDER, `PRC 4`,
 `STRPRC 4`), so the default selection (PRC 8, HIGHORDER) is unchanged; named with `--case` outside
-its scope, or in a revision without the script, it is `NOT RUN` with the reason. With more than
+its scope, or in a revision without the script, it is `NOT RUN` with the reason.
+
+With half-precision storage (`STRPRC 2`) the open-face case uses a stream of binary16 numbers,
+`(2^-7, 2^-8, 0)`, for the initial fields and the inlets, runs 400 steps (frames every 100) and
+requires every velocity component of every fluid node of every frame to equal it bit for bit: the
+stream and its products `u_a u_b` are binary16 numbers, the uniform stream is a fixed point of the
+exact update, and the error of the arithmetic kind (relative `gamma_m`, below `6e-6` even with
+`PRC 4`) is far below half the binary16 spacing, so each store returns the same number (the
+docstring of `check_open_faces_fp16` gives the bounds, the zero components included). The stream
+`(0.01, 0.005, 0)` of the other precisions has no binary16 image equal to it while the inlets
+impose it exactly: its binary16 steady state differs from the image by one or two spacings of `v`
+on the second fluid plane from the open faces (104 of 3,200 nodes, 2026-12), an accuracy property
+of a rounded fixed point with inconsistent data, not a defect of the closure, which the `1e-6`
+criterion cannot accept. The other precisions keep that stream and that criterion; the physical
+criteria of the other cases (phase mass, viscosity, Taylor-Green decay) do not depend on the
+storage kind, and their failures with `STRPRC 2` stay visible. With more than
 one rank the IEEE flags reported at STOP are not checked (the MPI library raises its own), and the
 restart refusal on another grid is checked only when `lx = 40` can be cut into tiles by the
 decomposition. The comparison of make and CMake (`build_systems`) runs with the
