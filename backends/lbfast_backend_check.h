@@ -2,16 +2,20 @@
 
    The C++ backend is selected at build time with LBFAST_BACKEND=cuda_cpp (Makefile and CMake),
    which defines LBFAST_CUDA_CPP for every source. It replaces only the CUDA Fortran kernel
-   fused_LB_kernel, and only for the configuration it has been verified on
-   (docs/CUDA_CPP_BACKEND.md): D3Q19, single precision without MIXEDPRC, single-component flow
-   without internal obstacles (FUSED_MOMENTS), no BOUNCE_BACK and no SMAGORINSKI, 8 x 8 x 8 tiles.
-   Any other configuration stops the build with one of the messages below. This file is included
-   after defines.h by backends/cuda/lbfast_fused_cuda.cu and by lb_cuda_driver_module.f90, so
-   the message appears whichever of the two is compiled first. The HIP backend (LBFAST_BACKEND=hip_cpp,
+   fused_LB_kernel, and only for the configurations it has been verified on
+   (docs/CUDA_CPP_BACKEND.md): D3Q15, D3Q19 or D3Q27 with the second-order kernel (not HIGHORDER,
+   the high-order D3Q27 kernel, which has its own guard), single precision without MIXEDPRC,
+   single-component flow without internal obstacles (FUSED_MOMENTS), no BOUNCE_BACK and no
+   SMAGORINSKI, 8 x 8 x 8 tiles. Any other configuration stops the build with one of the messages
+   below. This file is included after defines.h by the sources of backends/cuda/ and by
+   backend_driver_module.f90, so the message appears whichever is compiled first. The HIP backend (LBFAST_BACKEND=hip_cpp,
    macro LBFAST_HIP_CPP) shares the sources and the scope of the CUDA one; its messages follow. */
 #ifdef LBFAST_CUDA_CPP
-#if LATTICE != 19
-#error "LBFAST_BACKEND=cuda_cpp supports only LATTICE 19 (D3Q19) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+#if LATTICE != 15 && LATTICE != 19 && LATTICE != 27
+#error "LBFAST_BACKEND=cuda_cpp supports only LATTICE 15, 19 or 27 (D3Q15, D3Q19, D3Q27); build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+#endif
+#ifdef HIGHORDER
+#error "LBFAST_BACKEND=cuda_cpp does not support HIGHORDER (the high-order D3Q27 kernel) so far, only the second-order kernel of D3Q15, D3Q19 and D3Q27; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
 #if PRC != 4 || defined(MIXEDPRC)
 #error "LBFAST_BACKEND=cuda_cpp supports only single precision (PRC 4, noMIXEDPRC) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
@@ -30,8 +34,11 @@
 #endif
 
 #ifdef LBFAST_HIP_CPP
-#if LATTICE != 19
-#error "LBFAST_BACKEND=hip_cpp supports only LATTICE 19 (D3Q19) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+#if LATTICE != 15 && LATTICE != 19 && LATTICE != 27
+#error "LBFAST_BACKEND=hip_cpp supports only LATTICE 15, 19 or 27 (D3Q15, D3Q19, D3Q27); build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+#endif
+#ifdef HIGHORDER
+#error "LBFAST_BACKEND=hip_cpp does not support HIGHORDER (the high-order D3Q27 kernel) so far, only the second-order kernel of D3Q15, D3Q19 and D3Q27; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
 #if PRC != 4 || defined(MIXEDPRC)
 #error "LBFAST_BACKEND=hip_cpp supports only single precision (PRC 4, noMIXEDPRC) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."

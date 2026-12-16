@@ -19,7 +19,7 @@
 #   test_name     run only these tests (default: every tests/backend/test_*.cu)
 #
 # The tests include defines.h of the repository root, which must be in the scope of
-# LBFAST_BACKEND=cuda_cpp (D3Q19, PRC 4, one component, 8x8x8 tiles; otherwise
+# LBFAST_BACKEND=cuda_cpp (D3Q15, D3Q19 or D3Q27, PRC 4, one component, 8x8x8 tiles; otherwise
 # backends/lbfast_backend_check.h stops the build): configure it as for a cuda_cpp build. nvcc must
 # be in the PATH. The tests allocate a few hundred MB of device memory. Exit status: 0 if every
 # test passes (and, with --sanitizer, reports no error other than the failures that the tests
