@@ -251,8 +251,9 @@ path: split runs of an obstacle deck, 1 and 2 ranks; the node list holds no stat
 start-up), and for `LATTICE /= 27`, `STRPRC 2`, a
 build without `ASYNCMPI` and `openbc = 1`.
 
-The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond one
-Taylor-Green split (instrumented and plain), builds without `ASYNCMPI`, D3Q19 and D3Q15
+The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond the
+Taylor-Green split runs (instrumented and plain; on more than one rank only after the correction of
+the 2-byte halo transport in `v1.2.1`, see section 7), builds without `ASYNCMPI`, D3Q19 and D3Q15
 (compiled), D3Q27 without `HIGHORDER` beyond one Taylor-Green test, `openbc = 1` (the open-face
 planes are interior nodes and their `phi` is held by array 401; values checked by X8, no test
 input), `BCPHIFLUX` (inflow saved as scalar 2; compiled), `BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`,
@@ -289,6 +290,7 @@ correction interval).
 | check | instrumented | plain |
 |---|---|---|
 | split runs on 1 rank and on two ranks (1x1x2, or 2x1x1 for `obst`): final state of both buffers, frames, every `.dat` file and final restart file equal to the uninterrupted run | every case, bitwise | Taylor-Green (4-byte on two ranks, 8-byte, 2-byte storage), Lamb 4-byte storage (1 and 2 ranks), Laplace, `obst` (1 and 2 ranks): byte-identical; repeat controls byte-identical |
+| 2-byte storage on more than one rank, after the correction of the halo transport (`v1.2.1`; before it an MPI library whose `MPI_REAL2` is not a 2-byte type, such as the Open MPI builds of the test node, moved no halo value: a split run then equals its uninterrupted run on the same process grid, both wrong, so only the comparison with one rank detects the defect): Taylor-Green `64^3` D3Q19 `MIXEDPRC` `PRC 4` `STRPRC 2`, split 100 + 100 on 1 rank and 2x2x1, a checkpoint of 1 rank continued on 2x1x1 and on 1x1x4, one of 2x2x1 continued on 1x1x2 | - | byte-identical to the uninterrupted runs, whose state equals that of one rank (job hf_H2 1373944) |
 | time-limit exits at even and odd steps, continued without time limit, and a second time-limit exit at global step 200 | Taylor-Green, Lamb (odd): bitwise | Taylor-Green (two ranks), Lamb 4-byte storage (1 and 2 ranks, including the odd-parity write of the previous-step velocity), `obst`: byte-identical |
 | loaded state equal to the written state (every array and scalar of the file, counters), 1->1, 2->2, 1->2, 2->1; a flipped bit in the file is detected | bitwise in every case; the negative control detected | - |
 | restart with `nsteps = 0`, 1->1, 2->2, 1->2, 2->1 | file rewritten byte-identical; 1-rank and 2-rank writers produce identical files | - |

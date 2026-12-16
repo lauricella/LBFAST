@@ -188,6 +188,22 @@ The capillary force uses the geometric continuum-surface-force model enabled
 by `#define CSF`. Define `noCSF` to use the Jacqmin chemical-potential force
 instead.
 
+**Half-precision storage on more than one rank (corrected in `v1.2.1`).** With
+`MIXEDPRC` and `STRPRC 2` the halo exchanges of the stored fields (moments, `phi`,
+auxiliary fields, forces) used the optional MPI datatype `MPI_REAL2`. An MPI
+library whose `MPI_REAL2` is not a 2-byte type moves nothing with it: Open MPI
+builds whose configure found no Fortran `REAL*2` define it with size 0, as do
+both installations of the Medooza cluster. With such a library, releases
+`v1.0.0` to `v1.2.0` ran `STRPRC 2` on more than one MPI rank without
+exchanging any halo value, without any error, and the results are wrong.
+One-rank runs, runs with 4- or 8-byte storage, and runs with an MPI library
+whose `MPI_REAL2` has size 2 are not affected by this defect. Since `v1.2.1`
+the halos move the 2-byte values as bytes, and the start-up checks that the
+MPI datatypes of the arithmetic, storage and `isfluid` kinds have the size of
+their kind, stopping every rank otherwise (exit status 6). A checkpoint written
+by an affected run holds the result of stale halos: loading it with a
+corrected build does not make it valid.
+
 The lattice stencil is selected through the `LATTICE` macro. Use
 `#define LATTICE 27` for D3Q27, `#define LATTICE 19` for D3Q19, or
 `#define LATTICE 15` for D3Q15.
