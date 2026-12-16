@@ -101,6 +101,7 @@ Detailed build and validation guides are available in the `docs` directory:
 
 | Document | Content |
 |---|---|
+| [`RELEASE_NOTES_v1.2.1.md`](docs/RELEASE_NOTES_v1.2.1.md) | Changes in `v1.2.1` relative to `v1.2.0`: correction of the halo exchanges of half-precision storage (`MIXEDPRC`, `STRPRC 2`) on more than one MPI rank, which moved no value with an MPI library whose `MPI_REAL2` is not a 2-byte type; start-up check of the MPI datatypes; which runs and checkpoints are affected and how to check an MPI installation; status of half-precision storage; verification and the release checklist. |
 | [`RELEASE_NOTES_v1.2.0.md`](docs/RELEASE_NOTES_v1.2.0.md) | Technical summary of changes in `v1.2.0` relative to `v1.1.2`: phase field at walls (ASTER-LB wetting law, link closure of diffusion and sharpening by default in closed domains with solids, rebuilt phase-mass correction), corrected `SMAGORINSKI` closure, exact restart (format 2), start-up fixes for obstacles on rank boundaries, MPI error paths and GPU selection, wall-clock timers, GLUPS from the steps executed, Taylor-Green energy in real64, removal of `ELASTIC_FORCE`, upgrade notes, verification, and the release checklist. |
 | [`RESTART.md`](docs/RESTART.md) | Restart file (format 2) and exact continuation: what a restart restores, the checks that decide whether a continuation is exact, warm starts, migration of `v1.1.2` files, the qualified builds and options, and the reference reader `tests/restart_v2.py`. |
 | [`RELEASE_NOTES_v1.1.2.md`](docs/RELEASE_NOTES_v1.1.2.md) | Changes in `v1.1.2` relative to `v1.1.1`: documentation only; the build instructions no longer refer to a site-specific module script. |
@@ -202,7 +203,8 @@ the halos move the 2-byte values as bytes, and the start-up checks that the
 MPI datatypes of the arithmetic, storage and `isfluid` kinds have the size of
 their kind, stopping every rank otherwise (exit status 6). A checkpoint written
 by an affected run holds the result of stale halos: loading it with a
-corrected build does not make it valid.
+corrected build does not make it valid. Details and how to check an MPI
+library: [`RELEASE_NOTES_v1.2.1.md`](docs/RELEASE_NOTES_v1.2.1.md).
 
 The lattice stencil is selected through the `LATTICE` macro. Use
 `#define LATTICE 27` for D3Q27, `#define LATTICE 19` for D3Q19, or
