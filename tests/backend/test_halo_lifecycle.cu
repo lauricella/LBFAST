@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "backends/lbfast_backend.h"
+#include "defines.h"
 #include "backends/common/lbfast_precision.h"
 #include "backends/common/lbfast_halo_desc_check.h"
 
