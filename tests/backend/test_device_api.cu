@@ -10,7 +10,9 @@
    out-of-range device refused; the selection of device 1 (device 0 with one visible GPU) leaves an
    active context on that device only; current device and memory after it; a second selection of
    the same device accepted, of another refused; a context on another GPU refused, on the selected
-   one created. One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
+   one created; the compute geometries of the fused kernel (default variant, S and Tp, refusals, the
+   limit of the device, the setup of the default). One PASS/FAIL line each and a SUMMARY line; exit
+   status 1 if any check fails. */
 #include "backends/common/lbfast_gpu_runtime.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +21,7 @@
 
 #include "defines.h"
 #include "backends/lbfast_backend.h"
+#include "backends/common/lbfast_precision.h"
 
 static int nfail = 0, npass = 0;
 
@@ -68,12 +71,12 @@ static lbfast_ctx_desc make_desc(int dev)
   d.nxblock = d.nyblock = d.nzblock = 16 / GPUTILEX + 2;
   d.nhfields = 10;
   d.nforces = 3;
-  d.elem_bytes = 4;
+  d.elem_bytes = static_cast<int>(sizeof(lbfast_store_t));
   d.isf_bytes = 1;
   d.print_bytes = 4;
   d.stream_mode = 1;
   d.abi_version = LBFAST_ABI_VERSION;
-  d.real_bytes = 4;
+  d.real_bytes = static_cast<int>(sizeof(lbfast_real_t));
   d.host_elem_bytes = d.elem_bytes;
   return d;
 }
@@ -207,6 +210,40 @@ int main()
   check(st == 0 && ctx != 0, "lbfast_ctx_create on the selected GPU", msg);
   st = lbfast_ctx_destroy(ctx);
   check(st == 0, "lbfast_ctx_destroy");
+  /* compute geometries of the fused kernel (EXPERIMENTAL, interface version 2): the default of the build and
+     platform, the geometry of S and Tp in the arithmetic type of the build, the refusals, the limit of the
+     device and the setup of the default (no launch) */
+  {
+    const int rb = static_cast<int>(sizeof(lbfast_real_t));
+    int var = -1, ctz = 0, thr = 0, nb = 0, lim = 0;
+    st = lbfast_fused_lb_default_variant(&var);
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+    const int want = rb == 4 ? LBFAST_FUSED_S : LBFAST_FUSED_TP;
+#else
+    const int want = LBFAST_FUSED_S;
+#endif
+    snprintf(msg, sizeof(msg), "status %d, variant %d (expected %d, %d-byte arithmetic)", st, var, want, rb);
+    check(st == 0 && var == want, "lbfast_fused_lb_default_variant", msg);
+    st = lbfast_fused_lb_geometry(LBFAST_FUSED_S, &ctz, &thr, &nb);
+    snprintf(msg, sizeof(msg), "status %d, compute tz %d, threads %d, shared %d", st, ctz, thr, nb);
+    check(st == 0 && ctz == 8 && thr == 512 && nb == 10 * 10 * 10 * 10 * rb, "geometry of S (8 x 8 x 8, 512 threads, 10*1000 coefficients)", msg);
+    st = lbfast_fused_lb_geometry(LBFAST_FUSED_TP, &ctz, &thr, &nb);
+    snprintf(msg, sizeof(msg), "status %d, compute tz %d, threads %d, shared %d", st, ctz, thr, nb);
+    check(st == 0 && ctz == 4 && thr == 256 && nb == 10 * 10 * 10 * 6 * rb, "geometry of Tp (8 x 8 x 4, 256 threads, 10*600 coefficients)", msg);
+    const int s2 = lbfast_fused_lb_geometry(7, &ctz, &thr, &nb);
+    const int s3 = lbfast_fused_lb_setup(7, 40000);
+    const int s4 = lbfast_fused_lb_setup(LBFAST_FUSED_TP, 10 * 10 * 10 * 6 * rb + 1);
+    snprintf(msg, sizeof(msg), "statuses %d %d %d", s2, s3, s4);
+    check(s2 != 0 && s3 != 0 && s4 != 0 && gpuGetLastError() == gpuSuccess,
+          "an unknown variant and a wrong shared size are refused without a pending error", msg);
+    st = lbfast_fused_lb_device_shared_limit(&lim);
+    snprintf(msg, sizeof(msg), "status %d, limit %d bytes", st, lim);
+    check(st == 0 && lim >= 10 * 10 * 10 * 6 * rb, "lbfast_fused_lb_device_shared_limit holds Tp", msg);
+    st = lbfast_fused_lb_geometry(want, &ctz, &thr, &nb);
+    if (st == 0 && nb <= lim) st = lbfast_fused_lb_setup(want, nb);
+    snprintf(msg, sizeof(msg), "status %d %s (shared %d, limit %d)", st, st ? text(st) : "", nb, lim);
+    check(st == 0 && nb <= lim, "the default variant fits the device and is set up", msg);
+  }
   k = active_contexts(n, list, sizeof(list));
   snprintf(msg, sizeof(msg), "active %s", list);
   check(k == 1, "still a single active context at the end", msg);

@@ -3,15 +3,17 @@
 
   fused_step_oracle.py FILE [--controls] [--json OUT]
 
-Scope: one component with FUSED_MOMENTS, D3Q15, D3Q19 or D3Q27 without HIGHORDER, single precision
-(PRC 4, STRPRC 4), a fully periodic box without solid nodes: the configurations of the C++
-backends and of the matching CUDA Fortran builds.
+Scope: one component with FUSED_MOMENTS, D3Q15, D3Q19 or D3Q27 without HIGHORDER, a fully periodic
+box without solid nodes: the configurations of the C++ backends and of the matching CUDA Fortran
+builds, in single precision (PRC 4, STRPRC 4) and (EXPERIMENTAL, 2026-12) in double precision (PRC 8)
+and with 8-byte arithmetic and 4-byte storage (PRC 8, MIXEDPRC, STRPRC 4).
 
 FILE is an output/restart.raw (format 2, tests/restart_v2.py) written with lrestart_full = .true.:
 it holds the moments after the last step N (arrays 101-110) and after step N-1 (arrays 201-210).
 From the second the script computes one step in double precision and compares the result with the
 first, field by field and node by node, against an a priori bound of the rounding error of a
-single-precision kernel. Exit status 0 if every value of every field is within its bound.
+kernel of the precision of the file. Exit status 0 if every value of every field is within its
+bound.
 
 Independence from the code under test: the lattice (velocities and weights) is built here from its
 definition (D3Q15: rest, 6 axis and 8 body-diagonal directions; D3Q19: rest, 6 axis and 12
@@ -19,9 +21,9 @@ face-diagonal directions; D3Q27: the 27 vectors of {-1,0,1}^3; the weights from 
 from vars_module.f90 or from the generated stages; the step is written as collision to explicit
 populations, streaming by periodic shifts and moments of the streamed populations, not as the
 gather stages of gen_fused2_stages.py. Only the trailer of the file (word 'lattice', the grid, the
-step) and the scalars visc1, fx, fy, fz (ids 41-44) are taken from the run; omega = 1/(3 visc1 + 1/2)
-is evaluated in single precision as LBFAST.f90 does, and treated as known within 2 units of
-roundoff (the host compiler may contract the multiply-add).
+step, the kinds) and the scalars visc1, fx, fy, fz (ids 41-44) are taken from the run; omega =
+1/(3 visc1 + 1/2) is evaluated in the arithmetic precision as LBFAST.f90 does, and treated as known
+within 2 units of roundoff (the host compiler may contract the multiply-add).
 
 The model (docs/FUSED_KERNELS.md; fused_LB_kernel of lb_cuda_fused_module.f90 with FUSED_MOMENTS):
 with the stored moments p (zeroth), u (first), a2 (second-order Hermite moments,
@@ -38,13 +40,20 @@ w_l |B_k(c_l)| |A_k(x - c_l)| over the coefficients A_k and the directions l wit
 T(c_l) != 0, where B_k is the basis function of A_k (1, c_a/cs^2, c_a^2/(2 cs^4), c_a c_b/cs^4) and T
 that of the output (1, c_a, c_a^2, c_a c_b). gamma_m = m u/(1 - m u), u = 2^-24, with m the number of
 those terms plus 6 (the rounded weight and its up to three constant factors, the sum of the pair,
-the product). This holds for any order of the summation and with or without fused multiply-adds
-(N. J. Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., SIAM 2002, sections 3.1 and
-4.2). E is the same sum with |A_k| replaced by a bound of the rounding error of the coefficient,
+the product), u the unit roundoff of the arithmetic (2^-24 for PRC 4, 2^-53 for PRC 8). This holds
+for any order of the summation and with or without fused multiply-adds (N. J. Higham, Accuracy and
+Stability of Numerical Algorithms, 2nd ed., SIAM 2002, sections 3.1 and 4.2). E is the same sum with |A_k| replaced by a bound of the rounding error of the coefficient,
 from a running error analysis of the formulas above in the order of the kernel (each operation
 rounds once, |fl(a op b) - a op b| <= u |a op b|). The stored diagonal moments add the rounding of
 q_aa - cs^2 p and of the constant cs^2. The inputs are not an error: the reference starts from the
-stored single-precision values.
+stored values.
+
+Mixed precision (8-byte arithmetic, 4-byte storage; fused_LB_kernel of CUDA Fortran): the moment update
+uses the force in the arithmetic kind, the collision the force rounded to the storage kind
+(real(real(fx,strdb),db)); the updated moments are rounded to the storage kind before the collision
+and the ten outputs once at the end. Each of these roundings adds u_s (|value| + its error) to the
+running error, u_s = 2^-24, and the final one u_s (|reference| + bound) to the bound. In single and in
+double precision those roundings are the identity (u_s = 0) and the force is the same in both places.
 
 --controls repeats the comparison against four deliberately wrong references (a direction pair
 dropped, the off-diagonal second-order factor 1/(2 cs^4) instead of 1/cs^4, omega and the axis
@@ -62,7 +71,10 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import restart_v2 as rv  # noqa: E402
 
+# unit roundoff of the arithmetic (U) and of the rounding to the storage kind when it differs from the
+# arithmetic (US; 0 otherwise); set by main() from the kinds of the file
 U = 2.0 ** -24
+US = 0.0
 CS2 = 1.0 / 3.0
 NAMES = ["p*", "u", "v", "w", "pxx", "pyy", "pzz", "pxy", "pxz", "pyz"]
 # output moments: name, axis indices of T(c); diagonal second-order moments are stored as
@@ -100,7 +112,7 @@ def prod(c, idx):
 
 class EB:
     """A value (float64 array, the exact result of the operations on the inputs) and a bound of the
-    error of the same operations in single precision (running error analysis)."""
+    error of the same operations in the arithmetic precision (running error analysis)."""
 
     def __init__(self, v, e=0.0):
         self.v = np.asarray(v, dtype=np.float64)
@@ -124,20 +136,30 @@ class EB:
         e = np.abs(self.v) * o.e + np.abs(o.v) * self.e + self.e * o.e
         return EB(v, e + U * (np.abs(v) + e))
 
+    def to_storage(self):
+        """Rounding to the storage kind (identity when it is the arithmetic kind)."""
+        return EB(self.v, self.e + US * (np.abs(self.v) + self.e))
 
-def coefficients(m, omega, F):
+
+def coefficients(m, omega, F, Fs=None):
     """Post-collision coefficients A_k (EB) of every node from the stored moments m[0..9] (float64
-    arrays of single-precision values), in the order of the operations of the kernel."""
+    arrays of the stored values), in the order of the operations of the kernel. F: the force in the
+    arithmetic kind (the moment update); Fs: the force rounded to the storage kind (the collision;
+    F when omitted)."""
     p, u, v, w, pxx, pyy, pzz, pxy, pxz, pyz = [EB(x) for x in m]
     fx, fy, fz = [EB(x) for x in F]
     half = EB(0.5)
-    # moment update of FUSED_MOMENTS (the division by ONE is exact)
+    # moment update of FUSED_MOMENTS (the division by ONE is exact), in the arithmetic kind, its
+    # results rounded to the storage kind
     um, vm, wm = u + half * fx, v + half * fy, w + half * fz
     pxx, pyy, pzz = pxx + fx * um, pyy + fy * vm, pzz + fz * wm
     pxy = pxy + half * (fy * um + fx * vm)
     pxz = pxz + half * (fz * um + fx * wm)
     pyz = pyz + half * (fz * vm + fy * wm)
-    u, v, w = um, vm, wm
+    u, v, w = um.to_storage(), vm.to_storage(), wm.to_storage()
+    pxx, pyy, pzz = pxx.to_storage(), pyy.to_storage(), pzz.to_storage()
+    pxy, pxz, pyz = pxy.to_storage(), pxz.to_storage(), pyz.to_storage()
+    fx, fy, fz = [EB(x) for x in (F if Fs is None else Fs)]
     # non-equilibrium part
     pxx, pyy, pzz = pxx - u * u, pyy - v * v, pzz - w * w
     pxy, pxz, pyz = pxy - u * v, pxz - u * w, pyz - v * w
@@ -200,14 +222,15 @@ def bounds(A, Aerr, c, w):
     return out, nterms
 
 
-def compare(F32, ref, bnd):
-    """Per field: largest |computed - reference|, largest ratio to the bound, the field scale."""
+def compare(F32, ref, bnd, mant=23):
+    """Per field: largest |computed - reference|, largest ratio to the bound, the field scale (ulp: of
+    the stored kind, mant bits of mantissa)."""
     res = []
     for j, name in enumerate(NAMES):
         d = np.abs(F32[j] - ref[j])
         scale = float(np.max(np.abs(ref[j])))
         ratio = float(np.max(d / bnd[j])) if np.all(bnd[j] > 0) else float("inf")
-        ulp = 2.0 ** (np.floor(np.log2(scale)) - 23) if scale > 0 else float("nan")
+        ulp = 2.0 ** (np.floor(np.log2(scale)) - mant) if scale > 0 else float("nan")
         res.append({"field": name, "max_abs_diff": float(np.max(d)), "scale": scale,
                     "diff_over_scale": float(np.max(d)) / scale if scale > 0 else float("nan"),
                     "diff_in_ulp_of_scale": float(np.max(d)) / ulp if scale > 0 else float("nan"),
@@ -232,8 +255,14 @@ def main():
     ap.add_argument("--json")
     a = ap.parse_args()
     desc = rv.parse(a.file)
-    if desc.get("layout") != "v2" or desc["rb"] != 4 or desc["db"] != 4 or desc["strdb"] != 4:
-        sys.exit("ORACLE ERROR: a format-2 file of a single-precision build is needed")
+    kinds = (desc.get("rb"), desc.get("db"), desc.get("strdb"))
+    if desc.get("layout") != "v2" or kinds not in ((4, 4, 4), (8, 8, 8), (4, 8, 4)):
+        sys.exit("ORACLE ERROR: a format-2 file of a build with PRC 4, PRC 8 or PRC 8 MIXEDPRC STRPRC 4 is needed")
+    global U, US
+    db, strdb = desc["db"], desc["strdb"]
+    U = 2.0 ** -24 if db == 4 else 2.0 ** -53
+    US = 2.0 ** -24 if (db == 8 and strdb == 4) else 0.0
+    mant = 23 if strdb == 4 else 52
     if any(200 + c not in desc["ids"] for c in range(1, 11)):
         sys.exit("ORACLE ERROR: the file holds one buffer only: write it with lrestart_full = .true.")
     q = desc["lattice"]
@@ -251,25 +280,35 @@ def main():
     new = [arr[100 + c].astype(np.float64) for c in range(1, 11)]
     old = [arr[200 + c].astype(np.float64) for c in range(1, 11)]
     sc = desc["scalars"]
-    visc1 = np.float32(sc[41])
-    F = [float(np.float32(sc[i])) for i in (42, 43, 44)]
-    omega32 = np.float32(1.0) / (visc1 * np.float32(3.0) + np.float32(0.5))
+    if db == 4:
+        visc1 = np.float32(sc[41])
+        F = [float(np.float32(sc[i])) for i in (42, 43, 44)]
+        omega32 = np.float32(1.0) / (visc1 * np.float32(3.0) + np.float32(0.5))
+    else:
+        visc1 = np.float64(sc[41])
+        F = [float(np.float64(sc[i])) for i in (42, 43, 44)]
+        omega32 = np.float64(1.0) / (visc1 * np.float64(3.0) + np.float64(0.5))
+    # the force of the collision: rounded to the storage kind (fluid nodes)
+    Fs = [float(np.float32(x)) for x in F] if strdb == 4 else list(F)
     omega = EB(float(omega32), 2 * U * float(omega32))
     c, w = lattice(q)
     factors = [fac for _, fac in COEF]
-    coef = coefficients(old, omega, F)
+    coef = coefficients(old, omega, F, Fs)
     A = [x.v for x in coef]
     Aerr = [x.e for x in coef]
     o = step(A, c, w, factors)
     raw_bnd, nterms = bounds(A, Aerr, c, w)
     # stored diagonal moments: q_aa - fl(1/3) p, one more rounding and the error of the constant
     bnd = list(raw_bnd)
-    cs2_err = abs(CS2 - float(np.float32(CS2)))
+    cs2_err = abs(CS2 - float(np.float32(CS2) if db == 4 else np.float64(CS2)))
     for j in (4, 5, 6):
         bnd[j] = (raw_bnd[j] + CS2 * raw_bnd[0] + cs2_err * (np.abs(o[0]) + raw_bnd[0]) +
                   2 * U * (np.abs(o[j]) + raw_bnd[j] + CS2 * (np.abs(o[0]) + raw_bnd[0])))
     ref = stored(o)
-    res = compare(new, ref, bnd)
+    # the final rounding to the storage kind (mixed precision)
+    if US > 0:
+        bnd = [b + US * (np.abs(r) + b) for b, r in zip(bnd, ref)]
+    res = compare(new, ref, bnd, mant)
     n = desc["lx"] * desc["ly"] * desc["lz"]
     # conservation in the reference and in the file: sums over the box
     cons = {"sum_p_before": float(np.sum(old[0])), "sum_p_after_file": float(np.sum(new[0])),
@@ -282,6 +321,9 @@ def main():
     print("ORACLE {}: D3Q{}, grid {}x{}x{}, step {} from {}, visc1 {:.9g}, omega {:.9g}, force {}".format(
         a.file, q, desc["lx"], desc["ly"], desc["lz"], desc["step"], desc["step"] - 1, float(visc1),
         float(omega32), F))
+    if (db, strdb) != (4, 4):
+        print("  kinds: arithmetic {} bytes (u = 2^{}), storage {} bytes{}".format(
+            db, -24 if db == 4 else -53, strdb, " (rounding u_s = 2^-24)" if US > 0 else ""))
     print("  terms accumulated per output moment: " + " ".join(
         "{}:{}".format(nm, t) for (nm, _), t in zip(OUT_T, nterms)))
     print("  {:5s} {:>12s} {:>11s} {:>10s} {:>9s} {:>10s} {:>11s}".format(
@@ -305,12 +347,12 @@ def main():
                "offdiag_factor_halved": dict(factors=[f if k < 7 else f / 2 for k, f in enumerate(factors)])}
         for name, kw in bad.items():
             oc = step(A, c, w, kw.get("factors", factors), kw.get("drop", ()))
-            rc = compare(new, stored(oc), bnd)
+            rc = compare(new, stored(oc), bnd, mant)
             ctrl[name] = max(r["max_ratio_to_bound"] for r in rc)
-        A_om = [x.v for x in coefficients(old, EB(float(omega32) * (1 + 1e-4)), F)]
-        ctrl["omega_rel_1e-4"] = max(r["max_ratio_to_bound"] for r in compare(new, stored(step(A_om, c, w, factors)), bnd))
+        A_om = [x.v for x in coefficients(old, EB(float(omega32) * (1 + 1e-4)), F, Fs)]
+        ctrl["omega_rel_1e-4"] = max(r["max_ratio_to_bound"] for r in compare(new, stored(step(A_om, c, w, factors)), bnd, mant))
         w_ax = [wl * (1 + 1e-4) if sum(x * x for x in cl) == 1 else wl for cl, wl in zip(c, w)]
-        ctrl["axis_weight_rel_1e-4"] = max(r["max_ratio_to_bound"] for r in compare(new, stored(step(A, c, w_ax, factors)), bnd))
+        ctrl["axis_weight_rel_1e-4"] = max(r["max_ratio_to_bound"] for r in compare(new, stored(step(A, c, w_ax, factors)), bnd, mant))
         out["controls"] = ctrl
         print("  controls (largest |computed - wrong reference| / bound; > 1 = detected): " + "; ".join(
             "{} {:.3g}".format(k, v) for k, v in ctrl.items()))

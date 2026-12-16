@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "backends/lbfast_backend.h"
+#include "backends/common/lbfast_precision.h"
 #include "backends/common/lbfast_halo_desc_check.h"
 
 static int nfail = 0, npass = 0;
@@ -62,7 +63,7 @@ static void make_desc(lbfast_halo_desc *d, const int n[3], int ncomp, int dev, c
   d->nyblock = n[1] / 8 + 2;
   d->nzblock = n[2] / 8 + 2;
   d->ncomp = ncomp;
-  d->elem_bytes = 4;
+  d->elem_bytes = static_cast<int>(sizeof(lbfast_store_t));
   d->device = dev;
   int64_t so = 0, ro = 0;
   for (int l = 1; l <= LBFAST_HALO_NDIR; ++l) {
@@ -89,7 +90,7 @@ static void make_desc(lbfast_halo_desc *d, const int n[3], int ncomp, int dev, c
 }
 
 /* One exchange without MPI: pack, send_ready, periodic, unpack, synchronize */
-static int exchange(intptr_t h, float *field)
+static int exchange(intptr_t h, lbfast_store_t *field)
 {
   int st = lbfast_halo_pack(h, field);
   if (!st) st = lbfast_halo_send_ready(h);
@@ -108,17 +109,17 @@ int main()
   const int n[3] = {128, 128, 128}, ncomp = 10;
   const int z_only[3] = {0, 0, 1}, none[3] = {0, 0, 0}, all[3] = {1, 1, 1};
   const size_t nfield = static_cast<size_t>(n[0] / 8 + 2) * (n[1] / 8 + 2) * (n[2] / 8 + 2) * 512 * ncomp;
-  float *field = nullptr, *field2 = nullptr, *field3 = nullptr;
+  lbfast_store_t *field = nullptr, *field2 = nullptr, *field3 = nullptr;
   char det[300];
   lbfast_halo_desc d;
   /* warm-up (as in test_fields_lifecycle.cu): the fields of the test, then one creation, exchange and
      release of the 2x2x2 rank of check 1, not measured, every status checked; the memory that the GPU
      runtime keeps after this first cycle (the code object of the halo kernels, 2 MiB on an MI250X GCD:
      LUMI, job 24517401) is printed, not checked */
-  gpuError_t ew = gpuMalloc(&field, nfield * sizeof(float));
-  if (ew == gpuSuccess) ew = gpuMalloc(&field2, nfield * sizeof(float));
-  if (ew == gpuSuccess) ew = gpuMalloc(&field3, nfield * sizeof(float));
-  if (ew == gpuSuccess) ew = gpuMemset(field, 0, nfield * sizeof(float));
+  gpuError_t ew = gpuMalloc(&field, nfield * sizeof(lbfast_store_t));
+  if (ew == gpuSuccess) ew = gpuMalloc(&field2, nfield * sizeof(lbfast_store_t));
+  if (ew == gpuSuccess) ew = gpuMalloc(&field3, nfield * sizeof(lbfast_store_t));
+  if (ew == gpuSuccess) ew = gpuMemset(field, 0, nfield * sizeof(lbfast_store_t));
   if (ew == gpuSuccess) ew = gpuDeviceSynchronize();
   {
     make_desc(&d, n, ncomp, dev, all);
@@ -196,7 +197,7 @@ int main()
 
   /* 2. partial initialization: the send buffer is allocated, the receive buffer cannot be */
   make_desc(&d, n, ncomp, dev, all);
-  d.recv_count = static_cast<int64_t>(1) << 40; /* 4 TiB of floats: cudaMalloc fails */
+  d.recv_count = static_cast<int64_t>(1) << 40; /* 4 TiB or more of stored reals: cudaMalloc fails */
   f0 = free_mem();
   h = 12345;
   st = lbfast_halo_create(&d, 0, &h);
@@ -277,7 +278,7 @@ int main()
   /* 6. field addresses */
   make_desc(&d, n, ncomp, dev, z_only);
   st = lbfast_halo_create(&d, 0, &h);
-  float *hostf = static_cast<float *>(malloc(nfield * sizeof(float)));
+  lbfast_store_t *hostf = static_cast<lbfast_store_t *>(malloc(nfield * sizeof(lbfast_store_t)));
   s = lbfast_halo_pack(h, hostf);
   check(s != 0 && gpuGetLastError() == gpuSuccess, "host memory as the field refused", text(s));
   s = lbfast_halo_pack(h, field);

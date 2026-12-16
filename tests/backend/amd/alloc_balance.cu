@@ -36,6 +36,7 @@
 
 #include "defines.h"
 #include "backends/lbfast_backend.h"
+#include "backends/common/lbfast_precision.h"
 #include "backends/common/lbfast_halo_desc_check.h"
 
 static int nfail = 0, npass = 0;
@@ -159,7 +160,7 @@ static lbfast_ctx_desc make_desc(int dev, int n, int stepskip, int stream_mode, 
   d.nxblock = d.nyblock = d.nzblock = n / T + 2;
   d.nhfields = 10;
   d.nforces = 3;
-  d.elem_bytes = 4;
+  d.elem_bytes = static_cast<int>(sizeof(lbfast_store_t));
   d.isf_bytes = 1;
   d.print_bytes = 4;
   if (stepskip > 0) {
@@ -168,7 +169,7 @@ static lbfast_ctx_desc make_desc(int dev, int n, int stepskip, int stream_mode, 
   }
   d.stream_mode = stream_mode;
   d.abi_version = LBFAST_ABI_VERSION;
-  d.real_bytes = 4;
+  d.real_bytes = static_cast<int>(sizeof(lbfast_real_t));
   d.host_elem_bytes = d.elem_bytes;
   d.stream = stream;
   return d;
@@ -211,7 +212,7 @@ static void make_halo(lbfast_halo_desc *d, int dev, const int mpi[3])
   d->nyblock = n[1] / T + 2;
   d->nzblock = n[2] / T + 2;
   d->ncomp = ncomp;
-  d->elem_bytes = 4;
+  d->elem_bytes = static_cast<int>(sizeof(lbfast_store_t));
   d->device = dev;
   int64_t so = 0, ro = 0;
   for (int l = 1; l <= LBFAST_HALO_NDIR; ++l) {
@@ -238,7 +239,7 @@ static void make_halo(lbfast_halo_desc *d, int dev, const int mpi[3])
 }
 
 /* one exchange without MPI (pack, send_ready, periodic, unpack, synchronize), as test_halo_lifecycle */
-static int halo_cycle(int dev, const int mpi[3], float *field)
+static int halo_cycle(int dev, const int mpi[3], lbfast_store_t *field)
 {
   lbfast_halo_desc d;
   make_halo(&d, dev, mpi);
@@ -329,9 +330,9 @@ int main()
   repeat("fields, own stream", [&]() { return fields_cycle(dev, 1, 0); });
 
   const size_t nfield = static_cast<size_t>(128 / T + 2) * (128 / T + 2) * (128 / T + 2) * 512 * 10;
-  float *field = nullptr;
-  hipError_t ef = __real_hipMalloc(reinterpret_cast<void **>(&field), nfield * sizeof(float));
-  if (ef == hipSuccess) ef = hipMemset(field, 0, nfield * sizeof(float));
+  lbfast_store_t *field = nullptr;
+  hipError_t ef = __real_hipMalloc(reinterpret_cast<void **>(&field), nfield * sizeof(lbfast_store_t));
+  if (ef == hipSuccess) ef = hipMemset(field, 0, nfield * sizeof(lbfast_store_t));
   check(ef == hipSuccess, "a field of the caller for the halo exchange (not counted)");
   const int all[3] = {1, 1, 1}, z_only[3] = {0, 0, 1};
   repeat("halo 2x2x2", [&]() { return halo_cycle(dev, all, field); });

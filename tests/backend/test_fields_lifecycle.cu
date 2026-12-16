@@ -19,6 +19,7 @@
 
 #include "defines.h"
 #include "backends/lbfast_backend.h"
+#include "backends/common/lbfast_precision.h"
 #include "backends/cuda/lbfast_ctx_cuda.h"
 
 static int nfail = 0, npass = 0;
@@ -66,7 +67,7 @@ static lbfast_ctx_desc make_desc(int dev, int n, int stepskip, int stream_mode)
   d.nxblock = d.nyblock = d.nzblock = n / T + 2;
   d.nhfields = 10;
   d.nforces = 3;
-  d.elem_bytes = 4;
+  d.elem_bytes = static_cast<int>(sizeof(lbfast_store_t));
   d.isf_bytes = 1;
   d.print_bytes = 4;
   if (stepskip > 0) {
@@ -75,7 +76,7 @@ static lbfast_ctx_desc make_desc(int dev, int n, int stepskip, int stream_mode)
   }
   d.stream_mode = stream_mode;
   d.abi_version = LBFAST_ABI_VERSION;
-  d.real_bytes = 4;
+  d.real_bytes = static_cast<int>(sizeof(lbfast_real_t));
   d.host_elem_bytes = d.elem_bytes;
   d.stream = 0;
   return d;
@@ -210,14 +211,22 @@ static void *codes(const lbfast_ctx_desc &d, int field, int64_t bytes)
           for (int c = 1; c <= 3; ++c)
             p[o++] = static_cast<uint32_t>(70LL * 8388608LL + m23(c + 37LL * i + 1369LL * j + 50653LL * k));
   } else {
+    /* elements of the storage size: the 32-bit code, or with 8-byte storage the code in both halves */
     const int nc = field == LBFAST_FIELD_FORCES ? 3 : 10;
     uint32_t *p = static_cast<uint32_t *>(h);
+    unsigned long long *q = static_cast<unsigned long long *>(h);
     int64_t o = 0;
     for (int b = 1; b <= nb; ++b)
       for (int c = 1; c <= nc; ++c)
         for (int kk = 1; kk <= T; ++kk)
           for (int jj = 1; jj <= T; ++jj)
-            for (int ii = 1; ii <= T; ++ii) p[o++] = code_tiled(field, ii, jj, kk, c, b);
+            for (int ii = 1; ii <= T; ++ii) {
+              const uint32_t w = code_tiled(field, ii, jj, kk, c, b);
+              if (sizeof(lbfast_store_t) == 8)
+                q[o++] = (static_cast<unsigned long long>(w) << 32) | w;
+              else
+                p[o++] = w;
+            }
   }
   return h;
 }
@@ -378,12 +387,12 @@ int main()
   bad[1].nx = 100;
   bad[2].nyblock += 1;
   bad[3].nhfields = 9;
-  bad[4].elem_bytes = 8;
+  bad[4].elem_bytes = sizeof(lbfast_store_t) == 8 ? 4 : 8;   /* another storage size */
   bad[5].nxskip = n;
   bad[6].stream_mode = 2;
   bad[7].nbuff = 0;
   bad[8].abi_version = LBFAST_ABI_VERSION - 1; /* a caller built for another version of the C interface */
-  bad[9].real_bytes = 8;                       /* a caller computing in double precision */
+  bad[9].real_bytes = sizeof(lbfast_real_t) == 8 ? 4 : 8;   /* a caller computing in another precision */
   bad[10].host_elem_bytes = 2;                 /* host arrays of another element size */
   ok = true;
   for (int q = 0; q < 11; ++q) {
