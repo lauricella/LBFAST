@@ -134,9 +134,31 @@ verification made with `v1.2.1`.
 
 ## Verification
 
-Run on the candidate, each tree built from a `git archive` in node-local scratch, on nodes with NVIDIA A30 GPUs
-(one rank per GPU), NVIDIA HPC SDK 24.3 with HPC-X 2.17.1, `GPUCC=80`. The results of the release checks are
-added by the next commit.
+Run on the code of the candidate (`12e3a0d`; the later commits change documentation only), each tree built from a
+`git archive` in node-local scratch, on nodes with NVIDIA A30 GPUs (one rank per GPU), NVIDIA HPC SDK 24.3 with
+HPC-X 2.17.1, `GPUCC=80`, against `v1.2.0` built and run the same way and against the results of the `v1.2.0`
+release checks.
+
+| Check | Result |
+|---|---|
+| The defect and its correction (Taylor-Green `64^3`, D3Q19, `MIXEDPRC PRC 4 STRPRC 2`, 200 steps) | `v1.2.0` on 1x1x2 and 2x1x1: almost every node differs from one rank; `v1.2.1` on 1x1x2, 2x1x1, 2x2x1, 1x1x4, 2x1x2: restart file identical to one rank; one rank: `v1.2.0` and `v1.2.1` identical |
+| Halo messages (test-only instrumentation, 2x2x1) | `v1.2.0`: 0 bytes received of 35,022,240 in the moments; `v1.2.1`: every byte received in every family, no stale value |
+| Transport of the 65,536 binary16 patterns, host and GPU buffers, both MPI installations, 2 and 4 ranks | bit-identical, the expected byte count |
+| Half-precision storage on several grids (uniform flow, random fields with a force along three axes, Laplace with two components, an obstacle on the rank cuts with walls, Poiseuille between walls) | restart file identical to one rank on every grid tested, up to 4 ranks |
+| Across two nodes (4 ranks, 2 per node, InfiniBand) | transport bit-identical (host and GPU buffers, both MPI installations); Taylor-Green 1x1x4, the obstacle case 2x2x1 and Laplace 2x2x1 with `STRPRC 2`, and Taylor-Green `PRC 4` 1x1x4: restart file identical to one rank; `v1.2.0` with `STRPRC 2`: different on almost every node |
+| Restart with `STRPRC 2` (split, and continued on another grid) | identical to the uninterrupted runs |
+| Datatype of size 0 put back (negative control, test only) | every rank stops at start-up with the `ERROR: MPI datatype` line and exit status 6 |
+| 4- and 8-byte storage (`PRC 4`, `PRC 8`, `MIXEDPRC 4/4`, `MIXEDPRC 8/4`), one and two components, 1, 2 and 4 ranks | identical to `v1.2.0`, byte for byte |
+| `compile.sh` executable matrix | 24 of 24 executables, identical byte for byte to those of `v1.2.0` on the benchmark decks |
+| `compile_cmake.sh` executable matrix | 24 of 24 executables, identical byte for byte to those of `make` |
+| Smoke suite (from a clean build, also on the final commit) | `6 passed, 0 failed`, every metric identical to the `v1.2.0` release run |
+| Rank-layout regression with an obstacle (`tests/run_obstacle_decomposition.py`) | `PASS`: `2x1x1` and `1x1x2` against one rank |
+| Complete suite, 1, 2 and 4 ranks | `5 passed, 0 failed` at each, metrics identical to the `v1.2.0` release at all written digits |
+| Taylor-Green validation `128^3` (D3Q27 high order) with `MIXEDPRC PRC 8 STRPRC 2` | viscosity error 4.2 % on one rank and on 1x1x2 (identical states; `v1.2.0` on 1x1x2: 311 %); with 4- and 8-byte storage 1.65 %, as `v1.2.0` |
+| `defines.h` | restored to the documented default after every suite |
+
+Not covered: MPI libraries other than HPC-X 2.17.1 and Open MPI 4.1.6 (with the solver: HPC-X only), GPUs other
+than the A30, more than four ranks on one node.
 
 ## Release checklist
 
