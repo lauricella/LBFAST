@@ -560,7 +560,9 @@ cp_P1 of the notes repository, `cpp_feature_parity_2026-12/`):
 | outside the scope | `HIGHORDER`, FP64, `MIXEDPRC`, two components, obstacles, `SMAGORINSKI`, `BOUNCE_BACK`, tiles other than 8x8x8 stop the build for `cuda_cpp`, HIP for NVIDIA and for AMD; a run that is not fully periodic stops at start-up |
 
 On AMD D3Q15 and D3Q27 compile for gfx90a with the resources of D3Q19 (42
-VGPRs, 36 SGPRs, no spill, ROCm 7.2.4) but have not run on an AMD GPU.
+VGPRs, 36 SGPRs, no spill, ROCm 7.2.4 on Medooza; 44 VGPRs, 34 SGPRs, no spill,
+ROCm 6.3.4 on LUMI-G) and are qualified on MI250X GPUs since 2026-12-16
+([Verification on AMD of the lattices](#verification-on-amd-of-the-lattices-2026-12-16-lumi-g)).
 
 Performance on one A30 (Taylor-Green `256^3`, 500 steps, medians of 6 alternated rounds, job cp_P1 1373860;
 the CPUs of the node were busy with processes of another user, so the times are indicative):
@@ -1632,18 +1634,20 @@ second-order kernel, single precision, one component without obstacles (`FUSED_M
 periodic domain. The Fortran host is the
 one of `cuda_cpp` (gfortran is the first host compiler of the port), the C interface `backends/lbfast_backend.h`
 is unchanged. CUDA Fortran stays the default backend; `cuda_cpp` is unchanged (below). On AMD the backend is
-qualified for D3Q19 in that scope on MI250X GCDs with ROCm 6.3.4, up to 16 GCDs on two nodes (LUMI-G, 2026-12-15:
-[Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)); D3Q15 and D3Q27 are compiled for gfx90a and verified on
-NVIDIA ([Lattices](#lattices)) but have not run on an AMD GPU; no other AMD configuration is qualified.
+qualified in that scope on MI250X GCDs with ROCm 6.3.4, up to 16 GCDs on two nodes: D3Q19 since 2026-12-15
+([Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)), D3Q15 and D3Q27 since 2026-12-16, together with the
+code of `development` they were integrated into
+([Verification on AMD of the lattices](#verification-on-amd-of-the-lattices-2026-12-16-lumi-g)); no other AMD
+configuration is qualified.
 
 | | status (2026-12-15) |
 |---|---|
 | implementation | the four host sources of `backends/cuda/` through `backends/common/lbfast_gpu_runtime.h`, make and CMake, the Fortran host of `cuda_cpp`, the backend identity of the restart file (backend code 2 and the platform bit); any configuration outside the scope is refused at build time (`backends/lbfast_backend_check.h`) or at start-up |
 | compilation for AMD | ROCm 6.3.4 (hipcc, AMD clang 18) with GNU Fortran 14.3 through the Cray wrapper `ftn`, make and CMake (LUMI-G); ROCm 7.2.4 of conda-forge for gfx90a with gfortran 12.2.1, compile and link only (Medooza) |
-| qualification on AMD hardware | MI250X GCDs (gfx90a), ROCm 6.3.4, Cray MPICH 8.1.32, up to 16 GCDs on two nodes: unit tests, device mapping, GPU-aware MPI, decompositions, split restarts on one node, Taylor-Green; performance measured without a threshold ([Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)) |
+| qualification on AMD hardware | MI250X GCDs (gfx90a), ROCm 6.3.4, Cray MPICH 8.1.32, up to 16 GCDs on two nodes: unit tests, device mapping, GPU-aware MPI, decompositions, split restarts on one node, Taylor-Green; performance measured without a threshold ([Verification on AMD](#verification-on-amd-2026-12-15-lumi-g)); D3Q15 and D3Q27 and the integrated code: single-step oracle, uniform flow, conservation, probes and poisoning, decompositions up to 2x2x4 on two nodes, restarts on and across grids (between one GCD and two nodes for D3Q19 and D3Q27), XDMF of frames and planes under Cray MPICH, Taylor-Green `128^3` ([Verification on AMD of the lattices](#verification-on-amd-of-the-lattices-2026-12-16-lumi-g)) |
 | HIP on NVIDIA (`LBFAST_HIP_PLATFORM=nvidia`) | a verification build, not a platform for production runs: on the A30 its device code is the SASS of `cuda_cpp` compiled by the same nvcc, and its results are those of `cuda_cpp` except the backend word of the restart file ([Verification](#verification-2026-12-09-medooza-no-amd-gpu), [Verification of the integration](#verification-of-the-integration-on-nvidia-2026-12-15-medooza)) |
-| supported | D3Q15, D3Q19 and D3Q27 with the second-order kernel (D3Q15 and D3Q27 since 2026-12-15: verified on NVIDIA, compiled for gfx90a, not yet run on AMD), one component, `PRC 4` without `MIXEDPRC`, `FUSED_MOMENTS`, 8x8x8 tiles, a fully periodic domain without solid nodes, the analytic and `lreadinit` initial conditions, output, exact restart within one build and platform, the GPU-aware MPI halo exchange |
-| not supported, or not qualified (later phases) | two components, walls, open faces, obstacles, `MULTIHIT`, other precisions (FP64 needs 80,000 B of shared memory per block), `HIGHORDER`, `STRPRC 2`; other ROCm versions, other AMD GPUs, more than two nodes, split restarts over several nodes; no AMD-specific optimisation (the shared-memory layout and the tiles are those of `cuda_cpp`) |
+| supported | D3Q15, D3Q19 and D3Q27 with the second-order kernel (D3Q15 and D3Q27: verified on NVIDIA on 2026-12-15, qualified on AMD on 2026-12-16), one component, `PRC 4` without `MIXEDPRC`, `FUSED_MOMENTS`, 8x8x8 tiles, a fully periodic domain without solid nodes, the analytic and `lreadinit` initial conditions, output, exact restart within one build and platform, the GPU-aware MPI halo exchange |
+| not supported, or not qualified (later phases) | two components, walls, open faces, obstacles, `MULTIHIT`, other precisions (FP64 needs 80,000 B of shared memory per block), `HIGHORDER`, `STRPRC 2`; other ROCm versions, other AMD GPUs, more than two nodes, restarts across nodes other than those of D3Q19 and D3Q27 between one GCD and 2x2x4; no AMD-specific optimisation (the shared-memory layout and the tiles are those of `cuda_cpp`) |
 
 ### One source for CUDA and HIP
 
@@ -1753,6 +1757,32 @@ Not verified on AMD: other ROCm versions (ROCm 7 and the programming environment
 `PrgEnv-cray`, more than two nodes, split restart runs on more than one node, other cases than Taylor-Green,
 other AMD GPUs than the MI250X, the achievable bandwidth of the HBM.
 
+### Verification on AMD of the lattices (2026-12-16, LUMI-G)
+
+D3Q15 and D3Q27 of `efa4cc0` (the branch `cpp-lattice-extension`) and the code they were integrated with: the merge of
+`efa4cc0` into `development` `99a1b74` (the tree `4719914e`, taken into `development` unchanged). AMD Instinct MI250X
+GCDs, ROCm 6.3.4, PrgEnv-gnu 8.6.0 with GNU Fortran 14.3.0, Cray MPICH 8.1.32 with its GTL, the environment of the
+qualification of 2026-12-15; Taylor-Green and uniform flow in single precision, one component, `FUSED_MOMENTS`, the
+ten-slot kernel. Jobs and logs in the notes repository (`hip_cpp_2026-12/lumi_2026-12-16/REPORT.md` of LBFAST_ai).
+
+| | result |
+|---|---|
+| builds | make and CMake, the three lattices; the fused kernel has 44 VGPRs, 34 SGPRs, no spill, no scratch for each lattice; the configurations outside the scope stop the build |
+| single-step oracle (`tests/fused_step_oracle.py`, 1 and 10 steps) | PASS for D3Q15, D3Q19, D3Q27; worst difference over the a priori bound 0.123-0.161; the wrong references detected (job 24561926) |
+| D3Q19 against the code before the lattices | byte-identical (`b938424`; on the integrated code `99a1b74`: 53 files of 200 steps with frames, planes and `.xdmf`) |
+| uniform flow `32^3`, 100 steps, without and with `fz = 1e-6` | every field exactly uniform; oracle PASS |
+| conservation over 199 steps | `p*` changes by at most 3.94e-6 of the sum of its magnitudes; the momentum increase with `fx = 1e-6` differs from `n steps F` by -1.49e-2 to -1.51e-2 of it, as on the A30 (-1.49e-2) |
+| probes and halo poisoning before and after every exchange | 35 PASS lines and no FAIL per lattice; the runs identical to the runs without |
+| decompositions | 1x1x2, 2x2x1, 2x2x2, 1x1x8 on one node and 2x2x4 over two nodes (16 GCDs): byte-identical to one GCD, three lattices; CMake = make (jobs 24561926, 24562007; on the integrated code 24562346, 24565383) |
+| restart | split runs 100 + 100 at one GCD and at 2x2x2; a checkpoint of one GCD continued at 2x2x2 and one of 2x2x2 at 1x1x2; an odd checkpoint (time limit at step 105) continued to 199 and 200: exact, three lattices; a file of another lattice refused (exit status 2) and continued as a warm start; D3Q19 and D3Q27: a checkpoint of one GCD continued at 2x2x4 over two nodes and one of 2x2x4 continued on one GCD, exact, and the file written by 16 ranks equal to the one of one GCD (job 24565383) |
+| MPI under Cray MPICH | the datatype checks at start-up pass in every run (no `ERROR: MPI datatype` line); the GPU-aware MPI oracle PASS on 16 ranks over two nodes |
+| `.xdmf` of frames and planes (MPI-IO of Cray MPICH) | 25 `.xdmf` per run, every one consistent with its RAW files on every grid and lattice, also for the planes that rank 0 does not hold; byte-identical to one GCD |
+| Taylor-Green `128^3` of the suite (1x1x2) | viscosity error 1.6095064 %, 1.6656346 %, 1.6523033 % (D3Q15, D3Q19, D3Q27; criterion 3 %), fit RMS 4.830e-4; A30 `cuda_cpp`: 1.6095066 %, 1.6656341 %, 1.6523021 % (rounding: the contraction differs across vendors) |
+| performance (`256^3`, one GCD; job 24562031) | 3.995, 3.623, 4.645 ms per step (4.20, 4.63, 3.61 GLUPS); one A30: 5.01, 4.56, 5.89 ms |
+
+Not verified on AMD: other ROCm versions, more than two nodes, other grids on two nodes, D3Q15 restarts across nodes,
+other cases than Taylor-Green and the uniform flow, other precisions than single precision (refused by the build).
+
 ### Verification of the integration on NVIDIA (2026-12-15, Medooza)
 
 The commits made on LUMI after `fe8821b` (two build fixes for the LUMI toolchain, under the AMD-only condition
@@ -1776,6 +1806,20 @@ gfortran 12.2.1 with Open MPI 4.1.6; HIP for NVIDIA with nvcc 12.9 and the HIP 7
 | performance (one and two A30s, Taylor-Green `256^3`, 6 alternated rounds) | step, fused kernel, halo phases and device memory of the candidate against `06517bc` (`cuda_fortran`, `cuda_cpp`) and of HIP for NVIDIA against `cuda_cpp` of the same nvcc: every difference within the spread of the measurements (at most 0.9 %); device memory identical. The 64 cores of the node were busy with processes of another user during the measurements: the comparisons are paired, the absolute times indicative |
 
 CUDA Fortran stays the default backend of make and CMake.
+
+### Integration of D3Q15 and D3Q27 into `development` (2026-12-16, Medooza)
+
+The qualified tree `4719914e` (the merge of `efa4cc0` into `99a1b74`, unchanged) entered `development`, followed by a
+change of the restart admission lines (messages only, [`RESTART.md`](RESTART.md) section 6) and this documentation.
+The regression on the A30 GPUs of Medooza, against `99a1b74` (D3Q19 and every `cuda_fortran` build) and `efa4cc0`
+(the D3Q15 and D3Q27 C++ builds):
+
+| | result |
+|---|---|
+| compiled code | SASS of the four backend objects identical to `99a1b74` (D3Q19) and to `efa4cc0` (D3Q15, D3Q27), for `cuda_cpp` and HIP for NVIDIA; the CUDA Fortran fused kernel identical to `99a1b74`; the gfx90a assembly of the fused kernel identical to `99a1b74` and `efa4cc0` (ROCm 7.2.4, compile only); `make -n` of the default backend identical; the configurations outside the scope refused at build time (23 of 23) |
+| default backend | `compile.sh` (24 executables) byte-identical to `99a1b74` on the benchmark decks, `.xdmf` included; `compile_cmake.sh` = `compile.sh`; smoke suite 8 of 8; complete suite at 1, 2 and 4 ranks: every metric identical to `99a1b74`; the rank-layout regression with an obstacle PASS; decomposition tests: extended tier 597 PASS, 0 FAIL (the 135 field comparisons bit for bit) |
+| C++ backends, three lattices | single-step oracle PASS; CUDA Fortran = `cuda_cpp` without fused multiply-add, and = `cuda_cpp` compiled by nvc++ with it; CMake = make; the gfortran host = the nvfortran host from the same checkpoint; decompositions 1x1x2, 2x1x1, 2x2x1, 2x2x2 and 1x1x8 byte-identical to one rank (restart files, frames, planes and their `.xdmf`; `taylorgreen.dat` as recorded in [Lattices](#lattices)); probes and halo poisoning PASS and identical to the runs without; GPU-aware MPI oracle PASS; split runs, changes of grid and odd checkpoints exact; refusals across backends and lattices with their warm starts; uniform flow and conservation as on `efa4cc0`; unit tests (with `compute-sanitizer`: no leak) PASS; Taylor-Green `128^3` 1.6095065594 %, 1.6656341488 %, 1.6523020863 % |
+| restart admission lines | only the text changes: the preprocessed `print_module.f90` differs only in `restart_q_lines`, every other object and every function of `print_module.o` but `restart_q_lines` is identical (line numbers passed to the Fortran runtime aside), the runs give the same exit status and files and the same `out.log` but for the admission lines |
 
 ## Limitations
 
