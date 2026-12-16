@@ -576,6 +576,15 @@ The variable `nplanes` sets the number of 2D planes to be written. These planes
 are written only in RAW format, with XDMF metadata when the `DOXDMF` macro is
 defined.
 
+Every XDMF file declares the global dimensions of its frame or plane and the
+byte order of the RAW data (`Endian`, that of the host), with one rank or many,
+with MPI-IO or one file per rank (`AVOIDMPIIO`). Until 2026-12 the MPI-IO writer
+of a plane declared wrong dimensions (`0 0 0`, or those of an earlier plane)
+when rank 0 held no part of the plane, the MPI-IO and per-rank writers declared
+no byte order, and the one-rank plane writer put a line break inside the
+`Endian` value; the RAW data were right. `tests/run_decomposition_tests.py`
+checks every `.xdmf` against its RAW file.
+
 For each plane, `ndir` selects the axis perpendicular to the plane, while
 `npoint` selects the position along that axis.
 
