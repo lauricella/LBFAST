@@ -123,6 +123,7 @@ Detailed build and validation guides are available in the `docs` directory:
 | [`CUDA_CPP_BACKEND.md`](docs/CUDA_CPP_BACKEND.md) | C++ CUDA backend, the first steps towards Fortran-host and C++ GPU backends: build option `LBFAST_BACKEND=cuda_cpp`, supported configuration (D3Q19, single precision, one component), the fused kernel (interface with the Fortran host, interface probe, comparison with the CUDA Fortran kernel), the halo exchange of the moments in the backend (division of the work with Fortran, buffers and MPI, synchronization, run-time selection, diagnostics), the device fields owned by a backend context (identifiers, life cycle, transfers, output arrays, stream, diagnostics, unit tests, residual OpenACC and CUDA Fortran dependencies), the build without OpenACC (build features, device interface of the backend, selection and report of the GPU of each rank, make and CMake), the build without CUDA Fortran (host side of the fused step, sources and static CUDA runtime, host compilers nvfortran and gfortran, results and restart files across host compilers), A30 performance, and the experimental HIP backend `LBFAST_BACKEND=hip_cpp` (the same sources through one CUDA/HIP portability header, AMD gfx90a or HIP on NVIDIA, make and CMake, the backend code of the restart file; qualified for the scope of `cuda_cpp` on AMD MI250X GPUs with ROCm 6.3.4, up to 16 GCDs on two nodes, and verified on NVIDIA A30 GPUs through HIP for NVIDIA; CUDA Fortran stays the default backend). |
 | [`PHASE_BUDGET.md`](docs/PHASE_BUDGET.md) | Optional development diagnostic of two-component builds (`PHASE_BUDGET`, off by default): real64 budget of every update of the phase field (advection, diffusion, sharpening, rounding, exact-operator terms), the columns of `phase_budget.dat`, how to enable it, and its cost. |
 | [`SMOKE_TEST_SUITE.md`](docs/SMOKE_TEST_SUITE.md) | Short build-and-run regression suite covering every documented physical validation case. |
+| [`DECOMPOSITION_TESTS.md`](docs/DECOMPOSITION_TESTS.md) | Quantitative decomposition tests: every configuration on several MPI process grids against one rank, bit for bit (restart arrays, solid mask, RAW frames), restarts across grids, the MPI datatypes and the bits they move, and a negative control that proves a missing halo exchange is detected; diagnostics and metadata reported apart. |
 | [`FULL_VALIDATION_SUITE.md`](docs/FULL_VALIDATION_SUITE.md) | Complete quantitative suite that runs all documented benchmark configurations and applies numerical pass/fail tolerances. |
 | [`SCALING_BENCHMARKS.md`](docs/SCALING_BENCHMARKS.md) | Inputs, executables, job scripts, MPI decompositions, and log metrics needed to reproduce the strong-scaling, weak-scaling, and energy measurements. |
 
@@ -154,6 +155,17 @@ python3 tests/run_smoke_tests.py
 
 The reduced tests verify compilation, finite diagnostics, and basic physical
 trends. They do not replace the complete quantitative validations above.
+
+Check that the results do not depend on the MPI process grid (each
+configuration on several grids against one rank, bit for bit, with a negative
+control that empties the halo messages; two GPUs for the default tier, four for
+`--tier extended`) with:
+
+```bash
+python3 tests/run_decomposition_tests.py
+```
+
+See [`DECOMPOSITION_TESTS.md`](docs/DECOMPOSITION_TESTS.md).
 
 Run every full benchmark and produce one quantitative pass/fail report with:
 

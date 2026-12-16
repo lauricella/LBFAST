@@ -1,0 +1,134 @@
+# Decomposition tests
+
+`tests/run_decomposition_tests.py` checks quantitatively that the result of a run does not depend on the MPI
+process grid: each configuration runs on one rank and on several grids, and the states are compared bit for bit.
+It was added after a defect that no earlier test could see: with half-precision storage (`MIXEDPRC`, `STRPRC 2`)
+the halo exchanges used `MPI_REAL2`, which some Open MPI builds define with size 0, so on more than one rank no halo
+value moved, without any error (corrected in 2026-12, `README.md`, "Half-precision storage on more than one rank").
+The split-run and restart tests compared runs on the same grid, which were equally wrong, and the smoke suite's
+qualitative checks (a positive pressure jump, a decaying energy, a symmetric profile) passed with wrong physics.
+These tests compare every grid with one rank.
+
+```bash
+python3 tests/run_decomposition_tests.py                     # smoke tier: 3 configurations, 2 GPUs, a few minutes
+python3 tests/run_decomposition_tests.py --tier extended     # 25 configurations, up to 4 ranks (4 GPUs)
+python3 tests/test_decomposition_tests.py                    # unit tests of the comparisons (no GPU)
+```
+
+One rank per GPU (`mpirun`, every rank sees every GPU; `--launcher srun` for Slurm launches). Each configuration
+is built with an MPI Make target (default `nvfortran-mpi`) in its own copy of the sources under the output
+directory (default `tests/results/decomposition`): the repository and its `defines.h` are not modified. Options:
+`--config TEXT` (only configurations whose name contains it), `--max-ranks`, `--make-target`, `--make-arg`
+(for instance `LBFAST_BACKEND=cuda_cpp`), `--launcher`, `--launcher-arg`, `--build-jobs`, `--timeout`,
+`--no-negative`, `--output`. Exit status 0 when every test of the tier passes and the negative control fails as it
+must.
+
+## 1. Categories, reported apart
+
+| category | what is checked | criterion |
+|---|---|---|
+| `TRANSPORT` | the MPI datatypes of the halo exchanges, with `tests/mpi_datatype_probe.F90` on two ranks (host buffers): the 2-byte storage type (`MPI_Type_contiguous(2, MPI_BYTE)`), `MPI_REAL`, `MPI_DOUBLE_PRECISION`, `MPI_INTEGER1` | size and extent of one element, lower bound 0; all 65,536 binary16 patterns, binary32 and binary64 patterns of every exponent (zeros, subnormals, infinities, quiet and signalling NaNs, both signs) and the 256 int8 values arrive bit for bit with the expected byte count, sent as `n` elements and as one contiguous type of `n` elements. `MPI_REAL2` is only reported |
+| `DECOMPOSITION` | each grid against one rank: the fields, i.e. every array and the solid mask of `output/restart.raw` (written whole, `lrestart_full`) and every RAW frame (3D and planes) | bit for bit |
+| `METADATA` | each grid against one rank: the `.xdmf` files | the same content (section 3) |
+| `DIAGNOSTICS` | each grid against one rank: the `.dat` files | the same rows, columns and step column; their values reported, not judged (section 3) |
+| `RESTART` | a checkpoint written on one grid and continued on another, against the uninterrupted one-rank run | restart arrays, mask and the RAW frames of both runs bit for bit |
+| `NEGATIVE` | the comparison applied to a build whose halo messages of the moments are empty | the comparison must FAIL (section 4) |
+| `STABILITY` | each run: exit status, the step reached, every value of the restart arrays and frames | status 0, the expected step, no NaN or infinity |
+
+Accuracy against analytic solutions is not judged here: it is the task of `tests/run_full_validation.py` and of the
+validation drivers, and their tolerances are unchanged. The four questions stay separate: a run can be identical on
+every grid and inaccurate, or accurate on one rank and decomposition-dependent.
+
+## 2. Why bit for bit
+
+A node is updated from its neighbours only, the halo messages carry the stored values unchanged (contiguous MPI
+datatypes of the storage kind, no conversion), and in the cases of the matrix no global reduction feeds back into
+the fields. The arithmetic of each node is therefore the same on every grid, in every precision, 2-byte storage
+included: the state must be bit for bit the same. One differing bit is a `FAIL`, with the first array that differs,
+the number of nodes, the largest difference and the first node.
+
+A `PASS` needs more than a run that ended: a restart file with all its arrays and the RAW frames must have been
+compared, and the one-rank state must have changed during the run (the last frame differs from the first), since a
+missing halo exchange could not change a state that does not change.
+
+## 3. Diagnostics and metadata
+
+- The `.dat` files hold diagnostics computed from global sums over the ranks (the Taylor-Green kinetic energy in
+  real64, the Laplace pressure jump, ...). The order of a reduction over the ranks changes the last digits of a sum,
+  not the fields: with the fields identical, a difference in a `.dat` file can only come from the order of the sums.
+  Their largest difference, relative to the largest value of its column, is reported (for example `taylorgreen.dat 1.1e-11`) and never decides a `PASS`;
+  a different number of rows or columns or another step column is a `FAIL` (a different schedule, not rounding).
+  `time.dat` (timings) and the logs are not compared.
+- The `.xdmf` files are metadata (global dimensions, number type and precision, the name of the RAW file). They
+  are compared by content: the writer of a one-rank run (`print_raw_sync`) puts `Endian="Little"` in the
+  `DataItem`, the MPI-IO writer of a run on several ranks (`write_file_raw_par`) no `Endian` attribute, which XDMF
+  reads as the native byte order, the same on a little-endian host. So the files of one rank and of several ranks
+  are not byte-identical but equivalent; this is reported (`xdmf of N files equivalent, not identical`) and does
+  not fail the case (the plane writer of one rank writes the value after a line break, `Endian="\n Little"`,
+  also accepted as the same order). Any other difference (dimensions, type, precision, file name, another byte
+  order) is a `METADATA` failure, reported with the value of one rank and that of the grid; the fields keep their
+  own verdict.
+- Two inconsistencies of the writers found by these tests, recorded, not changed (output code, outside the
+  task): the missing `Endian` of the MPI-IO writers; and the `.xdmf` of a **2D plane** written by the MPI-IO
+  writer on a grid where rank 0 holds no part of the plane (`write_file_raw_par2D` writes it from rank 0 with
+  `gsizes_plane`, which `print_module.f90` sets only on the ranks that hold the plane): its dimensions are not
+  those of the plane (the obstacle case, plane `y = 33`, on 2x2x1 and 1x2x2), while the RAW plane itself is bit
+  for bit right. The extended tier reports it as a `METADATA` failure of those grids.
+- The trailer of the restart file holds scalars that are global sums (the phase-mass target): they are not compared
+  as fields.
+
+## 4. Negative control
+
+The test must show that it would see a missing halo exchange. `NEGATIVE` builds the Taylor-Green configuration
+(D3Q19, `PRC 4`) from a scratch copy of the sources in which the halo datatypes of the moments (family `b` of
+`mpi_module.f90`) are created with 0 elements: their messages move nothing, as the 2-byte `MPI_REAL2` of size 0 did
+before the correction, while the start-up checks of the datatypes still pass (a type of 0 elements has the expected
+size, 0). The run ends normally, with finite values; the comparison with one rank must `FAIL`. If it passed, the
+comparison would be blind and the whole report is `FAIL`. The repository is not modified.
+
+## 5. Configurations
+
+Smoke tier (default, 2 GPUs): grids `1x1x2` and `2x1x1`; restart `1x1x2 -> 2x1x1`; negative control at `1x1x2`.
+
+| name | case | lattice | precision |
+|---|---|---|---|
+| `tg_q19_p4s4` | Taylor-Green `32^3`, body force along x, y, z, 40 steps | D3Q19 | FP32 |
+| `lap_q27ho_p8s8` | static drop, two components, CSF, `32^3`, 40 steps | D3Q27 high order | FP64 |
+| `lap_q27ho_p8s2` | the same | D3Q27 high order | `MIXEDPRC`, FP64 arithmetic, 2-byte storage |
+
+Extended tier (up to 4 GPUs): the smoke configurations and, on the grids `1x1x2`, `2x1x1`, `1x2x1`, `2x2x1`, `1x2x2`,
+`1x1x4` that cut the domain into 8x8x8 tiles (the others are reported `NOT RUN`):
+
+| case | configurations (lattice, `PRC`, `STRPRC`) |
+|---|---|
+| `tg`: Taylor-Green with a three-axis force | D3Q19 FP32, FP64, `MIXEDPRC` 8/4, 8/2, 4/2; D3Q27 high order FP64, 8/2; D3Q27 FP32; D3Q15 FP32 |
+| `rnd`: random `p*`, `u`, `v`, `w` read from RAW files (`lreadinit`), force along x, y, z | D3Q19 FP32, 4/2; D3Q27 high order 8/2 |
+| `lap`: static drop (two components) | D3Q19 FP32; D3Q27 high order FP64, 8/4, 8/2 |
+| `gen`: two moving droplets without `DOBENCHMARK` | D3Q27 high order FP64, 8/2 |
+| `cap`: planar capillary wave | D3Q27 high order FP64 |
+| `obs`: two components, a solid block on the rank cuts, walls on z, contact angle 60 | D3Q27 high order FP64, 8/2 |
+| `poi`: forced Poiseuille flow between walls | D3Q27 high order FP64, 8/2 |
+| `of`: open faces (inlets x-, y-, outlets x+, y+), a perturbed stream read from RAW files | D3Q27 high order FP64, 8/2 |
+
+Restart across grids (extended): `tg` D3Q19 FP32 `1x1x2 -> 2x1x1` and `1x1x1 -> 2x2x1`, `tg` D3Q19 4/2
+`2x2x1 -> 1x1x2`, `lap` D3Q27 high order 8/2 `1x1x1 -> 1x2x2`, `obs` D3Q27 high order FP64 `2x1x1 -> 1x1x2`.
+
+The C++ backends can be tested with `--make-arg LBFAST_BACKEND=cuda_cpp --config tg_q19_p4s4 --config
+rnd_q19_p4s4` (the configurations they support).
+
+Not in the matrix, because a global sum feeds back into the fields and the state then depends on the order of the
+sum over the ranks: `llagrange` (the Lagrange multiplier of the phase mass), `BCPHIFLUX` (the inflow of `phi`), the
+initial condition of `LAMBTEST` (a viscosity computed from global sums). For them the metric is defined but not
+implemented: the fields bit for bit identical up to the first step at which the sum acts, and the scalar of the sum
+(for `llagrange` the multiplier `lambda`) within the a priori bound of a real64 sum of `n` terms in any order,
+`|delta| <= 2 gamma_n sum|x_i|` with `gamma_n = n u / (1 - n u)`, `u = 2^-53`; after it, a growth of the
+difference that stays below the difference between two orders of the same sum on one rank.
+
+## 6. Cost and present outcome
+
+Measured on one node with four A30 GPUs (2026-12-16): the smoke tier, 4 builds in parallel and 15 runs, 56-74 s
+of wall time, all 30 tests `PASS`; the extended tier, 23 builds (8 in parallel) and about 170 runs, 400-520 s, every
+`DECOMPOSITION`, `RESTART`, `NEGATIVE`, `STABILITY` and `DIAGNOSTICS` test `PASS`, 15 grids `NOT RUN` (they do not
+cut those domains into 8x8x8 tiles), and four `METADATA` failures: the `.xdmf` of the plane `y = 33` of the
+obstacle case on 2x2x1 and 1x2x2 declares the dimensions `0 0 0` (section 3; the RAW plane is bit for bit right).
+With `--make-arg LBFAST_BACKEND=cuda_cpp --config tg_q19_p4s4`: every test `PASS` (44 s).
