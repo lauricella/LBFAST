@@ -29,14 +29,15 @@ must.
 |---|---|---|
 | `TRANSPORT` | the MPI datatypes of the halo exchanges, with `tests/mpi_datatype_probe.F90` on two ranks (host buffers): the 2-byte storage type (`MPI_Type_contiguous(2, MPI_BYTE)`), `MPI_REAL`, `MPI_DOUBLE_PRECISION`, `MPI_INTEGER1` | size and extent of one element, lower bound 0; all 65,536 binary16 patterns, binary32 and binary64 patterns of every exponent (zeros, subnormals, infinities, quiet and signalling NaNs, both signs) and the 256 int8 values arrive bit for bit with the expected byte count, sent as `n` elements and as one contiguous type of `n` elements. `MPI_REAL2` is only reported |
 | `DECOMPOSITION` | each grid against one rank: the fields, i.e. every array and the solid mask of `output/restart.raw` (written whole, `lrestart_full`) and every RAW frame (3D and planes) | bit for bit |
-| `METADATA` | each grid against one rank: the `.xdmf` files | the same content (section 3) |
-| `DIAGNOSTICS` | each grid against one rank: the `.dat` files | the same rows, columns and step column; their values reported, not judged (section 3) |
+| `METADATA` | each run, one rank included: every `.xdmf` file against its RAW file; each grid against one rank: the `.xdmf` files | the dimensions of the frame or plane the file name gives, the RAW size equal to the declared dimensions times the precision (item by item for the per-rank files of `AVOIDMPIIO` builds), `Endian` the byte order of the host; byte-identical to one rank (section 3) |
+| `DIAGNOSTICS` | each grid against one rank: the `.dat` files | the same rows, columns and step column; their values reported with the column that differs most, not judged (section 3) |
 | `RESTART` | a checkpoint written on one grid and continued on another, against the uninterrupted one-rank run | restart arrays, mask and the RAW frames of both runs bit for bit |
 | `NEGATIVE` | the comparison applied to a build whose halo messages of the moments are empty | the comparison must FAIL (section 4) |
 | `STABILITY` | each run: exit status, the step reached, every value of the restart arrays and frames | status 0, the expected step, no NaN or infinity |
+| `ACCURACY` | - | not judged: one row `NOT RUN` that says so |
 
-Accuracy against analytic solutions is not judged here: it is the task of `tests/run_full_validation.py` and of the
-validation drivers, and their tolerances are unchanged. The four questions stay separate: a run can be identical on
+Accuracy against analytic solutions is not judged here: it is the task of `tests/run_smoke_tests.py`,
+`tests/run_full_validation.py` and the validation drivers, and their tolerances are unchanged. The four questions stay separate: a run can be identical on
 every grid and inaccurate, or accurate on one rank and decomposition-dependent.
 
 ## 2. Why bit for bit
@@ -56,24 +57,31 @@ missing halo exchange could not change a state that does not change.
 - The `.dat` files hold diagnostics computed from global sums over the ranks (the Taylor-Green kinetic energy in
   real64, the Laplace pressure jump, ...). The order of a reduction over the ranks changes the last digits of a sum,
   not the fields: with the fields identical, a difference in a `.dat` file can only come from the order of the sums.
-  Their largest difference, relative to the largest value of its column, is reported (for example `taylorgreen.dat 1.1e-11`) and never decides a `PASS`;
-  a different number of rows or columns or another step column is a `FAIL` (a different schedule, not rounding).
-  `time.dat` (timings) and the logs are not compared.
-- The `.xdmf` files are metadata (global dimensions, number type and precision, the name of the RAW file). They
-  are compared by content: the writer of a one-rank run (`print_raw_sync`) puts `Endian="Little"` in the
-  `DataItem`, the MPI-IO writer of a run on several ranks (`write_file_raw_par`) no `Endian` attribute, which XDMF
-  reads as the native byte order, the same on a little-endian host. So the files of one rank and of several ranks
-  are not byte-identical but equivalent; this is reported (`xdmf of N files equivalent, not identical`) and does
-  not fail the case (the plane writer of one rank writes the value after a line break, `Endian="\n Little"`,
-  also accepted as the same order). Any other difference (dimensions, type, precision, file name, another byte
-  order) is a `METADATA` failure, reported with the value of one rank and that of the grid; the fields keep their
-  own verdict.
-- Two inconsistencies of the writers found by these tests, recorded, not changed (output code, outside the
-  task): the missing `Endian` of the MPI-IO writers; and the `.xdmf` of a **2D plane** written by the MPI-IO
-  writer on a grid where rank 0 holds no part of the plane (`write_file_raw_par2D` writes it from rank 0 with
-  `gsizes_plane`, which `print_module.f90` sets only on the ranks that hold the plane): its dimensions are not
-  those of the plane (the obstacle case, plane `y = 33`, on 2x2x1 and 1x2x2), while the RAW plane itself is bit
-  for bit right. The extended tier reports it as a `METADATA` failure of those grids.
+  Their largest difference, relative to the largest value of its column, is reported with the name of that column
+  (for example `taylorgreen.dat 1.1e-11 (column 2)`) and never decides a `PASS`; a different number of rows or
+  columns or another step column is a `FAIL` (a different schedule, not rounding). `time.dat` (timings) and the
+  logs are not compared. A ratio of order one is possible in a column whose exact value is zero or nearly zero:
+  `capillary_wave.dat` reports up to 1.1 in `eta_sin`, the projection of the interface on `sin(k x)`, zero by
+  symmetry for the `cos(k x)` initial mode (a sum of 16,384 terms with `sum |x|` = 4e4 and an exact value of 1e-13),
+  and, in `PRC 4` builds, in `mass_error` (one unit in the last place of a real32 mass of 8192). The terms rebuilt
+  from the RAW frames, identical on every grid, and the written values within the a priori bound of a sum of `n`
+  terms in any order show that this is the rounding of the sums, not a defect (2026-12 analysis, `LBFAST_ai`
+  `capwave_diag_2026-12/CAPILLARY_WAVE_DAT.md`).
+- The `.xdmf` files are metadata (global dimensions, number type and precision, byte order, the name of the RAW
+  file). Each one is checked against the RAW file it names, in every run: the dimensions those of the field its
+  name gives (`out_<var>_<frame>`: `lz ly lx`; a plane `out_<d>_<p>_<var>_<frame>`: 1 along its normal axis `d`;
+  a last dimension 3 for the velocity), the size of the RAW file the product of the declared dimensions and the
+  precision, item by item in the per-rank collections of `AVOIDMPIIO` builds, and `Endian` the byte order of the
+  host, without white space. The `.xdmf` of a grid must then be byte-identical to that of one rank. Any difference
+  is a `METADATA` failure, reported with the value of one rank and that of the grid; the fields keep their own
+  verdict.
+- These checks found two defects of the writers, corrected in 2026-12 (`print_module.f90`, `mpi_module.f90`): the
+  `.xdmf` of a 2D plane written through MPI-IO declared the dimensions `0 0 0`, or those of an earlier plane, when
+  rank 0 held no part of the plane (rank 0 writes it, with a global size that was set only on the ranks holding the
+  plane; the obstacle case, plane `y = 33`, on 2x2x1 and 1x2x2); and the `Endian` attribute was missing in the
+  MPI-IO and per-rank writers and written after a line break by the one-rank plane writer. Every writer now
+  declares the byte order of the host (`lelittle`), which is that of the RAW data (MPI-IO `native` representation,
+  unformatted stream writes). The RAW data are unchanged.
 - The trailer of the restart file holds scalars that are global sums (the phase-mass target): they are not compared
   as fields.
 

@@ -24,7 +24,8 @@ Five categories, reported apart:
                  finite.
 For every grid the fields (DECOMPOSITION), the .xdmf metadata (METADATA) and the .dat diagnostics
 (DIAGNOSTICS) have separate verdicts.
-Accuracy against analytic solutions is not judged here (tests/run_full_validation.py).
+Accuracy against analytic solutions is not judged here (tests/run_smoke_tests.py,
+tests/run_full_validation.py): the report has one ACCURACY row, NOT RUN, that says so.
 
 Why bit for bit. A node is updated from its neighbours only, the halo messages carry the stored
 values unchanged (contiguous MPI datatypes of the storage kind), and in the cases below no global
@@ -40,13 +41,15 @@ initial one (otherwise a missing halo exchange could not change anything).
 
 Diagnostics and metadata. The .dat files hold global sums (the Taylor-Green energy, the Laplace
 pressure jump, ...), whose last digits depend on the order of the reduction over the ranks: their
-largest difference, relative to the largest value of its column, is reported, and it never decides a PASS; another number of rows or
-columns, or another step column, is a DIAGNOSTICS FAIL. The .xdmf files (metadata: global dimensions,
-type and file name) must have the same content: the writer of one rank puts Endian="Little" in them
-(the plane writer with a line break before the value), the MPI-IO writer of several ranks no Endian
-attribute, which XDMF reads as the native order, the same on a little-endian host; such a difference is
-reported as equivalent, any other one (another dimension, type or byte order) is a METADATA FAIL. time.dat
-and the logs are not compared.
+largest difference, relative to the largest value of its column, is reported with the name of that
+column, and it never decides a PASS (a column whose exact value is zero, such as eta_sin of
+capillary_wave.dat, gives a ratio of order one: docs/DECOMPOSITION_TESTS.md, section 3); another number
+of rows or columns, or another step column, is a DIAGNOSTICS FAIL. The .xdmf files (metadata: global
+dimensions, type, byte order and file name) of every run, the one-rank run included, must describe their
+RAW files: the dimensions those of the frame or plane its name gives, the RAW size the product of the
+declared dimensions and the precision (item by item in the per-rank collections of AVOIDMPIIO builds),
+Endian the byte order of this host; and the .xdmf of a grid must be byte-identical to that of one rank.
+Any difference is a METADATA FAIL. time.dat and the logs are not compared.
 
 Every configuration is built with an MPI Make target (default nvfortran-mpi) in its own copy of
 the sources (OUTPUT/build/NAME): the repository and its defines.h are not modified. Every run is
@@ -395,51 +398,86 @@ def evolved(directory):
 
 
 def xdmf_canonical(path):
-    """(elements, endians) of an .xdmf file: every element as (tag, attributes without Endian, text),
-    and the Endian values found; None if the file is not XML."""
+    """every element of an .xdmf file as (tag, attributes, text), white space of the values normalized;
+    None if the file is not XML."""
     import xml.etree.ElementTree as ET
     try:
         root = ET.parse(str(path)).getroot()
     except ET.ParseError:
         return None
-    elements, endians = [], set()
-    for el in root.iter():
-        attrs = {k: " ".join(v.split()) for k, v in el.attrib.items()}
-        e = el.attrib.get("Endian")
-        if e is not None and e != e.strip():
-            endians.add("'{}' (with white space)".format(e.strip()))
-        attrs.pop("Endian", None)
-        if e is not None and e == e.strip():
-            endians.add(e)
-        elif e is None:
-            endians.add(None)
-        elements.append((el.tag, tuple(sorted(attrs.items())), (el.text or "").strip()))
-    return elements, endians
+    return [(el.tag, tuple(sorted((k, " ".join(v.split())) for k, v in el.attrib.items())),
+             (el.text or "").strip()) for el in root.iter()]
 
 
 def compare_xdmf(a, b):
-    """IDENTICAL (same bytes), EQUIVALENT (same content; only the Endian attribute differs, absent,
-    Native or the byte order of this host, which are the same order) or DIFFER, with a detail."""
+    """IDENTICAL (same bytes) or DIFFER, with the first element and attribute that differ."""
     if a.read_bytes() == b.read_bytes():
         return "IDENTICAL", ""
     ca, cb = xdmf_canonical(a), xdmf_canonical(b)
     if ca is None or cb is None:
         return "DIFFER", "not XML"
-    if ca[0] != cb[0]:
-        diff = [(x, y) for x, y in zip(ca[0], cb[0]) if x != y]
-        if not diff:
-            return "DIFFER", "number of elements"
-        (tag, xa, _), (_, xb, _) = diff[0]
-        da, db_ = dict(xa), dict(xb)
-        keys = [k for k in sorted(set(da) | set(db_)) if da.get(k) != db_.get(k)]
-        return "DIFFER", "{} {}: '{}' on one rank, '{}' on this grid".format(
-            tag, ",".join(keys), ";".join(str(da.get(k)) for k in keys), ";".join(str(db_.get(k)) for k in keys))
+    diff = [(x, y) for x, y in zip(ca, cb) if x != y]
+    if not diff:
+        return "DIFFER", "number of elements or white space" if len(ca) != len(cb) or ca == cb else "content"
+    (tag, xa, ta), (_, xb, tb) = diff[0]
+    da, db_ = dict(xa), dict(xb)
+    keys = [k for k in sorted(set(da) | set(db_)) if da.get(k) != db_.get(k)]
+    if not keys:
+        return "DIFFER", "{} text: '{}' on one rank, '{}' on this grid".format(tag, ta, tb)
+    return "DIFFER", "{} {}: '{}' on one rank, '{}' on this grid".format(
+        tag, ",".join(keys), ";".join(str(da.get(k)) for k in keys), ";".join(str(db_.get(k)) for k in keys))
+
+
+def xdmf_expected(name, size):
+    """(dimensions slowest first, z y x, of the field an .xdmf file name describes, vector?): a plane
+    out_<d>_<p>_<var>_<frame>.xdmf has 1 along its normal axis d; the velocity has a last dimension 3."""
+    lx, ly, lz = size
+    m = re.match(r"out_(\d)_(\d+)_(\w+?)_\d+\.xdmf$", name)
+    if m:
+        return {1: [lz, ly, 1], 2: [lz, 1, lx], 3: [1, ly, lx]}[int(m.group(1))], m.group(3) == "vel"
+    m = re.match(r"out_(\w+?)_\d+\.xdmf$", name)
+    return [lz, ly, lx], bool(m) and m.group(1) == "vel"
+
+
+def xdmf_selfcheck(directory, size):
+    """problems of the .xdmf files of a run against its RAW files: Topology and DataItem dimensions
+    against the file name, the size of every RAW file a DataItem names against its dimensions and
+    precision, Endian against the byte order of this host (exact, no white space)."""
+    import xml.etree.ElementTree as ET
     host = "Little" if sys.byteorder == "little" else "Big"
-    ok = {None, "Native", host, "'{}' (with white space)".format(host)}
-    if (ca[1] | cb[1]) <= ok:
-        return "EQUIVALENT", "Endian attribute {} against {} (the same byte order on this host)".format(
-            "/".join(sorted(str(e) for e in ca[1])), "/".join(sorted(str(e) for e in cb[1])))
-    return "DIFFER", "Endian {} against {}".format(sorted(map(str, ca[1])), sorted(map(str, cb[1])))
+    problems = []
+    for path in sorted((directory / "output").glob("*.xdmf")):
+        want, vector = xdmf_expected(path.name, size)
+        try:
+            root = ET.parse(str(path)).getroot()
+        except ET.ParseError:
+            problems.append("{}: not XML".format(path.name))
+            continue
+        items = [d for d in root.iter("DataItem") if d.attrib.get("Format") == "Binary"]
+        if not items:
+            problems.append("{}: no binary DataItem".format(path.name))
+        for item in items:
+            if item.attrib.get("Endian") != host:
+                problems.append("{}: Endian {!r}, the host order is {}".format(path.name, item.attrib.get("Endian"), host))
+            dims = [int(x) for x in item.attrib.get("Dimensions", "").split()]
+            raw = path.parent / (item.text or "").strip()
+            n = int(item.attrib.get("Precision", "0"))
+            for x in dims:
+                n *= x
+            if not raw.is_file():
+                problems.append("{}: RAW {} missing".format(path.name, raw.name))
+            elif raw.stat().st_size != n:
+                problems.append("{}: {} has {} bytes, its declared dimensions {} give {}".format(
+                    path.name, raw.name, raw.stat().st_size, " ".join(map(str, dims)), n))
+            if len(items) == 1 and dims != want + ([3] if vector else []):
+                problems.append("{}: DataItem dimensions {}, expected {}".format(
+                    path.name, " ".join(map(str, dims)), " ".join(map(str, want + ([3] if vector else [])))))
+        if len(items) == 1:
+            for topo in root.iter("Topology"):
+                if [int(x) for x in topo.attrib.get("Dimensions", "").split()] != want:
+                    problems.append("{}: Topology dimensions {}, expected {}".format(
+                        path.name, topo.attrib.get("Dimensions"), " ".join(map(str, want))))
+    return problems
 
 
 def dat_rows(path):
@@ -455,8 +493,9 @@ def dat_rows(path):
     return rows
 
 
-def compare_outputs(ref, other):
-    """Frames (bit for bit), .xdmf (content), .dat (structure; largest difference relative to the column scale).
+def compare_outputs(ref, other, size=None):
+    """Frames (bit for bit), .xdmf (byte-identical; with size = (lx, ly, lz) also checked against the RAW
+    files of other, xdmf_selfcheck), .dat (structure; largest difference relative to the column scale).
     Returns (field problems, metadata problems, diagnostics problems, diagnostics report,
     metadata report, number of .xdmf files compared)."""
     fields, meta, diag, report = [], [], [], []
@@ -471,7 +510,7 @@ def compare_outputs(ref, other):
     xb = sorted(p.relative_to(other).as_posix() for p in other.rglob("*.xdmf"))
     if xa != xb:
         meta.append("xdmf lists differ")
-    equivalent, nx = {}, 0
+    nx = 0
     for f in xa:
         if f not in xb:
             continue
@@ -479,10 +518,12 @@ def compare_outputs(ref, other):
         verdict, detail = compare_xdmf(ref / f, other / f)
         if verdict == "DIFFER":
             meta.append("{}: {}".format(Path(f).name, detail))
-        elif verdict == "EQUIVALENT":
-            equivalent.setdefault(detail, []).append(Path(f).name)
-    metarep = ["{} of {} files equivalent, not identical: {}".format(len(names), nx, detail)
-               for detail, names in equivalent.items()]
+    metarep = []
+    if size is not None:
+        own = xdmf_selfcheck(other, size)
+        meta += own
+        if not own:
+            metarep.append("dimensions, RAW sizes and Endian consistent")
     for path in sorted(ref.glob("*.dat")):
         if path.name == "time.dat":
             continue
@@ -493,6 +534,7 @@ def compare_outputs(ref, other):
         if path.read_bytes() == twin.read_bytes():
             continue
         ra, rb = dat_rows(path), dat_rows(twin)
+        names = [str(x) for x in ra[0][1:]] if ra and ra[0] and ra[0][0] == "#" else []
         if len(ra) != len(rb) or any(len(a) != len(b) for a, b in zip(ra, rb)):
             diag.append(path.name + ": another number of rows or columns")
             continue
@@ -509,8 +551,11 @@ def compare_outputs(ref, other):
                     diff[c] = max(diff.get(c, 0.0), abs(x - y))
                 elif x != y:
                     diag.append(path.name + ": text differs")
-        worst = max((diff[c] / scale[c] for c in diff if scale[c] > 0), default=0.0)
-        report.append("{} {:.1e}".format(path.name, worst))
+        ratios = {c: diff[c] / scale[c] for c in diff if scale[c] > 0}
+        worst = max(ratios, key=ratios.get) if ratios else None
+        report.append("{} {:.1e}{}".format(path.name, ratios[worst] if ratios else 0.0,
+                                         " (column {})".format(names[worst] if worst < len(names) else worst + 1)
+                                         if worst is not None and ratios[worst] > 0 else ""))
     return fields, meta, diag, report, metarep, nx
 
 
@@ -573,6 +618,11 @@ def decomposition(args, out, report, cfg, binary, layouts):
     if problem is not None:
         report.add("DECOMPOSITION", name, "all", FAIL, problem)
         return
+    size = tuple(grid_of(text))
+    own = xdmf_selfcheck(base / "1x1x1", size)
+    report.add("METADATA", name, "1x1x1", PASS if not own else FAIL,
+               "{} .xdmf files: dimensions, RAW sizes and Endian consistent".format(
+                   len(list((base / "1x1x1" / "output").glob("*.xdmf")))) if not own else "; ".join(own)[:600])
     if not evolved(base / "1x1x1"):
         report.add("DECOMPOSITION", name, "all", FAIL,
                    "the one-rank state did not change: the comparison could not see a halo")
@@ -595,14 +645,14 @@ def decomposition(args, out, report, cfg, binary, layouts):
         report.add("STABILITY", name, grid, PASS if unstable is None else FAIL, unstable or
                    "status 0, step {}, every value finite".format(nsteps))
         field = compare_restart(base / "1x1x1" / "output" / "restart.raw", d / "output" / "restart.raw")
-        frames, meta, diag, rep, metarep, nx = compare_outputs(base / "1x1x1", d)
+        frames, meta, diag, rep, metarep, nx = compare_outputs(base / "1x1x1", d, size)
         problems = ([field] if field else []) + frames
         nframes = len(list((d / "output").glob("out_*.raw")))
         report.add("DECOMPOSITION", name, grid, PASS if not problems else FAIL,
                    "restart arrays, mask and {} frames bit for bit".format(nframes)
                    if not problems else "; ".join(problems)[:600])
         report.add("METADATA", name, grid, PASS if not meta else FAIL,
-                   ("{} .xdmf files: same content{}".format(nx, ("; " + "; ".join(metarep)) if metarep else ", identical")
+                   ("{} .xdmf files byte-identical to one rank; {}".format(nx, "; ".join(metarep))
                     if not meta else "; ".join(meta)[:600]))
         report.add("DIAGNOSTICS", name, grid, PASS if not diag else FAIL,
                    ("same rows, columns and steps; values (order of the global sums, not judged): {}".format(
@@ -744,6 +794,8 @@ def main():
     for cfg, first, second in restarts:
         if binaries.get(bkey(cfg)) is not None:
             restart_test(args, out, report, cfg, binaries[bkey(cfg)], first, second)
+    report.add("ACCURACY", "-", "-", NOT_RUN, "physical accuracy is not judged by this driver: "
+               "tests/run_smoke_tests.py and tests/run_full_validation.py, tolerances unchanged")
     detected = None
     if args.no_negative:
         report.add("NEGATIVE", "-", "-", NOT_RUN, "skipped (--no-negative)")

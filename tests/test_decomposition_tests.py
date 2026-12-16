@@ -5,9 +5,10 @@
 
 Synthetic restart files (format 2, written with restart_v2.pack_trailer) and run directories: the
 comparison must report identical states as identical, find one flipped bit in any array or in the
-solid mask, ignore the trailer scalars (global sums), fail on a different frame or on an .xdmf file of
-another content (an Endian attribute absent on one side only is reported as equivalent),
-report .dat differences without failing on them unless rows, columns or steps differ, and count
+solid mask, ignore the trailer scalars (global sums), fail on a different frame or on an .xdmf file that
+is not byte-identical (an Endian attribute absent or written after a line break included), check each
+.xdmf against its RAW file (dimensions from the file name, 3D and planes, RAW size, Endian of the host),
+report .dat differences with the column name without failing on them unless rows, columns or steps differ, and count
 non-finite values. Also: the input edits go to the right namelist, the negative-control patch applies
 exactly once to mpi_module.f90 of this tree, and the tile rule of the grids.
 """
@@ -82,6 +83,7 @@ def write_run(directory, frame_flip=False, xdmf_text=None, dat_rows=None, nan=Fa
             values[7] = float("nan")
         (d / "output" / "out_rho_{:06d}.raw".format(k)).write_bytes(values.tobytes())
         (d / "output" / "out_rho_{:06d}.xdmf".format(k)).write_text(xdmf_text or xdmf())
+    (d / "output" / "out_rho.raw").write_bytes(bytes(4 * N))   # the RAW file the .xdmf files name
     rows = dat_rows or ["10 1.0000000000E+00 -1.0E-02", "20 9.9000000000E-01 -2.0E-02"]
     (d / "taylorgreen.dat").write_text("\n".join(rows) + "\n")
     (d / "time.dat").write_text("1 2 3\n")
@@ -131,24 +133,49 @@ class Compare(unittest.TestCase):
         meta = rd.compare_outputs(self.tmp / "ref", self.tmp / "xdmf")[1]
         self.assertEqual(len(meta), 3)
         self.assertIn("'8 8 16' on one rank, '8 8 32' on this grid", meta[0])
-        # the MPI-IO writer without Endian: equivalent on a little-endian host, reported, not a problem
+        # the writers before the XDMF fix of 2026-12: no Endian (MPI-IO), a line break before the value
+        # (plane writer of one rank): both differ from one rank now, and both fail the check of the run
         write_run(self.tmp / "endian", xdmf_text=xdmf(endian=""))
         f, m, d, rep, mrep, nx = rd.compare_outputs(self.tmp / "ref", self.tmp / "endian")
-        self.assertEqual((f, m, d), ([], [], []))
-        self.assertTrue(mrep and "3 of 3 files equivalent" in mrep[0])
-        # the plane writer: a line break before the value
+        self.assertEqual((f, d, len(m)), ([], [], 3))
+        self.assertIn("Endian", m[0])
         write_run(self.tmp / "ws", xdmf_text=xdmf(endian=' Endian="\n Little"'))
-        f, m, d, rep, mrep, nx = rd.compare_outputs(self.tmp / "endian", self.tmp / "ws")
-        self.assertEqual(m, [])
-        self.assertTrue(mrep and "white space" in mrep[0])
+        self.assertEqual(len(rd.compare_outputs(self.tmp / "ref", self.tmp / "ws")[1]), 3)
+        size = (LX, LY, LZ)
+        host = "Little" if sys.byteorder == "little" else "Big"
+        self.assertEqual(len(rd.xdmf_selfcheck(self.tmp / "ws", size)), 3)
+        self.assertIn("Endian None", rd.xdmf_selfcheck(self.tmp / "endian", size)[0])
         # another byte order is a problem
         write_run(self.tmp / "big", xdmf_text=xdmf(endian=' Endian="Big"'))
         self.assertEqual(len(rd.compare_outputs(self.tmp / "ref", self.tmp / "big")[1]), 3)
+        # the check of a run against its RAW files
+        write_run(self.tmp / "own", xdmf_text=xdmf(endian=' Endian="{}"'.format(host)))
+        self.assertEqual(rd.xdmf_selfcheck(self.tmp / "own", size), [])
+        f, m, d, rep, mrep, nx = rd.compare_outputs(self.tmp / "own", self.tmp / "own", size)
+        self.assertEqual((m, mrep), ([], ["dimensions, RAW sizes and Endian consistent"]))
+        bad = rd.xdmf_selfcheck(self.tmp / "xdmf", size)   # declares 8 8 32 for a RAW of 8 8 16
+        self.assertTrue(any("give 8192" in p for p in bad) and any("expected 8 8 16" in p for p in bad))
+        # a plane y = 5 (normal 2): dimensions lz 1 lx; the 0 0 0 of the MPI-IO writer before the fix fails
+        out = self.tmp / "own" / "output"
+        (out / "out_2_5_rho_000000.raw").write_bytes(bytes(4 * LX * LZ))
+        plane = xdmf(dims="{} 1 {}".format(LZ, LX), endian=' Endian="{}"'.format(host)).replace(
+            "out_rho.raw", "out_2_5_rho_000000.raw")
+        (out / "out_2_5_rho_000000.xdmf").write_text(plane)
+        self.assertEqual(rd.xdmf_selfcheck(self.tmp / "own", size), [])
+        (out / "out_2_5_rho_000000.xdmf").write_text(plane.replace('"{} 1 {}"'.format(LZ, LX), '"0 0 0"'))
+        bad = rd.xdmf_selfcheck(self.tmp / "own", size)
+        self.assertEqual(len(bad), 3)
+        self.assertIn("has {} bytes, its declared dimensions 0 0 0 give 0".format(4 * LX * LZ), bad[0])
         # last digits of a global sum: reported, not a problem
         write_run(self.tmp / "sum", dat_rows=["10 1.0000000001E+00 -1.0E-02", "20 9.9000000000E-01 -2.0E-02"])
         f, m, d, rep, mrep, nx = rd.compare_outputs(self.tmp / "ref", self.tmp / "sum")
         self.assertEqual((f, m, d), ([], [], []))
-        self.assertTrue(rep and rep[0].startswith("taylorgreen.dat 1.0e-10"))
+        self.assertEqual(rep, ["taylorgreen.dat 1.0e-10 (column 2)"])
+        # the column named by a header line
+        write_run(self.tmp / "hdr", dat_rows=["# step energy rate", "10 1.0E+00 -1.0E-02", "20 9.9E-01 -2.0E-02"])
+        write_run(self.tmp / "hdr2", dat_rows=["# step energy rate", "10 1.0E+00 -1.0E-02", "20 9.9E-01 -2.2E-02"])
+        self.assertEqual(rd.compare_outputs(self.tmp / "hdr", self.tmp / "hdr2")[3],
+                         ["taylorgreen.dat 9.1e-02 (column rate)"])
         # another step or another number of rows: a problem
         write_run(self.tmp / "step", dat_rows=["10 1.0E+00 -1.0E-02", "22 9.9E-01 -2.0E-02"])
         self.assertIn("another step column", rd.compare_outputs(self.tmp / "ref", self.tmp / "step")[2][0])
