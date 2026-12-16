@@ -4,7 +4,11 @@ title: "LBFAST: A Lightweight Moment-Represented Lattice Boltzmann Solver for Mu
 type: software
 version: 1.2.1
 date-released: 2026-12-16
+doi: "10.5281/zenodo.25295095"
 identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25295095"
+    description: "Zenodo archive of version 1.2.1"
   - type: doi
     value: "10.5281/zenodo.21823379"
     description: "Zenodo archive of all versions; resolves to the latest version"
