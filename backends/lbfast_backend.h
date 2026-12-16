@@ -307,10 +307,12 @@ int lbfast_halo_destroy(intptr_t handle);
 /* Tests only (the halo probe and the poisoning of backend_halo_module.f90). Regions: 1 the first
    halo layer of field (all 26 directions), 2 the 8 corner nodes of that layer, 3 the halo-tile
    nodes beyond that layer, 4 the receive buffer, 5 the send buffer. lbfast_halo_poison writes the
-   32-bit pattern bits into every component of the region; lbfast_halo_count counts the components
-   of the region that hold it. Both wait for completion. */
-int lbfast_halo_poison(intptr_t handle, void *field, int region, int32_t bits);
-int lbfast_halo_count(intptr_t handle, const void *field, int region, int32_t bits, int64_t *count);
+   bit pattern bits into every component of the region; lbfast_halo_count counts the components
+   of the region that hold it. Both wait for completion. Patterns (interface version 2): the bits of
+   one element of the storage type, 4 bytes a 32-bit pattern given as a signed or unsigned 32-bit
+   value, 8 bytes the 64 bits; any other value is refused (invalid value). */
+int lbfast_halo_poison(intptr_t handle, void *field, int region, int64_t bits);
+int lbfast_halo_count(intptr_t handle, const void *field, int region, int64_t bits, int64_t *count);
 
 /* ------------------------------------------------------------------------------------------------
    Context and device fields (docs/CUDA_CPP_BACKEND.md, "Device fields").
@@ -392,8 +394,9 @@ int lbfast_ctx_memory(intptr_t ctx, int64_t *field_bytes, int64_t *free_bytes, i
 int lbfast_field_id_table(int n, int *ids);
 
 /* Allocates a field. fill: 0 no initialization (an upload follows), 1 zero, 2 every element set
-   to the 32-bit pattern bits (its low byte for isfluid). */
-int lbfast_field_alloc(intptr_t ctx, int field, int fill, int32_t bits);
+   to the bit pattern bits of its width (its low byte for isfluid; 4-byte elements: a 32-bit pattern
+   given as a signed or unsigned 32-bit value; 8-byte elements: the 64 bits; other values refused). */
+int lbfast_field_alloc(intptr_t ctx, int field, int fill, int64_t bits);
 
 /* Frees a field (waits for the work of the context first). */
 int lbfast_field_free(intptr_t ctx, int field);
@@ -446,8 +449,8 @@ int lbfast_halo_create_in(intptr_t ctx, const lbfast_halo_desc *desc, intptr_t *
 int lbfast_halo_pack_field(intptr_t handle, int field);
 int lbfast_halo_periodic_field(intptr_t handle, int field);
 int lbfast_halo_unpack_field(intptr_t handle, int field);
-int lbfast_halo_poison_field(intptr_t handle, int field, int region, int32_t bits);
-int lbfast_halo_count_field(intptr_t handle, int field, int region, int32_t bits, int64_t *count);
+int lbfast_halo_poison_field(intptr_t handle, int field, int region, int64_t bits);
+int lbfast_halo_count_field(intptr_t handle, int field, int region, int64_t bits, int64_t *count);
 
 /* Tests only. lbfast_field_fill sets every element of a field to the pattern bits;
    lbfast_field_count counts the elements that hold it. lbfast_field_check_codes recomputes on the
@@ -455,11 +458,12 @@ int lbfast_halo_count_field(intptr_t handle, int field, int region, int32_t bits
    backend_fields_module.f90 writes through those indices, and counts the elements that differ.
    Codes (64-bit integer arithmetic, m(x) = x modulo 2**23; a 32-bit pattern, a finite float):
      fields 1, 2, 4, element (ii,jj,kk,c,b): (64+field)*2**23 + m(ii + 37*jj + 1369*kk + 50653*c
-       + 1874161*b);
+       + 1874161*b), and with 8-byte storage that 32-bit code C in both halves of the element,
+       C*2**32 + C (a normal binary64 number);
      field 3, element (i,j,k): mod(i+nbuff + 3*(j+nbuff) + 7*(k+nbuff), 200) - 100 (int8);
      field 5, element (i,j,k): 69*2**23 + m(i + 37*j + 1369*k);
      field 6, element (c,i,j,k): 70*2**23 + m(c + 37*i + 1369*j + 50653*k). */
-int lbfast_field_fill(intptr_t ctx, int field, int32_t bits);
+int lbfast_field_fill(intptr_t ctx, int field, int64_t bits);
 /* lbfast_backend_probe_read and lbfast_backend_probe_write on the fields of the context: field is
    a buffer of the moments or forces; isfluid is that of the context (what = 2 writes it); values are
    elements of value_bytes bytes, the storage size of the context (elem_bytes). */
@@ -467,7 +471,7 @@ int lbfast_field_probe_read(intptr_t ctx, int field, int npos, const int *pos, v
                             int value_bytes, int8_t *isfluid_values);
 int lbfast_field_probe_write(intptr_t ctx, int what, int field, int npos, const int *pos,
                              const void *values, int value_bytes, const int8_t *isfluid_values);
-int lbfast_field_count(intptr_t ctx, int field, int32_t bits, int64_t *count);
+int lbfast_field_count(intptr_t ctx, int field, int64_t bits, int64_t *count);
 int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismatches);
 
 #ifdef __cplusplus

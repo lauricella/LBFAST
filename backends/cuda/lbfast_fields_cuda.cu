@@ -29,6 +29,17 @@
 namespace lbfast_cuda_fields {
 
 typedef lbfast_store_t store_t;
+typedef lbfast_store_bits_t store_bits_t;
+
+/* A bit pattern of one element of elem bytes (interface version 2): 1 byte, its low 8 bits; 4 bytes, a 32-bit
+   pattern given as a signed or unsigned 32-bit value; 8 bytes, the 64 bits. Any other value is refused, so that
+   no pattern is truncated or widened implicitly. */
+static bool pattern_fits(int elem, int64_t bits)
+{
+  if (elem == 1) return true;
+  if (elem == 4) return bits >= -2147483648LL && bits <= 4294967295LL;
+  return elem == 8;
+}
 constexpr int TILE_DIMx = GPUTILEX;
 constexpr int TILE_DIMy = GPUTILEY;
 constexpr int TILE_DIMz = GPUTILEZ;
@@ -333,7 +344,7 @@ extern "C" int lbfast_field_id_table(int n, int *ids)
   return 0;
 }
 
-extern "C" int lbfast_field_alloc(intptr_t ctx, int field, int fill, int32_t bits)
+extern "C" int lbfast_field_alloc(intptr_t ctx, int field, int fill, int64_t bits)
 {
   Ctx *c = ctx_of(ctx);
   int e = check_field(c, field, "lbfast_field_alloc", false);
@@ -347,6 +358,9 @@ extern "C" int lbfast_field_alloc(intptr_t ctx, int field, int fill, int32_t bit
   if (bytes <= 0)
     return fail(gpuErrorInvalidValue, "device fields: field %d (%s) has no element (no output grid)", field,
                 field_name[field]);
+  if (fill == 2 && !pattern_fits(elem, bits))
+    return fail(gpuErrorInvalidValue, "device fields: fill pattern %lld does not fit the %d-byte elements of field %d",
+                static_cast<long long>(bits), elem, field);
   /* the allocation goes through a local pointer and is stored only when everything succeeded */
   void *p = nullptr;
   gpuError_t err = gpuMalloc(&p, static_cast<size_t>(bytes));
@@ -360,9 +374,12 @@ extern "C" int lbfast_field_alloc(intptr_t ctx, int field, int fill, int32_t bit
     if (elem == 1)
       fields_fill_kernel<int8_t><<<blocks_for(bytes), kThreads, 0, c->stream>>>(static_cast<int8_t *>(p), bytes,
                                                                              static_cast<int8_t>(bits & 0xff));
-    else
+    else if (elem == 4)
       fields_fill_kernel<unsigned int><<<blocks_for(bytes / 4), kThreads, 0, c->stream>>>(
-          static_cast<unsigned int *>(p), bytes / 4, static_cast<unsigned int>(bits));
+          static_cast<unsigned int *>(p), bytes / 4, static_cast<unsigned int>(bits & 0xffffffffLL));
+    else
+      fields_fill_kernel<unsigned long long><<<blocks_for(bytes / 8), kThreads, 0, c->stream>>>(
+          static_cast<unsigned long long *>(p), bytes / 8, static_cast<unsigned long long>(bits));
     err = gpuGetLastError();
   }
   if (err == gpuSuccess) err = gpuStreamSynchronize(c->stream);
@@ -469,18 +486,24 @@ extern "C" int lbfast_field_device_address(intptr_t ctx, int field, void **addre
   return 0;
 }
 
-extern "C" int lbfast_field_fill(intptr_t ctx, int field, int32_t bits)
+extern "C" int lbfast_field_fill(intptr_t ctx, int field, int64_t bits)
 {
   Ctx *c = ctx_of(ctx);
   const int e = check_field(c, field, "lbfast_field_fill", true);
   if (e) return e;
   const Field &f = c->f[field];
+  if (!pattern_fits(f.elem_bytes, bits))
+    return fail(gpuErrorInvalidValue, "device fields: fill pattern %lld does not fit the %d-byte elements of field %d",
+                static_cast<long long>(bits), f.elem_bytes, field);
   if (f.elem_bytes == 1)
     fields_fill_kernel<int8_t><<<blocks_for(f.bytes), kThreads, 0, c->stream>>>(static_cast<int8_t *>(f.ptr), f.bytes,
                                                                              static_cast<int8_t>(bits & 0xff));
-  else
+  else if (f.elem_bytes == 4)
     fields_fill_kernel<unsigned int><<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
-        static_cast<unsigned int *>(f.ptr), f.bytes / 4, static_cast<unsigned int>(bits));
+        static_cast<unsigned int *>(f.ptr), f.bytes / 4, static_cast<unsigned int>(bits & 0xffffffffLL));
+  else
+    fields_fill_kernel<unsigned long long><<<blocks_for(f.bytes / 8), kThreads, 0, c->stream>>>(
+        static_cast<unsigned long long *>(f.ptr), f.bytes / 8, static_cast<unsigned long long>(bits));
   gpuError_t err = gpuGetLastError();
   if (err == gpuSuccess) err = gpuStreamSynchronize(c->stream);
   return err == gpuSuccess ? 0 : fail_rt(err, "device fields: fill of field %d", field);
@@ -505,22 +528,30 @@ static int counted(Ctx *c, Launch launch, int64_t *result, const char *what, int
   return 0;
 }
 
-extern "C" int lbfast_field_count(intptr_t ctx, int field, int32_t bits, int64_t *count)
+extern "C" int lbfast_field_count(intptr_t ctx, int field, int64_t bits, int64_t *count)
 {
   *count = 0;
   Ctx *c = ctx_of(ctx);
   const int e = check_field(c, field, "lbfast_field_count", true);
   if (e) return e;
   const Field &f = c->f[field];
+  if (!pattern_fits(f.elem_bytes, bits))
+    return fail(gpuErrorInvalidValue, "device fields: count pattern %lld does not fit the %d-byte elements of field %d",
+                static_cast<long long>(bits), f.elem_bytes, field);
   return counted(
       c,
       [&]() {
         if (f.elem_bytes == 1)
           fields_count_kernel<int8_t><<<blocks_for(f.bytes), kThreads, 0, c->stream>>>(
               static_cast<const int8_t *>(f.ptr), f.bytes, static_cast<int8_t>(bits & 0xff), c->count);
-        else
+        else if (f.elem_bytes == 4)
           fields_count_kernel<unsigned int><<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
-              static_cast<const unsigned int *>(f.ptr), f.bytes / 4, static_cast<unsigned int>(bits), c->count);
+              static_cast<const unsigned int *>(f.ptr), f.bytes / 4, static_cast<unsigned int>(bits & 0xffffffffLL),
+              c->count);
+        else
+          fields_count_kernel<unsigned long long><<<blocks_for(f.bytes / 8), kThreads, 0, c->stream>>>(
+              static_cast<const unsigned long long *>(f.ptr), f.bytes / 8, static_cast<unsigned long long>(bits),
+              c->count);
       },
       count, "count", field);
 }
@@ -549,8 +580,8 @@ extern "C" int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismat
               d.nzskip, c->count);
           break;
         default:
-          fields_check_tiled_kernel<<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
-              static_cast<const unsigned int *>(f.ptr), field,
+          fields_check_tiled_kernel<store_bits_t><<<blocks_for(f.bytes / f.elem_bytes), kThreads, 0, c->stream>>>(
+              static_cast<const store_bits_t *>(f.ptr), field,
               field == LBFAST_FIELD_FORCES ? d.nforces : d.nhfields, nblocks, c->count);
         }
       },
@@ -606,11 +637,13 @@ extern "C" int lbfast_print_moments(intptr_t ctx, int field, int moment_update, 
                 "moments", field);
   const lbfast_ctx_desc &d = c->d;
   const int64_t n = static_cast<int64_t>(d.nxskip) * d.nyskip * d.nzskip;
-  fields_print_kernel<<<blocks_for(n), kThreads, 0, c->stream>>>(
-      static_cast<const float *>(c->f[field].ptr), static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr),
+  /* the moments in the storage type, the update in the arithmetic type (exact conversion of the doubles of the
+     interface), the output arrays in 4 bytes (printdb; check_desc refuses another output kind) */
+  fields_print_kernel<lbfast_real_t, store_t><<<blocks_for(n), kThreads, 0, c->stream>>>(
+      static_cast<const store_t *>(c->f[field].ptr), static_cast<const int8_t *>(c->f[LBFAST_FIELD_ISFLUID].ptr),
       static_cast<float *>(c->f[LBFAST_FIELD_RHOPRINT].ptr), static_cast<float *>(c->f[LBFAST_FIELD_VELPRINT].ptr),
       d.nxskip, d.nyskip, d.nzskip, d.stepskip, d.nx, d.ny, d.nbuff, d.nxblock, d.nxblock * d.nyblock,
-      moment_update, static_cast<float>(fx), static_cast<float>(fy), static_cast<float>(fz));
+      moment_update, static_cast<lbfast_real_t>(fx), static_cast<lbfast_real_t>(fy), static_cast<lbfast_real_t>(fz));
   const gpuError_t err = gpuGetLastError();
   if (err != gpuSuccess) return fail_rt(err, "device fields: launch of the output kernel on field %d", field);
   /* the downloads wait for the kernel (same stream) and for themselves */

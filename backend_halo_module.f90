@@ -112,12 +112,18 @@ module backend_halo
    ! number of exchanges checked by the poisoning tests
    integer, save :: npoison_before=0,npoison_after=0
 
-   ! Bit patterns: quiet NaNs with distinct payloads for the two poisoning tests, a finite sentinel
-   ! for the halo tiles in the probe (the probe codes are finite normal numbers with exponent bits
-   ! 101..110, see probe_code)
-   integer(c_int32_t), parameter :: bits_before=int(z'7FC0DEAD',c_int32_t)
-   integer(c_int32_t), parameter :: bits_after=int(z'7FC0BEEF',c_int32_t)
-   integer(c_int32_t), parameter :: bits_sentinel=int(z'5EADBEEF',c_int32_t)
+   ! Bit patterns of one stored element (integers of its width, swk; given to the real arrays by
+   ! transfer between equal sizes): quiet NaNs with distinct payloads for the two poisoning tests, a
+   ! finite sentinel for the halo tiles in the probe (the probe codes are finite normal numbers with
+   ! exponent bits 101..110, see probe_code). Binary32 patterns as before; binary64 patterns with the
+   ! same payloads in the low word and a quiet-NaN (or, for the sentinel, finite) high word.
+   integer, parameter :: swk=merge(c_int64_t,c_int32_t,strdb==8)
+   integer(c_int64_t), parameter :: bits_before=merge(int(z'7FF8DEAD7FC0DEAD',c_int64_t), &
+    int(z'7FC0DEAD',c_int64_t),strdb==8)
+   integer(c_int64_t), parameter :: bits_after=merge(int(z'7FF8BEEF7FC0BEEF',c_int64_t), &
+    int(z'7FC0BEEF',c_int64_t),strdb==8)
+   integer(c_int64_t), parameter :: bits_sentinel=merge(int(z'5EADBEEF5EADBEEF',c_int64_t), &
+    int(z'5EADBEEF',c_int64_t),strdb==8)
 
 #ifdef _OPENACC
    interface
@@ -578,12 +584,19 @@ contains
    end subroutine set_host
 
    ! Probe code of component c at the global node of linear index g: a finite normal number
-   ! (exponent bits c+100, mantissa g modulo 2**23)
+   ! (exponent bits c+100, mantissa g modulo 2**23) as a binary32 pattern C; with 8-byte storage C in
+   ! both halves of the element, C*2**32 + C (a finite normal binary64 number)
    pure function probe_code(c,g) result(code)
       integer, intent(in) :: c
       integer(c_int64_t), intent(in) :: g
-      integer(c_int32_t) :: code
-      code=int(ishft(c+100,23),c_int32_t)+int(modulo(g,8388608_c_int64_t),c_int32_t)
+      integer(swk) :: code
+      integer(c_int64_t) :: c32
+      c32=ishft(int(c+100,c_int64_t),23)+modulo(g,8388608_c_int64_t)
+      if(strdb==8)then
+         code=int(ior(ishft(c32,32),c32),swk)
+      else
+         code=int(c32,swk)
+      endif
    end function probe_code
 
    ! Linear index of the global node of the local node (i,j,k), periodic images included
@@ -625,7 +638,7 @@ contains
                      enddo
                   else
                      do c=1,nhfields
-                        hf(ii,jj,kk,c,myb)=transfer(bits_sentinel,1.0_strdb)
+                        hf(ii,jj,kk,c,myb)=transfer(int(bits_sentinel,swk),1.0_strdb)
                      enddo
                   endif
                enddo
@@ -646,7 +659,7 @@ contains
       integer :: ii,jj,kk,myb,i,j,k,c,cls,l,sx,sy,sz
       integer :: ldir(-1:1,-1:1,-1:1)
       integer(c_int64_t) :: g
-      integer(c_int32_t) :: expected
+      integer(swk) :: expected
 
       ldir=0
       do l=1,nlinksmpi
@@ -670,7 +683,7 @@ contains
                   g=probe_global(i,j,k)
                   do c=1,nhfields
                      if(cls==3)then
-                        expected=bits_sentinel
+                        expected=int(bits_sentinel,swk)
                      else
                         expected=probe_code(c,g)
                      endif

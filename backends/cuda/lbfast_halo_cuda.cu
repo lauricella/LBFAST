@@ -45,6 +45,7 @@
 namespace lbfast_cuda_halo {
 
 typedef lbfast_store_t store_t;
+typedef lbfast_store_bits_t store_bits_t;
 constexpr int TILE_DIMx = GPUTILEX;
 constexpr int TILE_DIMy = GPUTILEY;
 constexpr int TILE_DIMz = GPUTILEZ;
@@ -337,22 +338,30 @@ extern "C" int lbfast_halo_destroy(intptr_t handle)
   return err == gpuSuccess ? 0 : fail(err, "halo exchange: release of the buffers");
 }
 
-/* Tests only: poison (count == nullptr) or count a region */
-static int probe_region(Halo *h, void *field, int region, int32_t bits, unsigned long long *count)
+/* Tests only: poison (count == nullptr) or count a region; bits is the pattern of one element of the storage
+   type (interface version 2: 4-byte elements take a 32-bit pattern given as a signed or unsigned 32-bit value,
+   8-byte elements the 64 bits), written and compared as a word of that width */
+static int probe_region(Halo *h, void *field, int region, int64_t bits64, unsigned long long *count)
 {
   gpuError_t err = gpuSuccess;
+  if (sizeof(store_t) == 4 && (bits64 < -2147483648LL || bits64 > 4294967295LL))
+    return fail(gpuErrorInvalidValue, "halo exchange: probe pattern %lld does not fit 4-byte elements",
+                static_cast<long long>(bits64));
+  const store_bits_t bits =
+      sizeof(store_t) == 4 ? static_cast<store_bits_t>(bits64 & 0xffffffffLL) : static_cast<store_bits_t>(bits64);
   if (region >= 1 && region <= 3) {
     const int e = check_field(h, field);
     if (e) return e;
     const int64_t nnodes = static_cast<int64_t>(h->d.nxblock) * h->d.nyblock * h->d.nzblock * TILEVOL;
-    halo_probe_field_kernel<<<blocks_for(nnodes), kThreads, 0, h->stream>>>(
-        static_cast<store_t *>(field), region, bits, h->d.ncomp, h->d.nx, h->d.ny, h->d.nz, h->d.nxblock,
+    halo_probe_field_kernel<store_bits_t><<<blocks_for(nnodes), kThreads, 0, h->stream>>>(
+        static_cast<store_bits_t *>(field), region, bits, h->d.ncomp, h->d.nx, h->d.ny, h->d.nz, h->d.nxblock,
         h->d.nyblock, nnodes, count);
   } else if (region == 4 || region == 5) {
     store_t *buf = region == 4 ? h->recv : h->send;
     const int64_t n = region == 4 ? h->d.recv_count : h->d.send_count;
     if (buf != nullptr && n > 0)
-      halo_probe_buffer_kernel<<<blocks_for(n), kThreads, 0, h->stream>>>(buf, n, bits, count);
+      halo_probe_buffer_kernel<store_bits_t><<<blocks_for(n), kThreads, 0, h->stream>>>(
+          reinterpret_cast<store_bits_t *>(buf), n, bits, count);
   } else {
     return fail(gpuErrorInvalidValue, "halo exchange: probe region %d does not exist", region);
   }
@@ -361,13 +370,13 @@ static int probe_region(Halo *h, void *field, int region, int32_t bits, unsigned
   return err == gpuSuccess ? 0 : fail(err, "halo exchange: probe kernel of region %d", region);
 }
 
-extern "C" int lbfast_halo_poison(intptr_t handle, void *field, int region, int32_t bits)
+extern "C" int lbfast_halo_poison(intptr_t handle, void *field, int region, int64_t bits)
 {
   if (handle == 0) return null_handle("lbfast_halo_poison");
   return probe_region(reinterpret_cast<Halo *>(handle), field, region, bits, nullptr);
 }
 
-extern "C" int lbfast_halo_count(intptr_t handle, const void *field, int region, int32_t bits, int64_t *count)
+extern "C" int lbfast_halo_count(intptr_t handle, const void *field, int region, int64_t bits, int64_t *count)
 {
   Halo *h = reinterpret_cast<Halo *>(handle);
   *count = 0;
@@ -441,7 +450,7 @@ extern "C" int lbfast_halo_unpack_field(intptr_t handle, int field)
   return e ? e : lbfast_halo_unpack(handle, p);
 }
 
-extern "C" int lbfast_halo_poison_field(intptr_t handle, int field, int region, int32_t bits)
+extern "C" int lbfast_halo_poison_field(intptr_t handle, int field, int region, int64_t bits)
 {
   void *p = nullptr;
   if (region >= 1 && region <= 3) {
@@ -451,7 +460,7 @@ extern "C" int lbfast_halo_poison_field(intptr_t handle, int field, int region, 
   return lbfast_halo_poison(handle, p, region, bits);
 }
 
-extern "C" int lbfast_halo_count_field(intptr_t handle, int field, int region, int32_t bits, int64_t *count)
+extern "C" int lbfast_halo_count_field(intptr_t handle, int field, int region, int64_t bits, int64_t *count)
 {
   void *p = nullptr;
   *count = 0;

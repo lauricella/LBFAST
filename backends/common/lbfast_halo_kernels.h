@@ -2,12 +2,13 @@
    (backends/lbfast_backend.h, docs/CUDA_CPP_BACKEND.md).
 
    Written in the subset of CUDA C++ that HIP accepts unchanged (__global__, __device__,
-   __forceinline__, blockIdx/blockDim/threadIdx/gridDim, atomicAdd on unsigned long long,
-   __int_as_float/__float_as_int; no shared memory, no warp-level operations, no assumption on the
+   __forceinline__, blockIdx/blockDim/threadIdx/gridDim, atomicAdd on unsigned long long;
+   no shared memory, no warp-level operations, no assumption on the
    warp or wavefront width), so that a HIP backend can include it as it is. It includes no header:
    the including file provides <stdint.h> and <stddef.h> and defines, before including it, the
-   integer constants TILE_DIMx, TILE_DIMy, TILE_DIMz, TILEVOL (their product) and the storage type
-   store_t (float here).
+   integer constants TILE_DIMx, TILE_DIMy, TILE_DIMz, TILEVOL (their product), the storage type
+   store_t (float or double) and the unsigned integer W of its width, through which the test kernels
+   read and write bit patterns (no conversion of a value).
 
    Index conventions (those of the Fortran code, see backends/lbfast_backend.h): a field is the
    Fortran array field(TILE_DIMx,TILE_DIMy,TILE_DIMz,ncomp,nblocks); the subdomain node (i,j,k),
@@ -112,8 +113,10 @@ __device__ __forceinline__ int halo_region_of(int i, int j, int k, int nx, int n
 
 /* Over every node of the array (nnodes = nblocks*TILEVOL): for the nodes of region (1: first halo
    layer with its corners, 2: its corners, 3: beyond it), write bits into every component
-   (count == 0) or count the components that hold bits (count != 0). */
-__global__ void halo_probe_field_kernel(store_t *field, int region, int32_t bits, int ncomp, int nx,
+   (count == 0) or count the components that hold bits (count != 0). The field is passed as words W of
+   the width of its elements (the explicit cast of its address by the caller). */
+template <typename W>
+__global__ void halo_probe_field_kernel(W *field, int region, W bits, int ncomp, int nx,
                                         int ny, int nz, int nxblock, int nyblock, int64_t nnodes,
                                         unsigned long long *count)
 {
@@ -135,9 +138,9 @@ __global__ void halo_probe_field_kernel(store_t *field, int region, int32_t bits
     for (int c = 0; c < ncomp; ++c) {
       const size_t e = base + static_cast<size_t>(c) * TILEVOL;
       if (count) {
-        if (__float_as_int(field[e]) == bits) ++found;
+        if (field[e] == bits) ++found;
       } else {
-        field[e] = __int_as_float(bits);
+        field[e] = bits;
       }
     }
   }
@@ -145,15 +148,16 @@ __global__ void halo_probe_field_kernel(store_t *field, int region, int32_t bits
 }
 
 /* Same on a buffer of n elements */
-__global__ void halo_probe_buffer_kernel(store_t *buf, int64_t n, int32_t bits, unsigned long long *count)
+template <typename W>
+__global__ void halo_probe_buffer_kernel(W *buf, int64_t n, W bits, unsigned long long *count)
 {
   unsigned long long found = 0;
   for (int64_t t = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; t < n;
        t += static_cast<int64_t>(gridDim.x) * blockDim.x) {
     if (count) {
-      if (__float_as_int(buf[t]) == bits) ++found;
+      if (buf[t] == bits) ++found;
     } else {
-      buf[t] = __int_as_float(bits);
+      buf[t] = bits;
     }
   }
   if (count && found) atomicAdd(count, found);

@@ -79,8 +79,12 @@ module backend_fields
    character(len=12), parameter :: field_label(lbfast_nfields)=[character(len=12) :: &
     'hfields_flip','hfields_flop','isfluid','forces','rhoprint','velprint']
 
-   ! quiet-NaN pattern of the poisoning
-   integer(c_int32_t), parameter :: bits_poison=int(z'7FC0F1E1',c_int32_t)
+   ! integer kind of the width of a stored real (strdb): the bit patterns of the poisoning and of the
+   ! layout codes are integers of that width, given to the real arrays by transfer between equal sizes
+   integer, parameter :: swk=merge(c_int64_t,c_int32_t,strdb==8)
+   ! quiet-NaN pattern of the poisoning, one stored element: binary32 7FC0F1E1, binary64 7FF8F1E17FC0F1E1
+   integer(c_int64_t), parameter :: bits_poison=merge(int(z'7FF8F1E17FC0F1E1',c_int64_t), &
+    int(z'7FC0F1E1',c_int64_t),strdb==8)
 
 #ifdef _OPENACC
    ! C function of the OpenACC runtime: the check that no field is present in OpenACC
@@ -216,7 +220,7 @@ contains
       if(lpoison_device)then
          istat=lbfast_field_alloc(ctx,lbfast_field_forces,2_c_int,bits_poison)
       else
-         istat=lbfast_field_alloc(ctx,lbfast_field_forces,1_c_int,0_c_int32_t)
+         istat=lbfast_field_alloc(ctx,lbfast_field_forces,1_c_int,0_c_int64_t)
       endif
       if(istat/=0)call fail_status('lbfast_field_alloc (forces)',istat,release=.true.)
       ! the output arrays (with output): written on the GPU by the output kernel, then downloaded
@@ -236,9 +240,9 @@ contains
       ! host poisoning: from here on the host arrays of the moments and of forces must not be read
       ! before a download
       if(lpoison_host)then
-         hfields_flip=transfer(bits_poison,1.0_strdb)
-         hfields_flop=transfer(bits_poison,1.0_strdb)
-         forces=transfer(bits_poison,1.0_strdb)
+         hfields_flip=transfer(int(bits_poison,swk),1.0_strdb)
+         hfields_flop=transfer(int(bits_poison,swk),1.0_strdb)
+         forces=transfer(int(bits_poison,swk),1.0_strdb)
       endif
       lsetup=.true.
 
@@ -261,16 +265,16 @@ contains
    ! poisoned again (after a probe that downloaded them)
    subroutine fields_poison_host_again()
       if(.not. lpoison_host)return
-      hfields_flip=transfer(bits_poison,1.0_strdb)
-      hfields_flop=transfer(bits_poison,1.0_strdb)
-      forces=transfer(bits_poison,1.0_strdb)
+      hfields_flip=transfer(int(bits_poison,swk),1.0_strdb)
+      hfields_flop=transfer(int(bits_poison,swk),1.0_strdb)
+      forces=transfer(int(bits_poison,swk),1.0_strdb)
    end subroutine fields_poison_host_again
 
    ! Allocation of a field (fill mode 0: an upload follows), released on failure
    subroutine alloc(field,fill)
       integer(c_int), intent(in) :: field,fill
       integer(c_int) :: istat
-      istat=lbfast_field_alloc(ctx,field,fill,0_c_int32_t)
+      istat=lbfast_field_alloc(ctx,field,fill,0_c_int64_t)
       if(istat/=0)call fail_status('lbfast_field_alloc ('//trim(field_label(field))//')',istat,release=.true.)
    end subroutine alloc
 
@@ -562,15 +566,15 @@ contains
       enddo
       ! the output arrays zero again on the GPU (as at the allocation; the host arrays were zero)
       if(lprint)then
-         istat=lbfast_field_fill(ctx,lbfast_field_rhoprint,0_c_int32_t)
-         if(istat==0)istat=lbfast_field_fill(ctx,lbfast_field_velprint,0_c_int32_t)
+         istat=lbfast_field_fill(ctx,lbfast_field_rhoprint,0_c_int64_t)
+         if(istat==0)istat=lbfast_field_fill(ctx,lbfast_field_velprint,0_c_int64_t)
          if(istat/=0)call fail_status('lbfast_field_fill',istat,release=.true.)
       endif
       ! forces again zero-filled (or poisoned) on the GPU
       if(lpoison_device)then
          istat=lbfast_field_fill(ctx,lbfast_field_forces,bits_poison)
       else
-         istat=lbfast_field_fill(ctx,lbfast_field_forces,0_c_int32_t)
+         istat=lbfast_field_fill(ctx,lbfast_field_forces,0_c_int64_t)
       endif
       if(istat/=0)call fail_status('lbfast_field_fill',istat,release=.true.)
 #ifdef MPI
@@ -586,13 +590,20 @@ contains
       if(nbadall/=0)call doerror(6,'ERROR: fields probe failed')
    end subroutine layout_probe
 
-   ! Code of element (ii,jj,kk,c,b) of a tiled field (lbfast_backend.h)
+   ! Code of element (ii,jj,kk,c,b) of a tiled field (lbfast_backend.h): the 32-bit code C, and with
+   ! 8-byte storage C in both halves of the element, C*2**32 + C (a normal binary64 number)
    pure function code_tiled(f,ii,jj,kk,c,b) result(v)
       integer(c_int), intent(in) :: f
       integer, intent(in) :: ii,jj,kk,c,b
-      integer(c_int32_t) :: v
-      v=int((64_c_int64_t+f)*8388608_c_int64_t+modulo(int(ii,c_int64_t)+37_c_int64_t*jj+1369_c_int64_t*kk+ &
-       50653_c_int64_t*c+1874161_c_int64_t*b,8388608_c_int64_t),c_int32_t)
+      integer(swk) :: v
+      integer(c_int64_t) :: c32
+      c32=(64_c_int64_t+f)*8388608_c_int64_t+modulo(int(ii,c_int64_t)+37_c_int64_t*jj+1369_c_int64_t*kk+ &
+       50653_c_int64_t*c+1874161_c_int64_t*b,8388608_c_int64_t)
+      if(strdb==8)then
+         v=int(ior(ishft(c32,32),c32),swk)
+      else
+         v=int(c32,swk)
+      endif
    end function code_tiled
 
    subroutine codes_tiled(a,f)
@@ -623,7 +634,7 @@ contains
             do kk=1,size(a,3)
                do jj=1,size(a,2)
                   do ii=1,size(a,1)
-                     if(transfer(a(ii,jj,kk,c,b),0_c_int32_t)/=code_tiled(f,ii,jj,kk,c,b))nb=nb+1
+                     if(transfer(a(ii,jj,kk,c,b),0_swk)/=code_tiled(f,ii,jj,kk,c,b))nb=nb+1
                   enddo
                enddo
             enddo

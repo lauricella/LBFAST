@@ -355,11 +355,11 @@ module backend_interface
       ! tests only (backend_halo_module.f90: halo probe and poisoning)
       function lbfast_halo_poison(handle,field,region,bits) bind(C,name='lbfast_halo_poison') &
        result(ierr)
-         import :: c_int,c_intptr_t,c_int32_t
+         import :: c_int,c_intptr_t,c_int64_t
          integer(c_intptr_t), value :: handle
          type(*), dimension(*) :: field
          integer(c_int), value :: region
-         integer(c_int32_t), value :: bits
+         integer(c_int64_t), value :: bits
          integer(c_int) :: ierr
       end function lbfast_halo_poison
 
@@ -369,7 +369,7 @@ module backend_interface
          integer(c_intptr_t), value :: handle
          type(*), dimension(*), intent(in) :: field
          integer(c_int), value :: region
-         integer(c_int32_t), value :: bits
+         integer(c_int64_t), value :: bits
          integer(c_int64_t) :: count
          integer(c_int) :: ierr
       end function lbfast_halo_count
@@ -419,10 +419,10 @@ module backend_interface
       end function lbfast_field_id_table
 
       function lbfast_field_alloc(ctx,field,fill,bits) bind(C,name='lbfast_field_alloc') result(ierr)
-         import :: c_int,c_intptr_t,c_int32_t
+         import :: c_int,c_intptr_t,c_int64_t
          integer(c_intptr_t), value :: ctx
          integer(c_int), value :: field,fill
-         integer(c_int32_t), value :: bits
+         integer(c_int64_t), value :: bits
          integer(c_int) :: ierr
       end function lbfast_field_alloc
 
@@ -539,10 +539,10 @@ module backend_interface
 
       function lbfast_halo_poison_field(handle,field,region,bits) bind(C,name='lbfast_halo_poison_field') &
        result(ierr)
-         import :: c_int,c_intptr_t,c_int32_t
+         import :: c_int,c_intptr_t,c_int64_t
          integer(c_intptr_t), value :: handle
          integer(c_int), value :: field,region
-         integer(c_int32_t), value :: bits
+         integer(c_int64_t), value :: bits
          integer(c_int) :: ierr
       end function lbfast_halo_poison_field
 
@@ -551,17 +551,17 @@ module backend_interface
          import :: c_int,c_intptr_t,c_int32_t,c_int64_t
          integer(c_intptr_t), value :: handle
          integer(c_int), value :: field,region
-         integer(c_int32_t), value :: bits
+         integer(c_int64_t), value :: bits
          integer(c_int64_t) :: count
          integer(c_int) :: ierr
       end function lbfast_halo_count_field
 
       ! tests only
       function lbfast_field_fill(ctx,field,bits) bind(C,name='lbfast_field_fill') result(ierr)
-         import :: c_int,c_intptr_t,c_int32_t
+         import :: c_int,c_intptr_t,c_int64_t
          integer(c_intptr_t), value :: ctx
          integer(c_int), value :: field
-         integer(c_int32_t), value :: bits
+         integer(c_int64_t), value :: bits
          integer(c_int) :: ierr
       end function lbfast_field_fill
 
@@ -591,7 +591,7 @@ module backend_interface
          import :: c_int,c_intptr_t,c_int32_t,c_int64_t
          integer(c_intptr_t), value :: ctx
          integer(c_int), value :: field
-         integer(c_int32_t), value :: bits
+         integer(c_int64_t), value :: bits
          integer(c_int64_t) :: count
          integer(c_int) :: ierr
       end function lbfast_field_count

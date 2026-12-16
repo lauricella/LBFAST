@@ -39,4 +39,13 @@ typedef lbfast_real_t lbfast_store_t;
 #define LBFAST_STORE_BYTES LBFAST_REAL_BYTES
 #endif
 
+/* The unsigned integer of the width of a stored real: the word through which the diagnostic functions
+   (fill, count, poisoning, layout codes) read and write the bit pattern of an element of a field, through an
+   explicit cast of the field address, never by converting a value. */
+#if LBFAST_STORE_BYTES == 4
+typedef unsigned int lbfast_store_bits_t;
+#else
+typedef unsigned long long lbfast_store_bits_t;
+#endif
+
 #endif

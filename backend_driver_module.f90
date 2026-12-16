@@ -49,6 +49,10 @@ module backend_driver
    private
    public :: setup_tiles,fused_LB_backend,cuda_cpp_probe
 
+   ! integer kind of the width of a stored real (strdb): the probe compares the bit patterns of stored
+   ! values through it (transfer between equal sizes, no conversion of a value)
+   integer, parameter :: swk=merge(c_int64_t,c_int32_t,strdb==8)
+
    ! set by cuda_cpp_probe when the environment variable LBFAST_CUDA_CPP_PROBE is 1:
    ! fused_LB_backend then also checks the addresses received by the launcher at its first call
    ! against cpp_probe_addr, the device addresses of isfluid, hfields_flip, hfields_flop and forces
@@ -305,9 +309,16 @@ contains
         istat = lbfast_fused_lb_last_pointers(probe_addr)
         call cuda_cpp_probe_launch(probe_addr)
         istat = lbfast_fused_lb_last_scalars(scalars)
-        write(6,'(a,i0,a,4(1x,z8.8))')lbfast_cpp_name//' probe rank ',myrank, &
-         ': scalars received by the launcher (omega, fx, fy, fz; bits)', &
-         transfer(real(scalars,c_float),0_c_int32_t,4)
+        ! the bits of the arithmetic type: 4-byte reals as before, 8-byte reals in full
+        if(db==8)then
+          write(6,'(a,i0,a,4(1x,z16.16))')lbfast_cpp_name//' probe rank ',myrank, &
+           ': scalars received by the launcher (omega, fx, fy, fz; bits)', &
+           transfer(scalars,0_c_int64_t,4)
+        else
+          write(6,'(a,i0,a,4(1x,z8.8))')lbfast_cpp_name//' probe rank ',myrank, &
+           ': scalars received by the launcher (omega, fx, fy, fz; bits)', &
+           transfer(real(scalars,c_float),0_c_int32_t,4)
+        endif
         call flush(6)
       endif
       lfirst_launch=.false.
@@ -391,8 +402,9 @@ contains
       integer(c_int), parameter :: fa=lbfast_field_hfields_flip, fb=lbfast_field_hfields_flop
       integer :: nodes(3,nnod)
       integer(c_int) :: posh(4,nph),posf(4,npf),posi(4,nnod)
-      real(c_float) :: va(nph),vb(nph),vf(npf),sh(nph),sf(npf),dumf(nph)
-      real(c_float) :: origb(nph),origf(npf)
+      ! values in the storage kind of the fields (the backend checks their size)
+      real(kind=strdb) :: va(nph),vb(nph),vf(npf),sh(nph),sf(npf),dumf(nph)
+      real(kind=strdb) :: origb(nph),origf(npf)
       integer(c_int8_t) :: iva(nph),ivb(nph),ivf(npf),ivi(nnod),sisi(nnod),origi(nnod),dumi(nph)
       integer(c_intptr_t) :: addr(4),hostaddr(4)
       integer(c_int) :: mtype(4),mdev(4),ierr(16),elem
@@ -426,12 +438,12 @@ contains
         do f=1,nhfields
           m=(n-1)*nhfields+f
           posh(:,m)=(/nodes(1,n),nodes(2,n),nodes(3,n),f/)
-          sh(m)=-real(1000+m,kind=c_float)
+          sh(m)=-real(1000+m,kind=strdb)
         enddo
         do f=1,nforces
           m=(n-1)*nforces+f
           posf(:,m)=(/nodes(1,n),nodes(2,n),nodes(3,n),f/)
-          sf(m)=-real(5000+m,kind=c_float)
+          sf(m)=-real(5000+m,kind=strdb)
         enddo
         posi(:,n)=(/nodes(1,n),nodes(2,n),nodes(3,n),1/)
         sisi(n)=int(10+n,kind=c_int8_t)
@@ -493,7 +505,7 @@ contains
       allocate(saveb,source=hfields_flop)
       allocate(savef,source=forces)
       allocate(savei,source=isfluid)
-      dumf=0.0_c_float
+      dumf=0.0_strdb
       dumi=0_c_int8_t
       ierr(8)=lbfast_field_probe_write(ctx,1_c_int,fb,nph,posh,sh,int(storage_size(sh)/8,c_int),dumi)
       ierr(9)=lbfast_field_probe_write(ctx,1_c_int,lbfast_field_forces,npf,posf,sf,int(storage_size(sf)/8,c_int),dumi)
@@ -531,9 +543,9 @@ contains
         savei(nodes(1,n),nodes(2,n),nodes(3,n))=sisi(n)
       enddo
       ! and nowhere else: the whole arrays against the saved ones with the sentinels put in
-      nstray=count(transfer(hfields_flop,0_c_int32_t,size(hfields_flop)) /= &
-       transfer(saveb,0_c_int32_t,size(saveb)))
-      nstray=nstray+count(transfer(forces,0_c_int32_t,size(forces)) /= transfer(savef,0_c_int32_t,size(savef)))
+      nstray=count(transfer(hfields_flop,0_swk,size(hfields_flop)) /= &
+       transfer(saveb,0_swk,size(saveb)))
+      nstray=nstray+count(transfer(forces,0_swk,size(forces)) /= transfer(savef,0_swk,size(savef)))
       nstray=nstray+count(isfluid /= savei)
       write(6,'(a,i0,5(a,i0),a)')lbfast_cpp_name//' probe rank ',myrank, &
        ': writes by the backend on the GPU: host copies unchanged before the download ',nhost,'/', &
@@ -594,10 +606,10 @@ contains
          jj=pos(2)-yblock*TILE_DIMy+2*TILE_DIMy
          kk=pos(3)-zblock*TILE_DIMz+2*TILE_DIMz
       end subroutine probe_tile
-      ! bit-for-bit equality of two 4-byte reals
+      ! bit-for-bit equality of two stored reals
       logical function same4(x,y)
-         real(c_float), intent(in) :: x,y
-         same4=transfer(x,0_c_int32_t) == transfer(y,0_c_int32_t)
+         real(kind=strdb), intent(in) :: x,y
+         same4=transfer(x,0_swk) == transfer(y,0_swk)
       end function same4
    end subroutine cuda_cpp_probe
 

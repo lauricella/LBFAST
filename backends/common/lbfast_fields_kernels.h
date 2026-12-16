@@ -34,6 +34,24 @@ __device__ __forceinline__ unsigned int fields_code_tiled(int field, int ii, int
                                    fields_m23(ii + 37LL * jj + 1369LL * kk + 50653LL * c + 1874161LL * b));
 }
 
+/* The code of a tiled element as a word of the width of the element: the 32-bit code itself, or, for 8-byte
+   elements, the code in both halves (a normal binary64 number: no subnormal, no NaN) */
+template <typename W>
+__device__ __forceinline__ W fields_code_tiled_word(int field, int ii, int jj, int kk, int c, int b);
+template <>
+__device__ __forceinline__ unsigned int fields_code_tiled_word<unsigned int>(int field, int ii, int jj, int kk, int c,
+                                                                             int b)
+{
+  return fields_code_tiled(field, ii, jj, kk, c, b);
+}
+template <>
+__device__ __forceinline__ unsigned long long fields_code_tiled_word<unsigned long long>(int field, int ii, int jj,
+                                                                                         int kk, int c, int b)
+{
+  const unsigned long long w = fields_code_tiled(field, ii, jj, kk, c, b);
+  return (w << 32) | w;
+}
+
 __device__ __forceinline__ int8_t fields_code_isf(int i, int j, int k, int nbuff)
 {
   return static_cast<int8_t>(((i + nbuff) + 3 * (j + nbuff) + 7 * (k + nbuff)) % 200 - 100);
@@ -70,8 +88,9 @@ __global__ void fields_count_kernel(const T *p, int64_t n, T v, unsigned long lo
 }
 
 /* Layout probe of a tiled field (1, 2, 4): the element tuples are enumerated with the block index
-   fastest, the element is read through fields_tiled and compared with its code */
-__global__ void fields_check_tiled_kernel(const unsigned int *p, int field, int ncomp, int nblocks,
+   fastest, the element is read through fields_tiled as a word W of its width and compared with its code */
+template <typename W>
+__global__ void fields_check_tiled_kernel(const W *p, int field, int ncomp, int nblocks,
                                           unsigned long long *bad)
 {
   const int64_t n = static_cast<int64_t>(TILEVOL) * ncomp * nblocks;
@@ -87,7 +106,7 @@ __global__ void fields_check_tiled_kernel(const unsigned int *p, int field, int 
     r /= TILE_DIMz;
     const int jj = static_cast<int>(r % TILE_DIMy) + 1;
     const int ii = static_cast<int>(r / TILE_DIMy) + 1;
-    if (p[fields_tiled(ii, jj, kk, cc, ncomp, b)] != fields_code_tiled(field, ii, jj, kk, cc, b)) ++c;
+    if (p[fields_tiled(ii, jj, kk, cc, ncomp, b)] != fields_code_tiled_word<W>(field, ii, jj, kk, cc, b)) ++c;
   }
   if (c) atomicAdd(bad, c);
 }
@@ -138,16 +157,25 @@ __global__ void fields_check_print_kernel(const unsigned int *p, int ncomp, int 
      velprint(c,i,j,k) = h(iii,jjj,kkk,1+c,myblock) + 0.5*f_c/1, at the fluid nodes when update is
                          nonzero (the velocity after the moment update of moments_LB_kernel, which
                          the fused kernel applies when it reads the node), else h(iii,jjj,kkk,1+c)
-   in single precision, with the operations of the Fortran expression in its order, each rounded
-   (no contraction into a fused multiply-add). */
+   with the kinds of copy_print: the stored moment h (kind strdb, type S) widened to the arithmetic
+   type R (db), the update h + 0.5*f/1 in R with the operations of the Fortran expression in its order,
+   each rounded (no contraction into a fused multiply-add), rounded to S and then to the output kind
+   (printdb, 4 bytes): real(real(real(h,db) + 0.5_db*fx/ONE,kind=strdb),kind=printdb); rho and the
+   velocity without the update are real(h,kind=printdb). In single precision every conversion is the
+   identity. */
 __device__ __forceinline__ float fields_vel_update(float h, float f)
 {
   return __fadd_rn(h, __fdiv_rn(__fmul_rn(0.5f, f), 1.0f));
 }
+__device__ __forceinline__ double fields_vel_update(double h, double f)
+{
+  return __dadd_rn(h, __ddiv_rn(__dmul_rn(0.5, f), 1.0));
+}
 
-__global__ void fields_print_kernel(const float *h, const int8_t *isf, float *rho, float *vel, int nxs, int nys,
+template <typename R, typename S>
+__global__ void fields_print_kernel(const S *h, const int8_t *isf, float *rho, float *vel, int nxs, int nys,
                                     int nzs, int stepskip, int nx, int ny, int nbuff, int nxblock, int nxyblock,
-                                    int update, float fx, float fy, float fz)
+                                    int update, R fx, R fy, R fz)
 {
   const int64_t n = static_cast<int64_t>(nxs) * nys * nzs;
   for (int64_t o = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; o < n;
@@ -163,19 +191,19 @@ __global__ void fields_print_kernel(const float *h, const int8_t *isf, float *rh
     const int iii = ii - xblock * TILE_DIMx + 2 * TILE_DIMx;
     const int jjj = jj - yblock * TILE_DIMy + 2 * TILE_DIMy;
     const int kkk = kk - zblock * TILE_DIMz + 2 * TILE_DIMz;
-    rho[o] = h[fields_tiled(iii, jjj, kkk, 1, 10, myblock)];
-    const float u = h[fields_tiled(iii, jjj, kkk, 2, 10, myblock)];
-    const float v = h[fields_tiled(iii, jjj, kkk, 3, 10, myblock)];
-    const float w = h[fields_tiled(iii, jjj, kkk, 4, 10, myblock)];
+    rho[o] = static_cast<float>(h[fields_tiled(iii, jjj, kkk, 1, 10, myblock)]);
+    const S u = h[fields_tiled(iii, jjj, kkk, 2, 10, myblock)];
+    const S v = h[fields_tiled(iii, jjj, kkk, 3, 10, myblock)];
+    const S w = h[fields_tiled(iii, jjj, kkk, 4, 10, myblock)];
     const int flag = isf[fields_isf_offset(ii, jj, kk, nx, ny, nbuff)];
     if (update && (flag == 1 || flag == -1)) {
-      vel[3 * o] = fields_vel_update(u, fx);
-      vel[3 * o + 1] = fields_vel_update(v, fy);
-      vel[3 * o + 2] = fields_vel_update(w, fz);
+      vel[3 * o] = static_cast<float>(static_cast<S>(fields_vel_update(static_cast<R>(u), fx)));
+      vel[3 * o + 1] = static_cast<float>(static_cast<S>(fields_vel_update(static_cast<R>(v), fy)));
+      vel[3 * o + 2] = static_cast<float>(static_cast<S>(fields_vel_update(static_cast<R>(w), fz)));
     } else {
-      vel[3 * o] = u;
-      vel[3 * o + 1] = v;
-      vel[3 * o + 2] = w;
+      vel[3 * o] = static_cast<float>(u);
+      vel[3 * o + 1] = static_cast<float>(v);
+      vel[3 * o + 2] = static_cast<float>(w);
     }
   }
 }
