@@ -12,6 +12,7 @@ import time
 from array import array
 from pathlib import Path
 
+import storage_model
 import suite_config
 
 # The suite's own configuration (the defaults of --lattice, --highorder, --prc, --strprc)
@@ -240,22 +241,31 @@ def lreadinit_fields(size):
     return fields
 
 
+def storage_kind():
+    """strdb of the configuration of the run: STRPRC (MIXEDPRC) or PRC (8 by default)."""
+    if CONFIG is None:
+        return 8
+    return int(CONFIG["strprc"])
+
+
 def restart_moments(path):
-    """Arrays 101-110 (the newest state) of an 8-byte restart file, in file order (x fastest)."""
+    """Arrays 101-110 (the newest state) of a restart file, in file order (x fastest), as floats, and the
+    storage kind the trailer records. The file holds 8-byte reals with 8-byte storage and 4-byte reals
+    with 4- and 2-byte storage (binary16 values widened exactly, docs/RESTART.md)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from restart_v2 import parse
     data = path.read_bytes()
     desc = parse(str(path), data=data)
-    if desc["rb"] != 8:
-        raise RuntimeError("lreadinit: the restart file does not hold 8-byte reals")
+    if desc["rb"] not in (4, 8):
+        raise RuntimeError("lreadinit: the restart file holds {}-byte reals".format(desc["rb"]))
     n = desc["lx"] * desc["ly"] * desc["lz"]
     out = {}
     for ident, offset in zip(desc["ids"], desc["offsets"]):
         if 101 <= ident <= 110:
-            values = array("d")
-            values.frombytes(data[offset:offset + 8 * n])
+            values = array("d" if desc["rb"] == 8 else "f")
+            values.frombytes(data[offset:offset + desc["rb"] * n])
             out[ident] = values
-    return out
+    return out, desc["strdb"], desc["rb"]
 
 
 def check_lreadinit(case_dir, binary, input_name):
@@ -295,24 +305,41 @@ def check_lreadinit(case_dir, binary, input_name):
     for path in frames:
         if not all(math.isfinite(value) for value in raw_values(path)):
             raise RuntimeError("lreadinit: non-finite value in " + path.name)
-    if phi_frames[0].read_bytes() != fields["phi.raw"].tobytes():
-        raise RuntimeError("lreadinit: frame 0 of phi differs from phi.raw")
+    # frame 0 of phi is phi.raw stored in the storage kind and written as 4-byte reals: phi.raw itself
+    # with 8- and 4-byte storage, its binary16 image (round to nearest even, storage_model) with 2-byte
+    # storage; the image comes from an oracle independent of the solver
+    strdb = storage_kind()
+    expected = array("f", (storage_model.stored(v, strdb) for v in fields["phi.raw"]))
+    if phi_frames[0].read_bytes() != expected.tobytes():
+        raise RuntimeError("lreadinit: frame 0 of phi differs from phi.raw stored in {}-byte reals".format(strdb))
     other = case_dir / "lreadinit_noradius" / "output"
     if sorted(path.name for path in other.glob("out_*.raw")) != [path.name for path in frames]:
         raise RuntimeError("lreadinit: the run without radius wrote other frames")
     for path in frames:
         if (other / path.name).read_bytes() != path.read_bytes():
             raise RuntimeError("lreadinit: {} differs without radius".format(path.name))
-    moments = restart_moments(case_dir / "lreadinit_state" / "output" / "restart.raw")
+    moments, file_strdb, rb = restart_moments(case_dir / "lreadinit_state" / "output" / "restart.raw")
+    if file_strdb != strdb or rb != (8 if strdb == 8 else 4):
+        raise RuntimeError("lreadinit: the restart file records strdb {} in {}-byte reals, the build "
+                           "stores {} bytes".format(file_strdb, rb, strdb))
+    # the fields read: p* (101), u, v, w (102-104) are the RAW values stored in the storage kind
+    for ident, name in ((101, "rho.raw"), (102, "u.raw"), (103, "v.raw"), (104, "w.raw")):
+        if list(moments[ident]) != [storage_model.stored(v, strdb) for v in fields[name]]:
+            raise RuntimeError("lreadinit: restart array {} is not {} stored in {}-byte reals".format(
+                ident, name, strdb))
+    # the second-order moments of the equilibrium: u_a u_b of the stored velocity, one rounding to the
+    # storage kind (the product of two stored values is exact in binary64; with 8-byte storage the
+    # rounding is the identity, the check of the earlier versions)
     products = ((105, 102, 102), (106, 103, 103), (107, 104, 104), (108, 102, 103),
                 (109, 102, 104), (110, 103, 104))
     for target, first, second in products:
-        expected = [a * b for a, b in zip(moments[first], moments[second])]
+        expected = [storage_model.stored(a * b, strdb) for a, b in zip(moments[first], moments[second])]
         if list(moments[target]) != expected:
-            raise RuntimeError("lreadinit: restart array {} is not the product of {} and {}".format(
-                target, first, second))
-    return ("lreadinit: {} finite frames, frame 0 = phi.raw, the same frames without radius, "
-            "second-order moments u_a u_b of the velocity read").format(len(frames))
+            raise RuntimeError("lreadinit: restart array {} is not the product of {} and {} stored in "
+                               "{}-byte reals".format(target, first, second, strdb))
+    return ("lreadinit: {} finite frames, frame 0 = phi.raw stored in {}-byte reals, the same frames "
+            "without radius, p* u v w read and second-order moments u_a u_b of the velocity read, in the "
+            "storage kind").format(len(frames), strdb)
 
 
 # Open faces (O12): a uniform oblique stream, inlets on x- and y- with the same velocity and
@@ -324,16 +351,33 @@ def check_lreadinit(case_dir, binary, input_name):
 OPEN_STREAM = (0.01, 0.005, 0.0)
 
 
+# 2-byte storage (STRPRC 2): the stream (0.01, 0.005, 0) has no binary16 image equal to it, and the inlets impose
+# it exactly while the nodes hold its image; the binary16 steady state then sits up to 1.72 spacings away from it
+# near the faces (2026-12, an accuracy property of a rounded fixed point with inconsistent data, not a defect of
+# the closure). The check of the implementation uses a stream of binary16 numbers instead, for the fields and the
+# inlets alike, and is exact (check_open_faces_fp16).
+OPEN_STREAM_FP16 = (2.0 ** -7, 2.0 ** -8, 0.0)
+OPEN_INPUT_FP16 = {"nsteps": "400", "stamp": "100",
+                   "openbc_u_x": "0.0078125,0.0", "openbc_v_x": "0.00390625,0.0",
+                   "openbc_u_y": "0.0078125,0.0", "openbc_v_y": "0.00390625,0.0"}
+
+
+def open_stream():
+    return OPEN_STREAM_FP16 if storage_kind() == 2 else OPEN_STREAM
+
+
 def write_uniform_fields(case_dir, input_name):
     text = (case_dir / input_name).read_text()
     size = [int(re.search(r"(?im)^[ \t]*{}[ \t]*=[ \t]*(\d+)".format(name), text).group(1))
             for name in ("lx", "ly", "lz")]
     n = size[0] * size[1] * size[2]
-    for name, value in zip(("rho.raw", "u.raw", "v.raw", "w.raw"), (0.0,) + OPEN_STREAM):
+    for name, value in zip(("rho.raw", "u.raw", "v.raw", "w.raw"), (0.0,) + open_stream()):
         (case_dir / name).write_bytes(array("f", [value] * n).tobytes())
 
 
 def check_open_faces(directory):
+    if storage_kind() == 2:
+        return check_open_faces_fp16(directory)
     frames = sorted((directory / "output").glob("out_vel_*.raw"))
     if len(frames) < 2:
         raise RuntimeError("open faces: fewer than two velocity frames")
@@ -350,6 +394,57 @@ def check_open_faces(directory):
     if worst > 1e-6 * norm:
         raise RuntimeError("open faces: the uniform stream deviates by {:.3e} of its speed".format(worst / norm))
     return "uniform oblique stream kept to {:.2e} of its speed".format(worst / norm), worst / norm
+
+
+def check_open_faces_fp16(directory):
+    """The uniform oblique stream with 2-byte storage (MIXEDPRC, STRPRC 2), a check of the implementation with
+    tolerance zero. The stream OPEN_STREAM_FP16 = (2^-7, 2^-8, 0) and the second-order moments u_a u_b (2^-14,
+    2^-15, 2^-16, zeros) are binary16 numbers (normal and subnormal; storage_model checks it), and the inlets impose
+    the same values: the uniform stream is a state of the binary16 storage and a fixed point of the exact update
+    with its open-face closure. Each step computes it in the arithmetic kind from stored values and stores it:
+      - u and v: a computation of m operations has a relative error at most gamma_m = m u_a / (1 - m u_a);
+        with m below 100, gamma_m < 6e-6 with 4-byte arithmetic (u_a = 2^-24) and < 1.2e-14 with 8-byte
+        arithmetic, while the computed value rounds back to the same power of two whenever its relative
+        error is below 2^-12 (half the spacing just below a power of two, 2.4e-4): the stored value is
+        the stream, exactly;
+      - p*, w and the moments with a z component are zero: the lattice, the geometry (z periodic) and the
+        state are symmetric in z, so these moments are sums of the contributions of mirrored links,
+        computed from equal values; they round to zero when their absolute error is below half the
+        smallest binary16 subnormal, 2^-25 = 3.0e-8. With 8-byte arithmetic the bound of any summation
+        order, gamma_m times the sum of the magnitudes (populations of the links with a z component below
+        1.1e-3, at most 2 x 18 terms), is below 1e-16; with 4-byte arithmetic that bound (below 1e-7) does
+        not by itself exclude one subnormal, and the exactness rests on the symmetry of the operations.
+    So every velocity component of every fluid node of every frame (steps 0 to 400, frames every 100,
+    about seven acoustic crossings of the box) must equal the stream bit for bit. The criteria of the other
+    precisions are unchanged (check_open_faces)."""
+    out = directory / "output"
+    frames = sorted(out.glob("out_vel_*.raw"))
+    if len(frames) < 3:
+        raise RuntimeError("open faces (2-byte storage): fewer than three velocity frames")
+    masks = sorted(out.glob("out_isfluid_*.raw"))
+    if not masks:
+        raise RuntimeError("open faces: no isfluid frame")
+    stream = OPEN_STREAM_FP16
+    for c in stream + tuple(a * b for a in stream for b in stream):
+        if storage_model.stored(c, 2) != c:
+            raise RuntimeError("open faces: {!r} is not a binary16 number".format(c))
+    text = next(directory.glob("*.inp")).read_text()
+    lx, ly = [int(re.search(r"(?im)^[ \t]*{}[ \t]*=[ \t]*(\d+)".format(n), text).group(1)) for n in ("lx", "ly")]
+    fluid = [v > 0.5 for v in raw_values(masks[0])]
+    nodes = sum(fluid)
+    for frame in frames:
+        values = raw_values(frame)
+        bad = [(i, a) for i in range(len(fluid)) if fluid[i] for a in range(3) if values[3 * i + a] != stream[a]]
+        if bad:
+            i, a = bad[0]
+            dev = (values[3 * i + a] - stream[a]) / storage_model.spacing16(stream[a] if stream[a] else stream[0])
+            raise RuntimeError("open faces (2-byte storage): {} values of {} differ from the stream of binary16 "
+                               "numbers; first: node ({},{},{}) component {} = {!r}, {:+.2f} spacings".format(
+                                   len(bad), frame.name, i % lx + 1, (i // lx) % ly + 1, i // (lx * ly) + 1,
+                                   "uvw"[a], values[3 * i + a], dev))
+    return ("open faces (2-byte storage): the stream of binary16 numbers (2^-7, 2^-8, 0) kept bit for bit at "
+            "the {} fluid nodes of the {} frames ({} to {})".format(nodes, len(frames), frames[0].name,
+                                                                     frames[-1].name), 0.0)
 
 
 def check_open_face_refusal(case_dir, binary, input_name):
@@ -695,6 +790,8 @@ def main():
                 local_input.write_text(set_input(local_input.read_text(), lwriterestart=".true."))
             if name == ORACLE_CASE[0]:
                 local_input.write_text(set_input(local_input.read_text(), **ORACLE_INPUT))
+            if name == "open_faces" and storage_kind() == 2:
+                local_input.write_text(set_input(local_input.read_text(), **OPEN_INPUT_FP16))
             refusal = suite_config.expected_refusal(CONFIG, *TRAITS[name],
                                                     lattices=suite_config.cpp_lattices(root))
             try:
