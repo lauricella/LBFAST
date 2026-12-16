@@ -58,7 +58,7 @@ module mpi_template
    ! barrier_world, and the stops dostop (collective), doerror and restart_abort (from any rank).
    !
    
-   use vars, only: db,strdb,isf,i,j,k,nx,ny,nz,lx,ly,lz,isfluid,l,ll,opp,&
+   use vars, only: db,strdb,isf,i,j,k,nx,ny,nz,lx,ly,lz,isfluid,l,ll,opp,lelittle,&
       ex,ey,ez,nlinks,filenamevtk,namevarvtk,sevt1,sevt2,dir_out,write_fmtnumb2, &
       write_fmtnumb,headervtk,nheadervtk,vtkoffset,ndatavtk,footervtk,printdb, &
       rhoprint,velprint,pressprint,space_fmtnumb,mxln,sevt3,arr_3d,ndir, &
@@ -5234,7 +5234,8 @@ contains
         write(xml_file,'(a)') '      <!-- Scalar field associated with the grid -->'
         write(xml_file,'(3a)') '      <Attribute Name="'//trim(namevarvtk_sub)//'" AttributeType="Scalar" Center="Node">'
         write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+         trim(merge('Little','Big   ',lelittle)) // '">'
         write(xml_file,'(2a)') '          ',trim(sevt2)
         write(xml_file,'(a)') '        </DataItem>'
         write(xml_file,'(a)') '      </Attribute>'
@@ -5418,7 +5419,8 @@ contains
         write(xml_file,'(a)') '      <!-- Scalar field associated with the grid -->'
         write(xml_file,'(3a)') '      <Attribute Name="'//trim(namevarvtk(1))//'" AttributeType="Scalar" Center="Node">'
         write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+         trim(merge('Little','Big   ',lelittle)) // '">'
         write(xml_file,'(2a)') '          ',trim(sevt2)
         write(xml_file,'(a)') '        </DataItem>'
         write(xml_file,'(a)') '      </Attribute>'
@@ -5530,7 +5532,8 @@ contains
         write(xml_file,'(a)') '      <!-- Vector field associated with the grid -->'
         write(xml_file,'(3a)') '      <Attribute Name="'//trim(namevarvtk(2))//'" AttributeType="Vector" Center="Node">'
         write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // ' 3">'
+         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // ' 3" Endian="' // &
+         trim(merge('Little','Big   ',lelittle)) // '">'
         write(xml_file,'(2a)') '          ',trim(sevt1)
         write(xml_file,'(a)') '        </DataItem>'
         write(xml_file,'(a)') '      </Attribute>'
@@ -5653,7 +5656,8 @@ contains
         write(xml_file,'(a)') '      <!-- Scalar field associated with the grid -->'
         write(xml_file,'(3a)') '      <Attribute Name="'//trim(namevarvtk(3))//'" AttributeType="Scalar" Center="Node">'
         write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+         trim(merge('Little','Big   ',lelittle)) // '">'
         write(xml_file,'(2a)') '          ',trim(sevt2)
         write(xml_file,'(a)') '        </DataItem>'
         write(xml_file,'(a)') '      </Attribute>'
@@ -5817,7 +5821,8 @@ contains
           write(xml_file, '(a)') '        </Geometry>'
           write(xml_file, '(a)') '        <Attribute Name="'//trim(namevarvtk(1))//'" AttributeType="Scalar" Center="Node">'
           write(xml_file, '(a)') '          <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+           trim(merge('Little','Big   ',lelittle)) // '">'
           write(xml_file, '(2a)') '            ',trim(sevt2)
           write(xml_file, '(a)') '          </DataItem>'
           write(xml_file, '(a)') '        </Attribute>'
@@ -5889,7 +5894,8 @@ contains
           write(xml_file, '(a)') '        </Geometry>'
           write(xml_file, '(a)') '        <Attribute Name="'//trim(namevarvtk(2))//'" AttributeType="Vector" Center="Node">'
           write(xml_file, '(a)') '          <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // ' 3">'
+           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // ' 3" Endian="' // &
+           trim(merge('Little','Big   ',lelittle)) // '">'
           write(xml_file, '(2a)') '            ',trim(sevt1)
           write(xml_file, '(a)') '          </DataItem>'
           write(xml_file, '(a)') '        </Attribute>'
@@ -5956,7 +5962,8 @@ contains
           write(xml_file, '(a)') '        </Geometry>'
           write(xml_file, '(a)') '        <Attribute Name="'//trim(namevarvtk(3))//'" AttributeType="Scalar" Center="Node">'
           write(xml_file, '(a)') '          <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+           trim(merge('Little','Big   ',lelittle)) // '">'
           write(xml_file, '(2a)') '            ',trim(sevt2)
           write(xml_file, '(a)') '          </DataItem>'
           write(xml_file, '(a)') '        </Attribute>'
@@ -6084,7 +6091,8 @@ contains
         write(xml_file,'(a)') '      <!-- Scalar field associated with the grid -->'
         write(xml_file,'(3a)') '      <Attribute Name="'//trim(namevarvtk(1))//'" AttributeType="Scalar" Center="Node">'
         write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+         trim(merge('Little','Big   ',lelittle)) // '">'
         write(xml_file,'(2a)') '          ',trim(sevt2)
         write(xml_file,'(a)') '        </DataItem>'
         write(xml_file,'(a)') '      </Attribute>'
@@ -6224,7 +6232,8 @@ contains
         write(xml_file,'(a)') '      <!-- Vector field associated with the grid -->'
         write(xml_file,'(3a)') '      <Attribute Name="'//trim(namevarvtk(2))//'" AttributeType="Vector" Center="Node">'
         write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // ' 3">'
+         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // ' 3" Endian="' // &
+         trim(merge('Little','Big   ',lelittle)) // '">'
         write(xml_file,'(2a)') '          ',trim(sevt1)
         write(xml_file,'(a)') '        </DataItem>'
         write(xml_file,'(a)') '      </Attribute>'
@@ -6339,7 +6348,8 @@ contains
         write(xml_file,'(a)') '      <!-- Scalar field associated with the grid -->'
         write(xml_file,'(3a)') '      <Attribute Name="'//trim(namevarvtk(3))//'" AttributeType="Scalar" Center="Node">'
         write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+         trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+         trim(merge('Little','Big   ',lelittle)) // '">'
         write(xml_file,'(2a)') '          ',trim(sevt2)
         write(xml_file,'(a)') '        </DataItem>'
         write(xml_file,'(a)') '      </Attribute>'
@@ -6514,7 +6524,8 @@ contains
           write(xml_file, '(a)') '        </Geometry>'
           write(xml_file, '(a)') '        <Attribute Name="'//trim(namevarvtk(1))//'" AttributeType="Scalar" Center="Node">'
           write(xml_file, '(a)') '          <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+           trim(merge('Little','Big   ',lelittle)) // '">'
           write(xml_file, '(2a)') '            ',trim(sevt2)
           write(xml_file, '(a)') '          </DataItem>'
           write(xml_file, '(a)') '        </Attribute>'
@@ -6584,7 +6595,8 @@ contains
           write(xml_file, '(a)') '        </Geometry>'
           write(xml_file, '(a)') '        <Attribute Name="'//trim(namevarvtk(2))//'" AttributeType="Vector" Center="Node">'
           write(xml_file, '(a)') '          <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // ' 3">'
+           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // ' 3" Endian="' // &
+           trim(merge('Little','Big   ',lelittle)) // '">'
           write(xml_file, '(2a)') '            ',trim(sevt1)
           write(xml_file, '(a)') '          </DataItem>'
           write(xml_file, '(a)') '        </Attribute>'
@@ -6658,7 +6670,8 @@ contains
           write(xml_file, '(a)') '        </Geometry>'
           write(xml_file, '(a)') '        <Attribute Name="'//trim(namevarvtk(3))//'" AttributeType="Scalar" Center="Node">'
           write(xml_file, '(a)') '          <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+           trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+           trim(merge('Little','Big   ',lelittle)) // '">'
           write(xml_file, '(2a)') '            ',trim(sevt2)
           write(xml_file, '(a)') '          </DataItem>'
           write(xml_file, '(a)') '        </Attribute>'

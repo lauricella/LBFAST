@@ -3238,7 +3238,8 @@ contains
       write(xml_file,'(a)') '      <!-- Scalar field associated with the grid -->'
       write(xml_file,'(3a)') '      <Attribute Name="'//trim(namevarvtk_sub)//'" AttributeType="Scalar" Center="Node">'
       write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' // &
-       trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '">'
+       trim(adjustl(strx)) // ' ' // trim(adjustl(stry)) // ' ' // trim(adjustl(strz)) // '" Endian="' // &
+       trim(merge('Little','Big   ',lelittle)) // '">'
       write(xml_file,'(2a)') '          ',trim(sevt2)
       write(xml_file,'(a)') '        </DataItem>'
       write(xml_file,'(a)') '      </Attribute>'
@@ -3719,6 +3720,9 @@ contains
                !plane normal to x
                !find which processes own the nodes of the plane gi=npoint(l)
                gi=npoint(l)
+               ! global size of the plane, on every rank: rank 0 writes the .xdmf of the plane also
+               ! when it holds no part of it (set only on the ranks below, rank 0 wrote 0 0 0)
+               gsizes_plane=[ 1, lyskip, lzskip ]
                subchords(1)=(gi-1)/nx
                !all processes with subchords(1)==coords(1) are selected
                !loop over all the others so that they start working on the next file
@@ -3729,7 +3733,6 @@ contains
                !offset of each MPI process in global coordinates
                myoffset_plane = [ 0, coords(2)*nyskip, coords(3)*nzskip ]
                lsizes_plane=[ 1, nyskip, nzskip ]
-               gsizes_plane=[ 1, lyskip, lzskip ]
                allocate(service1(1,1:nyskip,1:nzskip))
                do k=1,nzskip
                   do j=1,nyskip
@@ -3758,12 +3761,12 @@ contains
 
                !plane normal to y
                gj=npoint(l)
+               gsizes_plane=[ lxskip, 1, lzskip ]
                subchords(2)=(gj-1)/ny
                if(subchords(2).ne.coords(2))goto 240
                j=skip_npoint(l)-skip_myoffset(2)
                myoffset_plane = [ coords(1)*nxskip, 0, coords(3)*nzskip ]
                lsizes_plane=[ nxskip, 1, nzskip ]
-               gsizes_plane=[ lxskip, 1, lzskip ]
                allocate(service1(1:nxskip,1,1:nzskip))
                do k=1,nzskip
                   do i=1,nxskip
@@ -3791,12 +3794,12 @@ contains
              case(3)
                !plane normal to z
                gk=npoint(l)
+               gsizes_plane=[ lxskip, lyskip, 1 ]
                subchords(3)=(gk-1)/nz
                if(subchords(3).ne.coords(3))goto 240 
                k=skip_npoint(l)-skip_myoffset(3)
                myoffset_plane = [ coords(1)*nxskip, coords(2)*nyskip, 0 ]
                lsizes_plane=[ nxskip, nyskip, 1 ]
-               gsizes_plane=[ lxskip, lyskip, 1 ]
                allocate(service1(1:nxskip,1:nyskip,1))
                do j=1,nyskip
                   do i=1,nxskip
@@ -3915,10 +3918,10 @@ contains
       write(xml_file,'(a)') '      <!-- Scalar field associated with the grid -->'
       write(xml_file,'(3a)') '      <Attribute Name="',trim(namevarvtk(1)),'" AttributeType="Scalar" Center="Node">'
 #ifdef PRINTHALF
-      write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="UInt" Precision="2" Dimensions="' , &
+      write(xml_file,'(9a)') '        <DataItem Format="Binary" NumberType="UInt" Precision="2" Dimensions="' , &
        trim(adjustl(strx)),' ',trim(adjustl(stry)),' ',trim(adjustl(strz)),'" Endian="',trim(adjustl(bitorder)),'">'
 #else
-      write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' , &
+      write(xml_file,'(9a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' , &
        trim(adjustl(strx)),' ',trim(adjustl(stry)),' ',trim(adjustl(strz)),'" Endian="',trim(adjustl(bitorder)),'">'
 #endif
       write(xml_file,'(2a)') '          ',trim(sevt2)
@@ -3967,10 +3970,10 @@ contains
       write(xml_file,'(a)') '      <!-- Vector field associated with the grid -->'
       write(xml_file,'(3a)') '      <Attribute Name="',trim(namevarvtk(2)),'" AttributeType="Vector" Center="Node">'
 #ifdef PRINTHALF
-      write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="UInt" Precision="2" Dimensions="' , &
+      write(xml_file,'(9a)') '        <DataItem Format="Binary" NumberType="UInt" Precision="2" Dimensions="' , &
        trim(adjustl(strx)),' ',trim(adjustl(stry)),' ',trim(adjustl(strz)),' 3" Endian="',trim(adjustl(bitorder)),'">'
 #else
-      write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' , &
+      write(xml_file,'(9a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' , &
        trim(adjustl(strx)),' ',trim(adjustl(stry)),' ',trim(adjustl(strz)),' 3" Endian="',trim(adjustl(bitorder)),'">'
 #endif
       write(xml_file,'(2a)') '          ',trim(sevt1)
@@ -4025,10 +4028,10 @@ contains
       write(xml_file,'(a)') '      <!-- Scalar field associated with the grid -->'
       write(xml_file,'(3a)') '      <Attribute Name="',trim(namevarvtk(3)),'" AttributeType="Scalar" Center="Node">'
 #ifdef PRINTHALF
-      write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="UInt" Precision="2" Dimensions="' , &
+      write(xml_file,'(9a)') '        <DataItem Format="Binary" NumberType="UInt" Precision="2" Dimensions="' , &
        trim(adjustl(strx)),' ',trim(adjustl(stry)),' ',trim(adjustl(strz)),'" Endian="',trim(adjustl(bitorder)),'">'
 #else
-      write(xml_file,'(7a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' , &
+      write(xml_file,'(9a)') '        <DataItem Format="Binary" NumberType="Float" Precision="4" Dimensions="' , &
        trim(adjustl(strx)),' ',trim(adjustl(stry)),' ',trim(adjustl(strz)),'" Endian="',trim(adjustl(bitorder)),'">'
 #endif
       write(xml_file,'(2a)') '          ',trim(sevt2)
