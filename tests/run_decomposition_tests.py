@@ -40,7 +40,7 @@ initial one (otherwise a missing halo exchange could not change anything).
 
 Diagnostics and metadata. The .dat files hold global sums (the Taylor-Green energy, the Laplace
 pressure jump, ...), whose last digits depend on the order of the reduction over the ranks: their
-largest relative difference is reported, and it never decides a PASS; another number of rows or
+largest difference, relative to the largest value of its column, is reported, and it never decides a PASS; another number of rows or
 columns, or another step column, is a DIAGNOSTICS FAIL. The .xdmf files (metadata: global dimensions,
 type and file name) must have the same content: the writer of one rank puts Endian="Little" in them
 (the plane writer with a line break before the value), the MPI-IO writer of several ranks no Endian
@@ -456,7 +456,7 @@ def dat_rows(path):
 
 
 def compare_outputs(ref, other):
-    """Frames (bit for bit), .xdmf (content), .dat (structure; largest relative difference).
+    """Frames (bit for bit), .xdmf (content), .dat (structure; largest difference relative to the column scale).
     Returns (field problems, metadata problems, diagnostics problems, diagnostics report,
     metadata report, number of .xdmf files compared)."""
     fields, meta, diag, report = [], [], [], []
@@ -496,16 +496,20 @@ def compare_outputs(ref, other):
         if len(ra) != len(rb) or any(len(a) != len(b) for a, b in zip(ra, rb)):
             diag.append(path.name + ": another number of rows or columns")
             continue
-        worst = 0.0
+        # per column: the largest |a - b| over the largest |a| of the column (a value near zero, such as
+        # a relative mass error of 1e-15, would make a value-by-value ratio meaningless)
+        diff, scale = {}, {}
         for a, b in zip(ra, rb):
             if isinstance(a[0], float) and a[0] != b[0]:
                 diag.append(path.name + ": another step column")
                 break
-            for x, y in zip(a, b):
-                if isinstance(x, float) and isinstance(y, float) and x != y:
-                    worst = max(worst, abs(x - y) / max(abs(x), abs(y), 1e-300))
-                elif not isinstance(x, float) and x != y:
+            for c, (x, y) in enumerate(zip(a, b)):
+                if isinstance(x, float) and isinstance(y, float):
+                    scale[c] = max(scale.get(c, 0.0), abs(x), abs(y))
+                    diff[c] = max(diff.get(c, 0.0), abs(x - y))
+                elif x != y:
                     diag.append(path.name + ": text differs")
+        worst = max((diff[c] / scale[c] for c in diff if scale[c] > 0), default=0.0)
         report.append("{} {:.1e}".format(path.name, worst))
     return fields, meta, diag, report, metarep, nx
 

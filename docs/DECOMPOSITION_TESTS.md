@@ -56,7 +56,7 @@ missing halo exchange could not change a state that does not change.
 - The `.dat` files hold diagnostics computed from global sums over the ranks (the Taylor-Green kinetic energy in
   real64, the Laplace pressure jump, ...). The order of a reduction over the ranks changes the last digits of a sum,
   not the fields: with the fields identical, a difference in a `.dat` file can only come from the order of the sums.
-  Their largest relative difference is reported (for example `taylorgreen.dat 1.1e-11`) and never decides a `PASS`;
+  Their largest difference, relative to the largest value of its column, is reported (for example `taylorgreen.dat 1.1e-11`) and never decides a `PASS`;
   a different number of rows or columns or another step column is a `FAIL` (a different schedule, not rounding).
   `time.dat` (timings) and the logs are not compared.
 - The `.xdmf` files are metadata (global dimensions, number type and precision, the name of the RAW file). They
