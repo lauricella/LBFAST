@@ -344,38 +344,79 @@ def lit(f):
     """Fortran literal of the fraction f in kind db, e.g. real(-1.d0/54.d0,kind=db)."""
     return f"real({f.numerator}.d0/{f.denominator}.d0,kind=db)"
 
-def stages_high():
-    """Return the Fortran lines of the seventeen high-order gather stages of D3Q27.
+def stage_ops_high():
+    """Return the seventeen high-order gather stages of D3Q27 as a list of operations.
 
-    Stage s gathers slot s of abuf, the coefficient of basis function k = s + 9 (see HIGH). The
-    weight of the pair (l, l+1) is the exact element C = Minv_mrt(k,l) = p_l H_k(c_l)/N_k, and pairs
-    with C = 0 are skipped. The value fc of this node is subtracted from the pulled values, so the
-    even output moments receive C (fa + fb - 2 fc) and the odd ones C (fa - fb) for an even basis
-    function (the two are swapped for an odd one); they are added to the accumulators h<name> with
-    the sign of T(c_l).
+    This list is the single description of the algebra of the high-order gather: stages_high() writes
+    it as Fortran for fusedh_stages.h and stages_high_c() as C for backends/common/fusedh_stages_c.h,
+    so the kernels of both languages perform the same operations in the same order. Each operation:
+      ("hinit", names)                        the accumulators h<name> set to zero, in this order
+      ("hstage", s, k, name)                  start of stage s (1..17): coefficient name, k = s + 9
+      ("hfc", s)                              fc = A_s(x), the value of this node
+      ("hpair", l, cl, s, C, odd, upd)        pull of the pair (l, l+1): fa = A_s(x-c_l), fb = A_s(x+c_l),
+                                              with C the exact element Minv_mrt(k,l) (a Fraction); for an
+                                              even basis function ge = C*(fa+fb-2 fc), go = C*(fa-fb), the
+                                              two swapped for an odd one; then upd, the ordered list of
+                                              (accumulator, sign, "ge" or "go")
+      ("hend", s)                             end of stage s
+      ("htail", names)                        the accumulators added to the output moments, in this order
+
+    Stage s gathers slot s of abuf, the coefficient of basis function k = s + 9 (see HIGH). The weight
+    of the pair (l, l+1) is the exact element C = Minv_mrt(k,l) = p_l H_k(c_l)/N_k, and pairs with C = 0
+    are skipped. The value fc of this node is subtracted from the pulled values, so the even output
+    moments receive C (fa + fb - 2 fc) and the odd ones C (fa - fb) for an even basis function (the two
+    are swapped for an odd one); they are added to the accumulators h<name> with the sign of T(c_l).
+    A group of consecutive stages is therefore a contiguous run of operations: executing the stages in
+    groups, without resetting the accumulators between them, performs the same operations in the same
+    order as one pass over the seventeen.
     """
     c, pw = lattice(27)
     wx = exact_weights()
-    I = " " * 18
     names = [nm for nm, _ in EVEN] + [nm for nm, _ in ODD]
     # the many small high-order contributions are summed in separate accumulators, which are
     # added to the output moments once at the end: this limits the round-off in single precision
-    out = [f"{I}h{nm}=ZERO" for nm in names] + [""]
+    ops = [("hinit", names)]
     for n, (k, name, expo) in enumerate(HIGH):
         s = n + 1
-        src = f"abuf(li,lj,lk,{s})"
         odd = sum(1 for e in expo if e == 1) % 2 == 1
-        out.append(f"{I}! high-order stage {s} of 17: coefficient {name} (k={k} in Minv_mrt)")
+        ops.append(("hstage", s, k, name))
         # by orthogonality, sum_l T_j(c_l) Minv(k,l) vanishes for every output moment j, so the value of
         # this node can be subtracted from the pulled values: this removes the rest direction and
         # avoids the cancellation of large terms in single precision
-        out.append(f"{I}fc={src}")
+        ops.append(("hfc", s))
         for l in range(1, 27, 2):
             cl = c[l]
             C = minv(expo, cl, wx[pw[l]])
             if C == 0:
                 continue
-            sa, sb = ("-" if odd else "+"), ("+" if odd else "-")
+            upd = []
+            for nm, idx in EVEN:
+                t = prod(cl, idx)
+                if t:
+                    upd.append(("h" + nm, "+" if t > 0 else "-", "ge"))
+            for nm, idx in ODD:
+                t = prod(cl, idx)
+                if t:
+                    upd.append(("h" + nm, "+" if t > 0 else "-", "go"))
+            ops.append(("hpair", l, cl, s, C, odd, upd))
+        ops.append(("hend", s))
+    ops.append(("htail", names))
+    return ops
+
+def stages_high():
+    """Return the Fortran lines of fusedh_stages.h between its #if LATTICE == 27 and #endif: the
+    operations of stage_ops_high on the shared array abuf(i,j,k,slot)."""
+    I = " " * 18
+    out = []
+    for op in stage_ops_high():
+        if op[0] == "hinit":
+            out += [f"{I}h{nm}=ZERO" for nm in op[1]] + [""]
+        elif op[0] == "hstage":
+            out.append(f"{I}! high-order stage {op[1]} of 17: coefficient {op[3]} (k={op[2]} in Minv_mrt)")
+        elif op[0] == "hfc":
+            out.append(f"{I}fc=abuf(li,lj,lk,{op[1]})")
+        elif op[0] == "hpair":
+            _, l, cl, s, C, odd, upd = op
             out.append(f"{I}! directions l={l} ({cl[0]},{cl[1]},{cl[2]}) and l={l+1}")
             out.append(f"{I}fa=abuf({off('i',-cl[0])},{off('j',-cl[1])},{off('k',-cl[2])},{s})")
             out.append(f"{I}fb=abuf({off('i',cl[0])},{off('j',cl[1])},{off('k',cl[2])},{s})")
@@ -391,16 +432,217 @@ def stages_high():
             else:
                 out.append(f"{I}ge={lit(C)}*(fa+fb-TWO*fc)")
                 out.append(f"{I}go={lit(C)}*(fa-fb)")
-            for nm, idx in EVEN:
-                t = prod(cl, idx)
-                if t:
-                    out.append(f"{I}h{nm}=h{nm}{'+' if t > 0 else '-'}ge")
-            for nm, idx in ODD:
-                t = prod(cl, idx)
-                if t:
-                    out.append(f"{I}h{nm}=h{nm}{'+' if t > 0 else '-'}go")
-        out.append("")
+            for acc, sign, term in upd:
+                out.append(f"{I}{acc}={acc}{sign}{term}")
+        elif op[0] == "hend":
+            out.append("")
+        elif op[0] == "htail":
+            out += [f"{I}{nm}={nm}+h{nm}" for nm in op[1]]
     return out
+
+def lit_c(f):
+    """C literal of the fraction f in the arithmetic type, the double-precision quotient rounded to
+    real_t as real(a.d0/b.d0,kind=db) does, e.g. static_cast<real_t>(-1.0 / 54.0)."""
+    return f"static_cast<real_t>({f.numerator}.0 / {f.denominator}.0)"
+
+def stages_high_c():
+    """Return the C lines of the seventeen high-order gather stages of D3Q27: the operations of
+    stage_ops_high, in the order and with the parentheses of stages_high(), on the shared buffer
+    addressed by the macro ABUF(i,j,k,slot) of the including kernel. The slot of coefficient s is
+    HSLOT(s), a macro of the kernel: s when the seventeen coefficients are resident together, s minus
+    the first coefficient of its group when they are gathered in groups. Each stage is enclosed in
+    #if LBFAST_GATHER_STAGE_H(s), the reset of the accumulators in #if LBFAST_GATHER_H_BEGIN and their
+    final addition in #if LBFAST_GATHER_H_END, macros of the kernel: one generated file serves the
+    kernel that gathers the seventeen stages at once and every grouping of consecutive stages.
+    BOUNCE_BACK is not written: the C kernels do not support it."""
+    I = " " * 2
+    out = []
+    for op in stage_ops_high():
+        if op[0] == "hinit":
+            out.append("#if LBFAST_GATHER_H_BEGIN")
+            out += [f"{I}h{nm}=ZERO;" for nm in op[1]]
+            out += ["#endif", ""]
+        elif op[0] == "hstage":
+            out.append(f"#if LBFAST_GATHER_STAGE_H({op[1]})")
+            out.append(f"{I}/* high-order stage {op[1]} of 17: coefficient {op[3]} (k={op[2]} in Minv_mrt) */")
+        elif op[0] == "hfc":
+            out.append(f"{I}fc=ABUF(li,lj,lk,HSLOT({op[1]}));")
+        elif op[0] == "hpair":
+            _, l, cl, s, C, odd, upd = op
+            out.append(f"{I}/* directions l={l} ({cl[0]},{cl[1]},{cl[2]}) and l={l+1} */")
+            out.append(f"{I}fa=ABUF({off('i',-cl[0])},{off('j',-cl[1])},{off('k',-cl[2])},HSLOT({s}));")
+            out.append(f"{I}fb=ABUF({off('i',cl[0])},{off('j',cl[1])},{off('k',cl[2])},HSLOT({s}));")
+            if odd:
+                out.append(f"{I}ge={lit_c(C)}*(fa-fb);")
+                out.append(f"{I}go={lit_c(C)}*(fa+fb-TWO*fc);")
+            else:
+                out.append(f"{I}ge={lit_c(C)}*(fa+fb-TWO*fc);")
+                out.append(f"{I}go={lit_c(C)}*(fa-fb);")
+            for acc, sign, term in upd:
+                out.append(f"{I}{acc}={acc}{sign}{term};")
+        elif op[0] == "hend":
+            out += ["#endif", ""]
+        elif op[0] == "htail":
+            out.append("#if LBFAST_GATHER_H_END")
+            out += [f"{I}{nm}={nm}+h{nm};" for nm in op[1]]
+            out.append("#endif")
+    return out
+
+# The seventeen coefficients h_k of orders three to six (phase 3 of the high-order kernels), one per
+# basis function k of HIGH, from the nine values u, v, w and pxx, ..., pyz = (1-omega) Pi_neq of a node:
+#   h_k = E_k + N_k,  E_k = u^a v^b w^c,  N_k = (1/2) sum_ab Pi_ab d^2 E_k / du_a du_b
+# with (a, b, c) the exponents of k, i.e. E_k is the equilibrium Hermite coefficient of the tensor-product
+# basis (density one) and N_k its non-equilibrium part from the recursive relation, a sum over the pairs of
+# indices of k of one component of Pi times the velocity components of the other indices.
+PI = {(0, 0): "pxx", (0, 1): "pxy", (0, 2): "pxz", (1, 1): "pyy", (1, 2): "pyz", (2, 2): "pzz"}
+VEL = ("u", "v", "w")
+
+def coef_terms_high():
+    """Return, per coefficient (s, k, name, expo), the factors of E_k and the terms of N_k.
+
+    E_k: the velocity names, each repeated by its exponent (u*u*v for xxy). N_k: a list of
+    (multiplicity, Pi component, velocity exponents) obtained by enumerating the pairs of indices of k,
+    checked here in exact integer arithmetic against (1/2) sum_ab Pi_ab d^2 E_k / du_a du_b, and ordered
+    as the formulas of lb_cuda_fused_module.f90 were written: for order three by the remaining velocity
+    component (x, y, z), for orders four to six by the component of Pi (xx, xy, xz, yy, yz, zz).
+    """
+    out = []
+    for n, (k, name, expo) in enumerate(HIGH):
+        idx = [a for a in range(3) for _ in range(expo[a])]          # the indices of k, e.g. xxy -> 0,0,1
+        terms = {}
+        for i in range(len(idx)):
+            for j in range(i + 1, len(idx)):
+                pair = (min(idx[i], idx[j]), max(idx[i], idx[j]))
+                rest = list(expo)
+                rest[idx[i]] -= 1
+                rest[idx[j]] -= 1
+                key = (pair, tuple(rest))
+                terms[key] = terms.get(key, 0) + 1
+        # check: (1/2) sum_ab Pi_ab d2E/du_a du_b, with Pi symmetric, as a polynomial in u, v, w per Pi component
+        deriv = {}
+        for a in range(3):
+            for b in range(3):
+                e = list(expo)
+                coef = e[a]
+                e[a] -= 1
+                if coef == 0:
+                    continue
+                coef *= e[b]
+                e[b] -= 1
+                if coef == 0:
+                    continue
+                key = ((min(a, b), max(a, b)), tuple(e))
+                deriv[key] = deriv.get(key, Fraction(0)) + Fraction(coef, 2)
+        assert {kk: Fraction(v) for kk, v in terms.items()} == {kk: v for kk, v in deriv.items() if v != 0}, name
+        order = len(idx)
+        keys = list(terms)
+        if order == 3:
+            keys.sort(key=lambda kk: [-x for x in kk[1]])          # by the remaining velocity: x, y, z
+        else:
+            keys.sort(key=lambda kk: kk[0])                         # by the component of Pi: xx, xy, ..., zz
+        efac = [VEL[a] for a in range(3) for _ in range(expo[a])]
+        out.append((n + 1, k, name, expo, efac, [(terms[kk], PI[kk[0]], kk[1]) for kk in keys]))
+    return out
+
+MULT = {1: "", 2: "TWO*", 4: "FOUR*"}
+
+def coef_high():
+    """Return the Fortran lines of fusedh_coef.h: the seventeen assignments of phase 3 of
+    fused_LB_kernel_h and fused_LB_kernel_bb_h, as they were written by hand in lb_cuda_fused_module.f90
+    (a squared velocity component of N_k is written x**TWO, the factors of E_k one by one)."""
+    I = " " * 18
+    out = []
+    for s, k, name, expo, efac, terms in coef_terms_high():
+        nk = []
+        for m, pi, rest in terms:
+            vel = []
+            for a in range(3):
+                if rest[a] == 1:
+                    vel.append(VEL[a])
+                elif rest[a] == 2:
+                    vel.append(VEL[a] + "**TWO")
+            nk.append(MULT[m] + "*".join([pi] + vel))
+        out.append(f"{I}abuf(hi,hj,hk,{s})={'*'.join(efac)} + ({' + '.join(nk)}) !{name}")
+    return out
+
+def sum_tree_c(terms):
+    """The sum of the terms of N_k in the association that nvfortran 24.3 gives the Fortran sum inside the
+    parentheses (read from its PTX without fused multiply-add, FP32 and FP64, 2026-12-17): up to three terms
+    left to right, ((t1 + t2) + t3); from four terms (t1 + t2) + (((t3 + t4) + t5) + ...). The Fortran source
+    is the same sum written left to right; the standard lets the compiler reassociate it within the parentheses,
+    and nvfortran does so. Writing the same tree in C makes the C kernels perform the additions of CUDA Fortran,
+    so that the two are bitwise equal without fused multiply-add."""
+    if len(terms) <= 3:
+        return " + ".join(terms)
+    rest = f"({terms[2]} + {terms[3]})"
+    for t in terms[4:]:
+        rest = f"({rest} + {t})"
+    return f"({terms[0]} + {terms[1]}) + {rest}"
+
+def coef_high_c():
+    """Return the C lines of backends/common/fusedh_coef_c.h: the assignments of coef_high() in C, each
+    enclosed in #if LBFAST_COEF_H(s), with the slot HSLOT(s) of the including kernel. Fortran x**TWO, a
+    power with the real exponent 2, is written (x*x): the product that nvfortran evaluates for it
+    (no call and no MUFU in the SASS of the CUDA Fortran kernel); the products keep the left-to-right
+    association of the Fortran expression, and the sum of the terms of N_k the association of nvfortran
+    (sum_tree_c)."""
+    I = " " * 2
+    out = []
+    for s, k, name, expo, efac, terms in coef_terms_high():
+        nk = []
+        for m, pi, rest in terms:
+            vel = []
+            for a in range(3):
+                if rest[a] == 1:
+                    vel.append(VEL[a])
+                elif rest[a] == 2:
+                    vel.append(f"({VEL[a]}*{VEL[a]})")
+            nk.append(MULT[m] + "*".join([pi] + vel))
+        out += [f"#if LBFAST_COEF_H({s})",
+                f"{I}ABUF(hi,hj,hk,HSLOT({s}))={'*'.join(efac)} + ({sum_tree_c(nk)}); /* {name} */",
+                "#endif"]
+    return out
+
+def check_high():
+    """Exact checks of the high-order algebra of D3Q27 (Fractions): the 27 tensor-product Hermite
+    polynomials are orthogonal with the D3Q27 weights, with the norms used by minv(); the elements of
+    Minv_mrt of every high-order stage reproduce the populations of a coefficient (sum_k Minv(k,l)
+    H_k(c_l) consistency); the subtraction of fc is exact (sum over the pairs of the even and odd
+    weights of every output moment is zero); the stage list covers every non-zero element of Minv once."""
+    c, pw = lattice(27)
+    wx = exact_weights()
+    w = [wx[x] for x in pw]
+    assert sum(w) == 1
+    h1 = {0: lambda x: Fraction(1), 1: lambda x: Fraction(x), 2: lambda x: Fraction(x * x) - CS2}
+    n1 = {0: Fraction(1), 1: CS2, 2: 2 * CS2 * CS2}
+    basis = [(a, b, cc) for a in range(3) for b in range(3) for cc in range(3)]
+    def H(e, cl):
+        return h1[e[0]](cl[0]) * h1[e[1]](cl[1]) * h1[e[2]](cl[2])
+    def N(e):
+        return n1[e[0]] * n1[e[1]] * n1[e[2]]
+    for e1 in basis:
+        for e2 in basis:
+            g = sum(wl * H(e1, cl) * H(e2, cl) for wl, cl in zip(w, c))
+            assert g == (N(e1) if e1 == e2 else 0), (e1, e2)
+    names = {e for _, _, e in HIGH}
+    assert len(names) == 17 and all(max(e) <= 2 and sum(1 for x in e if x > 0) >= 1 and sum(e) >= 3 for e in names)
+    ops = stage_ops_high()
+    seen = {}
+    for op in ops:
+        if op[0] == "hpair":
+            _, l, cl, s, C, odd, upd = op
+            k, name, expo = HIGH[s - 1]
+            assert C == w[l] * H(expo, cl) / N(expo)
+            assert C == w[l + 1] * H(expo, c[l + 1]) / N(expo) * (-1 if odd else 1)
+            seen[(s, l)] = C
+    for s, (k, name, expo) in enumerate(HIGH, 1):
+        for l in range(1, 27, 2):
+            C = w[l] * H(expo, c[l]) / N(expo)
+            assert (C != 0) == ((s, l) in seen)
+        # fc subtraction: sum over all directions of Minv(k,l) T_j(c_l) = 0 for each output moment j
+        for nm, idx in EVEN + ODD:
+            assert sum(w[l] * H(expo, c[l]) / N(expo) * prod(c[l], idx) for l in range(27)) == 0, (name, nm)
+    return len(seen)
 
 HEADER_H = [
     "!     fusedh_stages.h: generated by gen_fused2_stages.py, do not edit by hand.",
@@ -414,13 +656,50 @@ HEADER_H = [
     "!     is replaced by the value of this node, with the sign of the reflected direction.",
 ]
 
+HEADER_HC = [
+    "/* backends/common/fusedh_stages_c.h: generated by gen_fused2_stages.py, do not edit by hand.",
+    "   Seventeen gather stages of the high-order D3Q27 fused kernel of the C backends",
+    "   (backends/cuda/lbfast_fused_cuda.cu), written from the same list of operations as fusedh_stages.h",
+    "   (stage_ops_high) and in the same order. The post-collision Hermite coefficients of orders three to",
+    "   six of the compute tile and its halo are in the shared buffer ABUF(i,j,k,HSLOT(s)); stage s adds",
+    "   the contribution of coefficient s from every direction pair (l, l+1) to the accumulators h<name>,",
+    "   with the elements of Minv_mrt as exact fractions rounded to the arithmetic type, the value fc of",
+    "   this node subtracted from the pulled values. The including kernel defines LBFAST_GATHER_H_BEGIN,",
+    "   LBFAST_GATHER_STAGE_H(s) and LBFAST_GATHER_H_END to select the reset of the accumulators, the",
+    "   stages of one group and the final addition to the output moments. BOUNCE_BACK is not supported. */",
+]
+
+HEADER_CF = [
+    "!     fusedh_coef.h: generated by gen_fused2_stages.py, do not edit by hand.",
+    "!     Phase 3 of fused_LB_kernel_h and fused_LB_kernel_bb_h: the seventeen post-collision Hermite",
+    "!     coefficients of orders three to six of a node, h_k = E_k + N_k, written into the slots 1-17 of",
+    "!     abuf (slot s holds basis function k = s+9 of Minv_mrt, labelled at the end of each line). E_k is",
+    "!     the product of the velocity components (u*u*v for xxy) and N_k, from the recursive relation, a",
+    "!     sum of products of velocity components and one component of (1-omega) Pi_neq held in pxx, ...,",
+    "!     pyz (2*pxy*u + pxx*v for xxy). The forcing term is of second order only.",
+]
+
+HEADER_CC = [
+    "/* backends/common/fusedh_coef_c.h: generated by gen_fused2_stages.py, do not edit by hand.",
+    "   Phase 3 of the high-order D3Q27 fused kernel of the C backends: the seventeen post-collision",
+    "   Hermite coefficients of orders three to six of a node, h_k = E_k + N_k, from u, v, w and",
+    "   pxx, ..., pyz = (1-omega) Pi_neq, written from the same terms as fusedh_coef.h (coef_terms_high)",
+    "   with the association that nvfortran gives them (sum_tree_c); Fortran x**TWO is written (x*x). The including kernel defines",
+    "   LBFAST_COEF_H(s) to select the coefficients of one group and HSLOT(s), the slot of coefficient s. */",
+]
+
 def main_high():
-    """Write fusedh_stages.h: reset of the accumulators, the seventeen stages, and the final
-    addition of the accumulators to the output moments."""
-    I = " " * 18
-    tail = [f"{I}{nm}={nm}+h{nm}" for nm, _ in EVEN + ODD]
-    lines = HEADER_H + ["#if LATTICE == 27"] + stages_high() + tail + ["#endif"]
-    open("fusedh_stages.h", "w").write("\n".join(lines) + "\n")
+    """Write fusedh_stages.h (reset of the accumulators, the seventeen stages, the final addition of
+    the accumulators to the output moments), fusedh_coef.h (phase 3 in Fortran) and their C versions
+    backends/common/fusedh_stages_c.h and backends/common/fusedh_coef_c.h, after the exact checks of
+    check_high()."""
+    check_high()
+    files = (("fusedh_stages.h", HEADER_H, stages_high), ("fusedh_coef.h", HEADER_CF, coef_high),
+             ("backends/common/fusedh_stages_c.h", HEADER_HC, stages_high_c),
+             ("backends/common/fusedh_coef_c.h", HEADER_CC, coef_high_c))
+    for name, header, render in files:
+        lines = header + ["#if LATTICE == 27"] + render() + ["#endif"]
+        open(name, "w").write("\n".join(lines) + "\n")
 
 if __name__ == "__main__":
     main()
