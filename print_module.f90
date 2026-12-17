@@ -2821,55 +2821,67 @@ contains
       do b=0,16
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
       enddo
-      ! backend code 2, the C++ HIP backend. On AMD GPUs (MI250X, ROCm 6.3.4, LUMI) the single-precision
-      ! one-component Taylor-Green runs of the second-order kernel are exact: split runs and changes of
-      ! the process grid within one node (1 to 8 GCDs) for D3Q15, D3Q19 and D3Q27 (jobs 24523220,
-      ! 24561926, 24562346), and changes between 1 GCD and 2x2x4 GCDs on two nodes for D3Q19 and D3Q27
-      ! only (job 24565383). The line states that extent for the lattice of this build and leaves every
-      ! other case to be qualified. On NVIDIA GPUs (HIP for NVIDIA, a verification build, decision H5)
-      ! split runs are not qualified. A message only: the backend code and the platform are checked by
-      ! restart_check_file (X4c).
+      ! backend code 2, the C++ HIP backend. On AMD GPUs (MI250X, ROCm 6.3.4, LUMI) the one-component
+      ! Taylor-Green runs of the second-order kernel are exact in single precision (jobs 24523220, 24561926,
+      ! 24562346, 24565383) and with 8-byte arithmetic, double precision and mixed precision 8/4 with the
+      ! compute tile Tp (jobs 24569764, 24569927): split runs, odd checkpoints and changes of the process
+      ! grid within one node (1 to 8 GCDs) for D3Q15, D3Q19 and D3Q27, and changes between 1 GCD and 2x2x4
+      ! GCDs on two nodes for D3Q19 and D3Q27 only. The line states that extent for the lattice of this
+      ! build and leaves every other case to be qualified. On NVIDIA GPUs (HIP for NVIDIA, a verification
+      ! build, decision H5) the same kinds of runs on A30 GPUs within one node, in the three precisions and
+      ! with both compute tiles (the lattice rounds of 2026-12-15 and 2026-12-16, pi_V3 of 2026-12-17). A
+      ! message only: the backend code and the platform are checked by restart_check_file (X4c).
 #if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
       if(ibits(bits,16,4)==2)then
         if(LATTICE==15)then
           write(6,'(a)')'WARNING: restart: the C++ HIP backend on AMD GPUs (backend code 2) has restart '// &
-           'tests only for single-precision Taylor-Green runs of D3Q15 on MI250X GPUs with ROCm 6.3.4: '// &
-           'split runs and changes of the process grid within one node (1 to 8 GCDs); bitwise continuation '// &
-           'of other runs, across nodes included, is still to be qualified (docs/RESTART.md, admission limits)'
+           'tests only for one-component Taylor-Green runs of D3Q15 on MI250X GPUs with ROCm 6.3.4, in single '// &
+           'precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4; compute tile Tp): '// &
+           'split runs, odd checkpoints and changes of the process grid within one node (1 to 8 GCDs); bitwise '// &
+           'continuation of other runs, across nodes included, is still to be qualified (docs/RESTART.md, '// &
+           'admission limits)'
         else
           write(6,'(a,i0,a)')'WARNING: restart: the C++ HIP backend on AMD GPUs (backend code 2) has '// &
-           'restart tests only for single-precision Taylor-Green runs of D3Q',LATTICE,' on MI250X GPUs '// &
-           'with ROCm 6.3.4: split runs and changes of the process grid within one node (1 to 8 GCDs) and '// &
-           'between 1 GCD and 16 GCDs on two nodes (2x2x4); bitwise continuation of other runs is still '// &
-           'to be qualified (docs/RESTART.md, admission limits)'
+           'restart tests only for one-component Taylor-Green runs of D3Q',LATTICE,' on MI250X GPUs with ROCm '// &
+           '6.3.4, in single precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4; '// &
+           'compute tile Tp): split runs, odd checkpoints and changes of the process grid within one node (1 to '// &
+           '8 GCDs) and between 1 GCD and 16 GCDs on two nodes (2x2x4); bitwise continuation of other runs is '// &
+           'still to be qualified (docs/RESTART.md, admission limits)'
         endif
+      endif
+#elif defined(LBFAST_HIP_CPP)
+      if(ibits(bits,16,4)==2)then
+        write(6,'(a,i0,a)')'WARNING: restart: HIP for NVIDIA (backend code 2, a verification build) has '// &
+         'restart tests only for one-component Taylor-Green runs of D3Q',LATTICE,' on A30 GPUs within one '// &
+         'node, in single precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): '// &
+         'split runs, odd checkpoints, changes of the process grid and of the compute tile (S, Tp); bitwise '// &
+         'continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)'
       endif
 #else
       if(ibits(bits,16,4)==2)call q('the C++ HIP backend (backend code 2)')
 #endif
       ! the lattice. The restart tests of the second-order kernel (D3Q15, D3Q19, D3Q27 without
-      ! HIGHORDER, which needs LATTICE 27) are one-component single-precision Taylor-Green runs with
-      ! FUSED_MOMENTS (CUDA Fortran, the C++ CUDA backend and HIP for NVIDIA on A30 GPUs; the C++ HIP
-      ! backend on AMD GPUs, line above) and, for D3Q19, the 2-byte storage runs; the other restart
-      ! tests use D3Q27 with HIGHORDER. Until 2026-12 the line was 'LATTICE /= 27' (none for D3Q27
-      ! without HIGHORDER). A message only.
+      ! HIGHORDER, which needs LATTICE 27) are one-component Taylor-Green runs with FUSED_MOMENTS:
+      ! in single precision (CUDA Fortran, the C++ CUDA backend with the nvfortran and the gfortran
+      ! hosts and HIP for NVIDIA on A30 GPUs; the C++ HIP backend on AMD GPUs, line above), with
+      ! 8-byte arithmetic, PRC 8 with and without MIXEDPRC STRPRC 4 (the same backends and hosts, 2026-12:
+      ! pt_V3, pi_V3; on AMD lumi_fp64), and, for D3Q19, the 2-byte storage runs of CUDA Fortran; the
+      ! other restart tests use D3Q27 with HIGHORDER. Until 2026-12-16 the line named single precision
+      ! only, and until 2026-12-15 it was 'LATTICE /= 27' (none for D3Q27 without HIGHORDER). A message only.
 #ifndef HIGHORDER
       if(LATTICE==19)then
         write(6,'(a)')'WARNING: restart: D3Q19 (second order) has restart tests only for one-component '// &
-         'Taylor-Green runs with FUSED_MOMENTS in single precision and with 2-byte storage: bitwise '// &
-         'continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)'
+         'Taylor-Green runs with FUSED_MOMENTS in single precision, with 8-byte arithmetic (PRC 8, with and '// &
+         'without MIXEDPRC STRPRC 4) and with 2-byte storage: bitwise continuation of other runs is still to '// &
+         'be qualified (docs/RESTART.md, admission limits)'
       else
         write(6,'(a,i0,a)')'WARNING: restart: D3Q',LATTICE,' (second order) has restart tests only for '// &
-         'one-component Taylor-Green runs with FUSED_MOMENTS in single precision: bitwise continuation of '// &
-         'other runs is still to be qualified (docs/RESTART.md, admission limits)'
+         'one-component Taylor-Green runs with FUSED_MOMENTS in single precision and with 8-byte arithmetic '// &
+         '(PRC 8, with and without MIXEDPRC STRPRC 4): bitwise continuation of other runs is still to be '// &
+         'qualified (docs/RESTART.md, admission limits)'
       endif
 #endif
       if(strdb==2)call q('STRPRC 2')
-#ifdef LBFAST_CPP_BACKEND
-      ! EXPERIMENTAL (branch cpp-precision-tp): 8-byte arithmetic in the C++ backends, no qualified
-      ! restart test yet
-      if(db==8)call q('8-byte arithmetic (PRC 8) in the C++ backends (EXPERIMENTAL)')
-#endif
 #ifndef ASYNCMPI
       call q('a build without ASYNCMPI')
 #endif

@@ -347,46 +347,61 @@ prints `WARNING: restart: NAME has no restart test: bitwise continuation is stil
 path: split runs of an obstacle deck, 1 and 2 ranks; the node list holds no state and is rebuilt at
 start-up), bit 16 (backend code 1, the C++ CUDA backend: Taylor-Green D3Q19 single-precision split
 runs, 1 to 4 ranks on one node and 8 ranks on two nodes, and since 2026-12-15 D3Q15 and D3Q27
-split runs, section 7; the backend has no state of its own), and
-for backend code 2 (`hip_cpp`, line `the C++ HIP backend (backend code 2)` in a build for NVIDIA),
-`STRPRC 2`, a build without `ASYNCMPI` and `openbc = 1`. Two lines state a qualified extent instead
-of its absence (since 2026-12, after the AMD qualification of D3Q15 and D3Q27; until then a line
-`LATTICE /= 27` was printed for D3Q15 and D3Q19 and none for D3Q27 without `HIGHORDER`):
+split runs, since 2026-12-16 with 8-byte arithmetic, section 7; the backend has no state of its own), and
+for `STRPRC 2`, a build without `ASYNCMPI` and `openbc = 1`. Three lines state a qualified extent instead
+of its absence (since 2026-12, after the AMD qualifications of the lattices and of the precisions; until
+2026-12-15 a line `LATTICE /= 27` was printed for D3Q15 and D3Q19 and none for D3Q27 without `HIGHORDER`;
+until 2026-12-17 the lattice line named single precision only, a build of `hip_cpp` for NVIDIA printed
+`the C++ HIP backend (backend code 2) has no restart test: ...` and a C++ build with 8-byte arithmetic
+`8-byte arithmetic (PRC 8) in the C++ backends (EXPERIMENTAL) has no restart test: ...`):
 
 - **the lattice**, in every build of the second-order kernel (D3Q15, D3Q19, D3Q27 without
   `HIGHORDER`; `HIGHORDER` needs D3Q27): `WARNING: restart: D3Q15 (second order) has restart tests
-  only for one-component Taylor-Green runs with FUSED_MOMENTS in single precision: bitwise
-  continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)`, the same
-  for D3Q27, and for D3Q19 `... in single precision and with 2-byte storage: ...`. Those are the
-  restart tests of the second-order kernel in section 7 (CUDA Fortran, the C++ CUDA backend and HIP
-  for NVIDIA on A30 GPUs; the C++ HIP backend on AMD GPUs; the 2-byte storage runs with CUDA Fortran);
-  every other restart test of section 7 uses D3Q27 with `HIGHORDER`;
-- **the C++ HIP backend on AMD GPUs** (a build of `hip_cpp` for AMD, in place of the `hip_cpp` line),
-  with the extent qualified on MI250X GPUs with ROCm 6.3.4 (section 7) for the lattice of the build:
-  D3Q19 and D3Q27 `WARNING: restart: the C++ HIP backend on AMD GPUs (backend code 2) has restart
-  tests only for single-precision Taylor-Green runs of D3Q19 on MI250X GPUs with ROCm 6.3.4: split
-  runs and changes of the process grid within one node (1 to 8 GCDs) and between 1 GCD and 16 GCDs on
-  two nodes (2x2x4); bitwise continuation of other runs is still to be qualified (docs/RESTART.md,
-  admission limits)` (D3Q27 in its place); D3Q15 `... runs of D3Q15 on MI250X GPUs with ROCm 6.3.4:
-  split runs and changes of the process grid within one node (1 to 8 GCDs); bitwise continuation of
-  other runs, across nodes included, is still to be qualified (docs/RESTART.md, admission limits)`.
+  only for one-component Taylor-Green runs with FUSED_MOMENTS in single precision and with 8-byte
+  arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): bitwise continuation of other runs is still to
+  be qualified (docs/RESTART.md, admission limits)`, the same for D3Q27, and for D3Q19 `... in single
+  precision, with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4) and with 2-byte storage:
+  ...`. Those are the restart tests of the second-order kernel in section 7: in single precision and with
+  8-byte arithmetic, CUDA Fortran, the C++ CUDA backend with the nvfortran and with the gfortran host, and
+  HIP for NVIDIA, on A30 GPUs; the C++ HIP backend on AMD GPUs (next line); the 2-byte storage runs with
+  CUDA Fortran only (the C++ backends refuse `STRPRC 2`); every other restart test of section 7 uses D3Q27
+  with `HIGHORDER`;
+- **the C++ HIP backend on AMD GPUs** (a build of `hip_cpp` for AMD), with the extent qualified on MI250X
+  GPUs with ROCm 6.3.4 (section 7) for the lattice of the build: D3Q19 and D3Q27 `WARNING: restart: the C++
+  HIP backend on AMD GPUs (backend code 2) has restart tests only for one-component Taylor-Green runs of
+  D3Q19 on MI250X GPUs with ROCm 6.3.4, in single precision and with 8-byte arithmetic (PRC 8, with and
+  without MIXEDPRC STRPRC 4; compute tile Tp): split runs, odd checkpoints and changes of the process grid
+  within one node (1 to 8 GCDs) and between 1 GCD and 16 GCDs on two nodes (2x2x4); bitwise continuation of
+  other runs is still to be qualified (docs/RESTART.md, admission limits)` (D3Q27 in its place); D3Q15 `...
+  runs of D3Q15 ... (compute tile Tp): split runs, odd checkpoints and changes of the process grid within
+  one node (1 to 8 GCDs); bitwise continuation of other runs, across nodes included, is still to be
+  qualified (docs/RESTART.md, admission limits)`;
+- **HIP for NVIDIA** (a build of `hip_cpp` for NVIDIA, a verification build): `WARNING: restart: HIP for
+  NVIDIA (backend code 2, a verification build) has restart tests only for one-component Taylor-Green runs
+  of D3QL on A30 GPUs within one node, in single precision and with 8-byte arithmetic (PRC 8, with and
+  without MIXEDPRC STRPRC 4): split runs, odd checkpoints, changes of the process grid and of the compute
+  tile (S, Tp); bitwise continuation of other runs is still to be qualified (docs/RESTART.md, admission
+  limits)`, L the lattice of the build.
+
+The lines name what was verified with each backend; the host compiler is not named, because the restart
+tests passed with both hosts of the C++ CUDA backend in the same extent (section 7). Scaling (strong and
+weak) is not a restart matter and was not run with 8-byte arithmetic ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md),
+Precisions and compute geometries).
 
 These lines are messages only: they change no check and no decision of the reader. In particular an
 exact continuation across backends or platforms stays refused (X4c), and a warm start
 (`lrestart_exact = .false.`) stays the way to continue such a file.
 
-EXPERIMENTAL (branch `cpp-precision-tp`, not in `development`): a C++ build with 8-byte arithmetic
-(`PRC 8`, with or without `MIXEDPRC` `STRPRC 4`) also prints `WARNING: restart: 8-byte arithmetic
-(PRC 8) in the C++ backends (EXPERIMENTAL) has no restart test: ...`. The compute geometry of the
-fused kernel (`LBFAST_FUSED_TILE`, S or Tp) is not recorded in the file; S and Tp give byte-identical
-results in every case measured on NVIDIA, so a continuation across them is exact there
-([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Precisions and compute geometries).
+The compute geometry of the fused kernel of the C++ backends (`LBFAST_FUSED_TILE`, S or Tp, EXPERIMENTAL)
+is not recorded in the file; S and Tp give byte-identical results in every case measured, so a continuation
+across them is exact there ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Precisions and compute geometries).
 
 The qualification runs are listed in section 7. Not covered by a run: `STRPRC 2` beyond the
 Taylor-Green split runs (instrumented and plain; on more than one rank only after the correction of
 the 2-byte halo transport of 2026-12, in `development` and in `v1.2.1`, see section 7), builds without
 `ASYNCMPI`, D3Q19, D3Q15 and D3Q27 without `HIGHORDER` beyond the single-precision Taylor-Green runs of
-section 7 (and the 2-byte storage runs of D3Q19), D3Q15 restarts across nodes on AMD GPUs,
+section 7 (single precision and 8-byte arithmetic; the 2-byte storage runs of D3Q19), D3Q15 restarts
+across nodes on AMD GPUs,
 `BCPHIFLUX` (inflow saved as scalar 2; compiled), `BOUNCE_BACK`, `REPULSIVE_FLUX`, `MONOD`,
 `BUOYANCY_FORCING`, `IMPOSED_PRESSURE_GRADIENT`, `WETTABILITY` (no state of their own
 by reading; `REPULSIVE_FLUX` compiled), `SMAGORINSKI` beyond Taylor-Green (no state
