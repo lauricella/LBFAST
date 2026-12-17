@@ -2881,6 +2881,21 @@ contains
          'qualified (docs/RESTART.md, admission limits)'
       endif
 #endif
+      ! EXPERIMENTAL (branch cpp-highorder): the high-order D3Q27 kernel in the C++ backends (HIGHORDER, bit
+      ! 11, is qualified for CUDA Fortran). Restart tests on A30 GPUs within one node (2026-12-17, jobs ho_V3
+      ! 1374215 and ho_V2 1374214): cuda_cpp with the nvfortran and the gfortran hosts and HIP for NVIDIA,
+      ! single precision and 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): split runs, odd
+      ! checkpoints and changes of the process grid within the layouts S19 and Tp grouped, and between S19
+      ! and T19. The resident and the grouped layouts of the shared buffer round differently with fused
+      ! multiply-add and the file does not record the layout; nothing on AMD GPUs. A message only.
+#if defined(HIGHORDER) && defined(LBFAST_CPP_BACKEND)
+      write(6,'(a)')'WARNING: restart: the high-order D3Q27 kernel in the C++ backends (EXPERIMENTAL) has '// &
+       'restart tests only for one-component Taylor-Green runs on A30 GPUs within one node, in single '// &
+       'precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): split runs, odd '// &
+       'checkpoints and changes of the process grid with one layout of the shared buffer '// &
+       '(LBFAST_FUSED_HO_SLOTS), and changes of the compute tile with 19 slots; bitwise continuation of '// &
+       'other runs, on AMD GPUs included, is still to be qualified (docs/RESTART.md, admission limits)'
+#endif
       if(strdb==2)call q('STRPRC 2')
 #ifndef ASYNCMPI
       call q('a build without ASYNCMPI')

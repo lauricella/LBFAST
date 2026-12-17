@@ -80,8 +80,10 @@ module backend_interface
    ! Version of the C interface this host is built for (C: LBFAST_ABI_VERSION); compared with the
    ! backend's by lbfast_backend_precision and passed in lbfast_ctx_desc%abi_version
    integer(c_int), parameter :: lbfast_abi_version=2
-   ! compute geometries of the fused kernel (backends/lbfast_backend.h: LBFAST_FUSED_S, LBFAST_FUSED_TP)
+   ! compute geometries of the fused kernel (backends/lbfast_backend.h: LBFAST_FUSED_S, LBFAST_FUSED_TP; with
+   ! HIGHORDER also the grouped buffer of the high-order kernel, LBFAST_FUSED_S_GROUPED, LBFAST_FUSED_TP_GROUPED)
    integer(c_int), parameter :: lbfast_fused_s=0,lbfast_fused_tp=1
+   integer(c_int), parameter :: lbfast_fused_s_grouped=2,lbfast_fused_tp_grouped=3
 
    ! Descriptor of a backend context (C: lbfast_ctx_desc); struct_bytes = c_sizeof(desc)
    type, bind(C) :: lbfast_ctx_desc

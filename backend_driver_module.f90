@@ -36,7 +36,8 @@ module backend_driver
    ! Fortran code but in the interface probe.
    use backend_interface, only: lbfast_cpp_name,lbfast_cpp_label,lbfast_cpp_runtime, &
     lbfast_backend_versions,lbfast_fused_lb_setup,lbfast_fused_lb_default_variant,lbfast_fused_lb_geometry, &
-    lbfast_fused_lb_device_shared_limit,lbfast_fused_s,lbfast_fused_tp, &
+    lbfast_fused_lb_device_shared_limit,lbfast_fused_s,lbfast_fused_tp,lbfast_fused_s_grouped, &
+    lbfast_fused_tp_grouped, &
     lbfast_fused_lb_last_pointers,lbfast_fused_lb_last_scalars,lbfast_fused_lb_step, &
     lbfast_backend_status_text,lbfast_ctx_synchronize,lbfast_field_info,lbfast_field_device_address, &
     lbfast_field_probe_read,lbfast_field_probe_write,lbfast_field_hfields_flip,lbfast_field_hfields_flop, &
@@ -238,7 +239,8 @@ contains
       integer(c_int) :: istat,ierr_cpp,cver,rver,ierr_text
       integer(c_intptr_t), save :: probe_addr(4)
       real(c_double) :: scalars(4)
-      integer(c_int) :: nbytes_be,ivar,ctz,nthr,nlimit
+      integer(c_int) :: nbytes_be,ivar,ctz,nthr,nlimit,idef,ilay
+      integer :: nslots
       logical, save :: lfirst_launch=.true.
       character(len=400) :: cpp_text
 
@@ -254,17 +256,31 @@ contains
         if(pbc_x /= 1 .or. pbc_y /= 1 .or. pbc_z /= 1)call doerror(6,'LBFAST_BACKEND='//lbfast_cpp_name//' is '// &
          'verified only on fully periodic domains (pbc_x = pbc_y = pbc_z = 1); use the default backend')
         ! the compute geometry (EXPERIMENTAL): LBFAST_FUSED_TILE unset or empty gives the default of
-        ! the build and platform, 8x8x8 the variant S, 8x8x4 the variant Tp; the same on every rank
+        ! the build and platform, 8x8x8 the variant S, 8x8x4 the variant Tp; the same on every rank.
+        ! HIGHORDER (EXPERIMENTAL, branch cpp-highorder): LBFAST_FUSED_HO_SLOTS unset or empty gives the
+        ! layout of the default variant, 19 every slot of the high-order kernel resident (the layout of
+        ! CUDA Fortran), 10 the grouped buffer of ten slots; the variant code is the compute tile (0 S,
+        ! 1 Tp) plus 2 for the grouped buffer
+        istat = lbfast_fused_lb_default_variant(idef)
         ivar = fused_variant_from_env()
-        if(ivar < 0)istat = lbfast_fused_lb_default_variant(ivar)
+        if(ivar < 0)ivar = mod(idef,2)
+        ilay = fused_ho_layout_from_env()
+        if(ilay < 0)ilay = idef/2
+        ivar = ivar+2*ilay
         istat = lbfast_fused_lb_geometry(ivar,ctz,nthr,nbytes_be)
         if(istat /= 0)call doerror(6,'ERROR: unknown compute geometry of the fused kernel')
         ! the shared memory of the kernel as the backend computes it (its arithmetic kind) must be the
-        ! one of this host (db) for the same compute tile
-        nbytesf=10*(TILE_DIMx+2)*(TILE_DIMy+2)*(ctz+2)*db
+        ! one of this host (db) for the same compute tile: ten coefficients per node at second order;
+        ! at high order 19 with every slot resident, 10 with the grouped buffer
+#if defined(HIGHORDER) && (LATTICE == 27)
+        nslots=merge(10,19,ilay==1)
+#else
+        nslots=10
+#endif
+        nbytesf=nslots*(TILE_DIMx+2)*(TILE_DIMy+2)*(ctz+2)*db
         if(nbytes_be /= nbytesf)then
-          write(cpp_text,'(a,i0,a,i0,a)')'ERROR: the fused kernel of the backend needs ',nbytes_be, &
-           ' bytes of shared memory per block, this host computes ',nbytesf,' (10 coefficients in kind db)'
+          write(cpp_text,'(a,i0,a,i0,a,i0,a)')'ERROR: the fused kernel of the backend needs ',nbytes_be, &
+           ' bytes of shared memory per block, this host computes ',nbytesf,' (',nslots,' coefficients in kind db)'
           call doerror(6,trim(cpp_text))
         endif
         ! no fallback to another geometry or precision: a kernel that does not fit stops the run
@@ -283,6 +299,15 @@ contains
            trim(fused_variant_name(ivar)),' (compute tile 8 x 8 x ',ctz,' in the 8 x 8 x 8 storage tiles, ', &
            nthr,' threads, ',nbytes_be,' bytes of shared memory per block; arithmetic ',db, &
            '-byte reals, storage ',strdb,'-byte reals)'
+#if defined(HIGHORDER) && (LATTICE == 27)
+          if(ilay==1)then
+            write(6,'(2a)')lbfast_cpp_label,': high-order D3Q27 kernel (EXPERIMENTAL): grouped buffer of 10 '// &
+             'slots, the coefficients of orders three to six in two groups'
+          else
+            write(6,'(2a)')lbfast_cpp_label,': high-order D3Q27 kernel (EXPERIMENTAL): 19 slots resident (the '// &
+             'layout of CUDA Fortran)'
+          endif
+#endif
           call flush(6)
         endif
         lfused_set=.true.
@@ -362,6 +387,51 @@ contains
       end select
    end function fused_variant_from_env
 
+   ! The layout of the high-order kernel asked by LBFAST_FUSED_HO_SLOTS (EXPERIMENTAL, HIGHORDER builds): -1 when
+   ! the variable is not set or empty (the layout of the default variant), 0 for 19 (every slot resident), 1 for
+   ! 10 (the grouped buffer); any other value, values that differ between ranks, or the variable set in a build
+   ! of the second-order kernel stop the run.
+   function fused_ho_layout_from_env() result(ilay)
+      integer(c_int) :: ilay
+      character(len=32) :: val
+      integer :: length,status,code(1),cmin(1),cmax(1),ierr
+      call get_environment_variable('LBFAST_FUSED_HO_SLOTS',val,length,status)
+      if(status==1 .or. (status==0 .and. length==0))then
+        code(1)=1
+#if defined(HIGHORDER) && (LATTICE == 27)
+      elseif(status==0 .and. trim(val)=='19')then
+        code(1)=2
+      elseif(status==0 .and. trim(val)=='10')then
+        code(1)=3
+#endif
+      else
+        code(1)=0
+      endif
+#ifdef MPI
+      call MPI_Allreduce(code,cmin,1,MPI_INTEGER,MPI_MIN,MPI_COMM_WORLD,ierr)
+      call MPI_Allreduce(code,cmax,1,MPI_INTEGER,MPI_MAX,MPI_COMM_WORLD,ierr)
+#else
+      cmin=code
+      cmax=code
+#endif
+#if defined(HIGHORDER) && (LATTICE == 27)
+      if(cmin(1)<=0)call doerror(6,'ERROR: invalid value of LBFAST_FUSED_HO_SLOTS on at least one rank '// &
+       '(accepted: 19 or 10; unset for the default)')
+#else
+      if(cmin(1)<=0)call doerror(6,'ERROR: LBFAST_FUSED_HO_SLOTS is set, but this build has the second-order '// &
+       'kernel (the variable selects the layout of the HIGHORDER kernel)')
+#endif
+      if(cmin(1)/=cmax(1))call doerror(6,'ERROR: LBFAST_FUSED_HO_SLOTS differs between ranks')
+      select case(cmin(1))
+      case(2)
+        ilay=0
+      case(3)
+        ilay=1
+      case default
+        ilay=-1
+      end select
+   end function fused_ho_layout_from_env
+
    function fused_variant_name(ivar) result(name)
       integer(c_int), intent(in) :: ivar
       character(len=16) :: name
@@ -369,6 +439,10 @@ contains
         name='S'
       elseif(ivar==lbfast_fused_tp)then
         name='Tp'
+      elseif(ivar==lbfast_fused_s_grouped)then
+        name='S grouped'
+      elseif(ivar==lbfast_fused_tp_grouped)then
+        name='Tp grouped'
       else
         name='unknown'
       endif

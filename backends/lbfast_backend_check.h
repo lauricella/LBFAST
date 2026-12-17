@@ -3,8 +3,8 @@
    The C++ backend is selected at build time with LBFAST_BACKEND=cuda_cpp (Makefile and CMake),
    which defines LBFAST_CUDA_CPP for every source. It replaces only the CUDA Fortran kernel
    fused_LB_kernel, and only for the configurations it has been verified on
-   (docs/CUDA_CPP_BACKEND.md): D3Q15, D3Q19 or D3Q27 with the second-order kernel (not HIGHORDER,
-   the high-order D3Q27 kernel, which has its own guard), single precision without MIXEDPRC,
+   (docs/CUDA_CPP_BACKEND.md): D3Q15, D3Q19 or D3Q27 with the second-order kernel (and, EXPERIMENTAL on the
+   branch cpp-highorder, D3Q27 with HIGHORDER, the high-order kernel), single precision without MIXEDPRC,
    single-component flow without internal obstacles (FUSED_MOMENTS), no BOUNCE_BACK and no
    SMAGORINSKI, 8 x 8 x 8 tiles. Any other configuration stops the build with one of the messages
    below. This file is included after defines.h by the sources of backends/cuda/ and by
@@ -14,8 +14,10 @@
 #if LATTICE != 15 && LATTICE != 19 && LATTICE != 27
 #error "LBFAST_BACKEND=cuda_cpp supports only LATTICE 15, 19 or 27 (D3Q15, D3Q19, D3Q27); build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
-#ifdef HIGHORDER
-#error "LBFAST_BACKEND=cuda_cpp does not support HIGHORDER (the high-order D3Q27 kernel) so far, only the second-order kernel of D3Q15, D3Q19 and D3Q27; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+/* HIGHORDER (the high-order D3Q27 kernel): EXPERIMENTAL (branch cpp-highorder), only with LATTICE 27 (vars_module.f90
+   stops any other lattice) and in the scope of the second-order kernel below */
+#if defined(HIGHORDER) && LATTICE != 27
+#error "LBFAST_BACKEND=cuda_cpp supports HIGHORDER only with LATTICE 27 (the high-order D3Q27 kernel)."
 #endif
 /* precisions: single precision (PRC 4 without MIXEDPRC, qualified) and, EXPERIMENTAL (branch cpp-precision-tp,
    not qualified), double precision (PRC 8 without MIXEDPRC) and mixed precision with 8-byte arithmetic and
@@ -40,8 +42,10 @@
 #if LATTICE != 15 && LATTICE != 19 && LATTICE != 27
 #error "LBFAST_BACKEND=hip_cpp supports only LATTICE 15, 19 or 27 (D3Q15, D3Q19, D3Q27); build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
-#ifdef HIGHORDER
-#error "LBFAST_BACKEND=hip_cpp does not support HIGHORDER (the high-order D3Q27 kernel) so far, only the second-order kernel of D3Q15, D3Q19 and D3Q27; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
+/* HIGHORDER (the high-order D3Q27 kernel): EXPERIMENTAL (branch cpp-highorder), only with LATTICE 27 (vars_module.f90
+   stops any other lattice) and in the scope of the second-order kernel below */
+#if defined(HIGHORDER) && LATTICE != 27
+#error "LBFAST_BACKEND=hip_cpp supports HIGHORDER only with LATTICE 27 (the high-order D3Q27 kernel)."
 #endif
 /* precisions: as for cuda_cpp (double precision EXPERIMENTAL; on AMD the default compute geometry with 8-byte
    arithmetic is Tp, the only one whose shared buffer fits the 64 KiB of LDS of a workgroup) */

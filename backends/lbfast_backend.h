@@ -120,15 +120,24 @@ int lbfast_device_driver_mapped(int *mapped);
    the two halves consecutive in the block order (blockIdx.x), 256 threads, 10 x 10 x 6 nodes. */
 #define LBFAST_FUSED_S 0
 #define LBFAST_FUSED_TP 1
+/* High order (HIGHORDER, D3Q27; EXPERIMENTAL, branch cpp-highorder): LBFAST_FUSED_S and LBFAST_FUSED_TP keep every
+   slot of the high-order kernel resident (19 coefficients per node, the layout of CUDA Fortran);
+   LBFAST_FUSED_S_GROUPED and LBFAST_FUSED_TP_GROUPED use a buffer of ten slots, the nine values of the high-order
+   coefficients of a node in registers and the seventeen coefficients of orders three to six gathered in two groups.
+   The grouped codes are invalid in a build of the second-order kernel. */
+#define LBFAST_FUSED_S_GROUPED 2
+#define LBFAST_FUSED_TP_GROUPED 3
 
 /* The default variant of this build: LBFAST_FUSED_S in single precision; with 8-byte arithmetic
-   LBFAST_FUSED_S on NVIDIA and LBFAST_FUSED_TP on AMD. The host may choose another one. */
+   LBFAST_FUSED_S on NVIDIA and LBFAST_FUSED_TP on AMD. High order: LBFAST_FUSED_S on NVIDIA; on AMD
+   LBFAST_FUSED_TP in single precision and LBFAST_FUSED_TP_GROUPED with 8-byte arithmetic. The host may choose
+   another one. */
 int lbfast_fused_lb_default_variant(int *variant);
 
 /* Compute extent along z (8 or 4), threads per block and dynamic shared memory in bytes of a variant: the
    ten post-collision coefficients of the compute tile and its halo in the arithmetic type,
-   10 x 10 x 10 x (compute_tz + 2) x real_bytes. The host checks its own value against it. Invalid value for
-   an unknown code. */
+   10 x 10 x 10 x (compute_tz + 2) x real_bytes (high order: 19 slots instead of 10 with every slot resident, 10
+   with the grouped buffer). The host checks its own value against it. Invalid value for an unknown code. */
 int lbfast_fused_lb_geometry(int variant, int *compute_tz, int *threads, int *nbytes_shared);
 
 /* The largest dynamic shared memory per block of the current device (CUDA: the opt-in limit; HIP on AMD:
