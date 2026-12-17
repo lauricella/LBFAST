@@ -2885,8 +2885,8 @@ contains
       endif
 #endif
       ! EXPERIMENTAL (branch cpp-highorder): the high-order D3Q27 kernel in the C++ backends (HIGHORDER, bit
-      ! 11, is qualified for CUDA Fortran). Restart tests on A30 GPUs within one node (2026-12-17, jobs ho_V3
-      ! 1374215 and ho_V2 1374214): cuda_cpp with the nvfortran and the gfortran hosts and HIP for NVIDIA,
+      ! 11, is qualified for CUDA Fortran). Restart tests on A30 GPUs within one node (2026-12-17, jobs ho_V2
+      ! 1374214, ho_V3 1374215, ho_F1 1374234): cuda_cpp with the nvfortran and the gfortran hosts and HIP for NVIDIA,
       ! single precision and 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): split runs, odd
       ! checkpoints and changes of the process grid within the layouts S19 and Tp grouped, and between S19
       ! and T19. The resident and the grouped layouts of the shared buffer round differently with fused

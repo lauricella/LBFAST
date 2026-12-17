@@ -232,8 +232,9 @@ contains
       ! identifiers of the input and output buffers of the moments in the backend context
       ! (lbfast_field_hfields_flip, lbfast_field_hfields_flop)
       integer(c_int), intent(in) :: hfields_in,hfields_out
-      ! the ten post-collision Hermite coefficients of the compute tile and its halo in dynamic
-      ! shared memory; nbytesf is in bytes, the kind db being the size of a real of the arithmetic
+      ! the post-collision Hermite coefficients of the compute tile and its halo in dynamic shared
+      ! memory (ten per node; at high order 19 with every slot resident, 10 with the grouped buffer);
+      ! nbytesf is in bytes, the kind db being the size of a real of the arithmetic
       integer :: nbytesf
       logical, save :: lfused_set=.false.
       integer(c_int) :: istat,ierr_cpp,cver,rver,ierr_text

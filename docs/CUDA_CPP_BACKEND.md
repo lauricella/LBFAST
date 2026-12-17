@@ -1834,7 +1834,7 @@ integration, instruction for instruction.
 | precisions | FP32 (S and Tp), FP64, mixed 8/4 |
 | NVIDIA | A30 (sm_80), nvcc 12.3: `cuda_cpp` with the nvfortran 24.3 host (HPC-X) and with the gfortran 12.2.1 host (Open MPI 4.1.6); HIP for NVIDIA (nvcc 12.9 with the HIP 7.2.4 headers) as a verification build; one node, up to 8 ranks on 2 to 4 GPUs |
 | AMD | MI250X GCDs (gfx90a), ROCm 6.3.4, PrgEnv-gnu 8.6.0 (GNU Fortran 14.3.0), Cray MPICH 8.1.32 with GPU-aware MPI (GTL), LUMI-G; Tp with 8-byte arithmetic (S refused: 80,000 B > 64 KiB of LDS); up to 16 GCDs on two nodes (2x2x4) for D3Q19 and D3Q27, D3Q15 within one node |
-| not qualified | scaling (strong and weak) in FP64 and mixed, which was not run; more than two nodes; ROCm other than 6.3.4; other cases than Taylor-Green and the uniform flow; `STRPRC 2`, `HIGHORDER`, two components, walls, open faces and obstacles in the C++ backends (refused at build or at start-up) |
+| not qualified | scaling (strong and weak) in FP64 and mixed, which was not run; more than two nodes; ROCm other than 6.3.4; other cases than Taylor-Green and the uniform flow; `STRPRC 2`, `HIGHORDER`, two components, walls, open faces and obstacles in the C++ backends (refused at build or at start-up; `HIGHORDER` EXPERIMENTAL on the branch `cpp-highorder`, [High order](#high-order-experimental-branch-cpp-highorder)) |
 
 | | content |
 |---|---|
@@ -1994,9 +1994,11 @@ anything over the two layouts above: in FP32 the resident 19 already fits AMD wi
 
 `LBFAST_FUSED_TILE` (S or Tp, as at second order) and `LBFAST_FUSED_HO_SLOTS` (`19`: every slot resident, the layout of
 CUDA Fortran; `10`: the grouped buffer), the same on every rank; unset, the default of the build and platform: on NVIDIA
-S with 19 slots in every precision; on AMD Tp with 19 slots in FP32 and Tp grouped with 8-byte arithmetic (the only
-layouts whose shared memory fits the 64 KiB of LDS of a workgroup). A layout whose shared memory exceeds the limit of
-the device stops the run (exit 6) with the message of the second order; there is no fallback. `LBFAST_FUSED_HO_SLOTS` in a
+S with 19 slots in every precision; on AMD Tp with 19 slots in FP32 and Tp grouped with 8-byte arithmetic (with
+8-byte arithmetic Tp grouped is the only layout whose shared memory fits the 64 KiB of LDS of a workgroup; in FP32 T19,
+Sg and Tg fit, S19 does not). A layout whose shared memory exceeds the limit of the device stops the run (exit 6) with
+the message of the second order, which in a `HIGHORDER` build also names `LBFAST_FUSED_HO_SLOTS=10`; there is no
+fallback. `LBFAST_FUSED_HO_SLOTS` in a
 build of the second-order kernel, an invalid value, or values that differ between ranks stop the run. Rank 0 prints the
 compute tile, the threads, the bytes of shared memory and the layout. The variant codes of the C interface:
 `LBFAST_FUSED_S`, `LBFAST_FUSED_TP` (19 slots in a `HIGHORDER` build), `LBFAST_FUSED_S_GROUPED`, `LBFAST_FUSED_TP_GROUPED`
@@ -2029,7 +2031,7 @@ for NVIDIA, CUDA Fortran (the reference, with and without fused multiply-add), t
 | restart admission line | a `HIGHORDER` build of a C++ backend prints, at an accepted load, `the high-order D3Q27 kernel in the C++ backends (EXPERIMENTAL) has restart tests only for one-component Taylor-Green runs on A30 GPUs within one node, in single precision and with 8-byte arithmetic (...): split runs, odd checkpoints and changes of the process grid with one layout of the shared buffer (LBFAST_FUSED_HO_SLOTS), and changes of the compute tile with 19 slots; ...` (and not the lines of the second-order kernel) |
 | performance (complete solver, Taylor-Green `256^3`, one A30, paired) | `cuda_cpp` S19 against CUDA Fortran: step -1.5 % (FP32), -1.3 % (FP64), -1.6 % (mixed), fused kernel within 0.1-0.8 %; FP32 12.6 ms per step (1.33 GLUPS), FP64 24.4 ms (0.69), mixed 23.3 ms (0.72); T19 -2.2 % in FP32, +9 % with 8-byte arithmetic (Tp halves the occupancy); Sg +7.6 % in FP32, +1-1.5 % with 8-byte arithmetic; the high order costs 2.1 to 2.6 times the second order: the same DRAM traffic, 2.7 times the instructions (Nsight Compute) |
 | resources (nvcc 12.3, sm_80) | registers of the high-order kernel: FP32 S19 54, T19 56, Sg 72, Tg 95; FP64 and mixed S19 94, T19 96, Sg 128 with 32 B of spill, Tg 155; no other spill (CUDA Fortran: 55 and 92) |
-| resources (gfx90a, ROCm 7.2.4, compile only) | FP32 T19 252 VGPRs, no scratch; FP32 Tg 256 VGPRs + 162 AGPRs, no scratch; **FP64 and mixed Tg 256 VGPRs + 256 AGPRs and 2,180 B per lane of scratch (614 VGPRs spilled)**: after the barrier that follows the second-order gather the compiler loads all 176 values of that gather at once; scheduling barriers, occupancy targets, volatile reads and other splits (7 + 10: 1,272 B) do not remove it. The kernel is correct; its cost on AMD, and the resources with ROCm 6.3.4, are not measured |
+| resources (gfx90a, ROCm 7.2.4, compile only) | FP32 T19 252 VGPRs, no scratch; FP32 Tg 256 VGPRs + 162 AGPRs, no scratch; **FP64 and mixed Tg 256 VGPRs + 256 AGPRs and 2,180 B per lane of scratch (614 VGPRs spilled)**. Cause (study of 2026-12-18, notes repository, `highorder_2026-12/`): the optimizer moves the arithmetic of the gathers, whose results are used only by the final stores, past the barriers that follow them, while the reads of shared memory must stay before those barriers; every value read by the second-order gather and by the first high-order group then stays live across the later phases (in the optimized IR the two gather regions hold their 171 and 177 reads and no floating-point operation). Scheduling barriers, occupancy targets, volatile reads and other splits (7 + 10: 1,272 B) do not remove it; an empty asm on the accumulators before each barrier does (FP64 Tg 193 VGPRs, no scratch; the same floating-point operations, compared on the instruction-selection dataflow; the SASS on NVIDIA unchanged): a prototype outside this branch, not validated on an AMD GPU. FP32 T19 is affected in the same way without scratch. The kernel is correct; its cost on AMD, and the resources with ROCm 6.3.4, are not measured |
 
 ### Generator
 
@@ -2044,10 +2046,17 @@ the preprocessed module and its SASS identical) and in C (`backends/common/fused
 Fortran `x**TWO` is a product in the SASS of nvfortran (no call, no MUFU); the C writes `(x*x)`. The second-order
 stages are unchanged.
 
-Not verified: anything on an AMD GPU (a LUMI package is proposed in the notes repository, `highorder_2026-12/lumi_ho/`,
-not authorized), more than one node, other cases than Taylor-Green and the uniform flow, a restart across the resident
-and the grouped layouts with fused multiply-add (they round differently and the file does not record the layout),
-`STRPRC 2`, bounce-back.
+Not verified: anything on an AMD GPU (a LUMI package is prepared in the notes repository, `highorder_2026-12/lumi_ho/`,
+not authorized), more than one node, other cases than Taylor-Green and the uniform flow, `STRPRC 2`, bounce-back.
+
+Restart across layouts (a limit, not a defect): the file does not record the layout of the shared buffer
+(`LBFAST_FUSED_HO_SLOTS`) nor the compute tile, so a continuation that changes them is admitted as exact. It is bitwise
+between S19 and T19, and between the resident and the grouped layouts in mixed precision and without fused
+multiply-add; with fused multiply-add in FP32 and FP64 the resident and the grouped layouts round differently, so such a
+continuation is a valid state of the same physics but not the bitwise continuation it is admitted as. Keep
+`LBFAST_FUSED_HO_SLOTS` the same in every leg of a chain. Recording the layout in the file, or making the layouts
+bitwise equivalent, is a decision still to be taken; the format is unchanged on this branch ([`RESTART.md`](RESTART.md)
+section 6).
 
 ## Limitations
 

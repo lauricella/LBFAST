@@ -182,7 +182,8 @@ module backend_interface
 
       ! ------------------------------------------------------------- fused kernel
 
-      ! the compute geometry (variant: lbfast_fused_s, lbfast_fused_tp) of the following launches and
+      ! the compute geometry (variant: lbfast_fused_s, lbfast_fused_tp; in a HIGHORDER build also
+      ! lbfast_fused_s_grouped, lbfast_fused_tp_grouped) of the following launches and
       ! its dynamic shared memory
       function lbfast_fused_lb_setup(variant,nbytes_shared) bind(C,name='lbfast_fused_lb_setup') result(ierr)
          import :: c_int

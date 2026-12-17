@@ -154,15 +154,16 @@ int lbfast_fused_lb_setup(int variant, int nbytes_shared);
    descriptors (lbfast_ctx_desc.abi_version). Version 2 (2026-12): scalars of the step and of the outputs as
    double, fields and probe values as untyped pointers with their element size, the kinds of the backend
    queried at run time, the shared memory of the fused kernel given by the backend for the compute geometry
-   chosen by the host (variants S and Tp, lbfast_fused_lb_geometry). */
+   chosen by the host (variants S and Tp, lbfast_fused_lb_geometry; in a HIGHORDER build, EXPERIMENTAL, also the
+   grouped codes LBFAST_FUSED_S_GROUPED and LBFAST_FUSED_TP_GROUPED, the version unchanged). */
 #define LBFAST_ABI_VERSION 2
 
 /* The kinds of the build (backends/common/lbfast_precision.h): bytes of a real of the arithmetic and of a
    stored real, and LBFAST_ABI_VERSION. The host compares them with its own kinds (db, strdb) at start-up. */
 int lbfast_backend_precision(int *real_bytes, int *store_bytes, int *abi_version);
 
-/* Launches the second-order fused collide-and-stream kernel (fused_LB_kernel of
-   lb_cuda_fused_module.f90, D3Q15, D3Q19 or D3Q27 as LATTICE selects, FUSED_MOMENTS) on the grid
+/* Launches the fused collide-and-stream kernel (fused_LB_kernel of lb_cuda_fused_module.f90, D3Q15, D3Q19
+   or D3Q27 as LATTICE selects, FUSED_MOMENTS; in a HIGHORDER build, EXPERIMENTAL, fused_LB_kernel_h) on the grid
    (gridx,gridy,gridz) of blocks (blockx,blocky,blockz), with the variant chosen by lbfast_fused_lb_setup,
    which must be one block of TILE_DIMx x TILE_DIMy x compute_tz threads per compute tile, the
    TILE_DIMz / compute_tz compute tiles of an interior storage tile consecutive in x (gridx =
