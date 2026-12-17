@@ -2831,7 +2831,10 @@ contains
       ! build, decision H5) the same kinds of runs on A30 GPUs within one node, in the three precisions and
       ! with both compute tiles (the lattice rounds of 2026-12-15 and 2026-12-16, pi_V3 of 2026-12-17). A
       ! message only: the backend code and the platform are checked by restart_check_file (X4c).
-#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+#if defined(LBFAST_HIP_CPP) && defined(HIGHORDER)
+      ! the high-order kernel of hip_cpp (EXPERIMENTAL): the restart tests above are of the second-order kernel;
+      ! the line of the high order below states its own (A30 only)
+#elif defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
       if(ibits(bits,16,4)==2)then
         if(LATTICE==15)then
           write(6,'(a)')'WARNING: restart: the C++ HIP backend on AMD GPUs (backend code 2) has restart '// &
