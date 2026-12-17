@@ -36,7 +36,7 @@ LBFAST_F_SOURCES = vars_module.f90 backend_interface_module.f90 \
 
 # Headers included by the sources (defines.h also by nvml_wrapper.c): every
 # Fortran object, and the NVML wrapper, is rebuilt when one of them changes.
-LBFAST_HEADERS = defines.h fused2_stages.h fusedh_stages.h \
+LBFAST_HEADERS = defines.h fused2_stages.h fusedh_stages.h fusedh_coef.h \
 	backends/lbfast_backend_check.h
 
 # C++ GPU backend (docs/CUDA_CPP_BACKEND.md), built only with
@@ -52,6 +52,7 @@ LBFAST_CUDA_CPP_SOURCES = backends/cuda/lbfast_fused_cuda.cu \
 LBFAST_CUDA_CPP_HEADERS = backends/lbfast_backend.h \
 	backends/common/lbfast_gpu_runtime.h \
 	backends/common/fused2_stages_c.h \
+	backends/common/fusedh_stages_c.h backends/common/fusedh_coef_c.h \
 	backends/common/lattice_weights_c.h \
 	backends/common/lbfast_halo_kernels.h \
 	backends/common/lbfast_halo_desc_check.h \
