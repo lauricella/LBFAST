@@ -286,9 +286,18 @@ contains
         ! no fallback to another geometry or precision: a kernel that does not fit stops the run
         istat = lbfast_fused_lb_device_shared_limit(nlimit)
         if(istat /= 0 .or. nbytes_be > nlimit)then
+#if defined(HIGHORDER) && (LATTICE == 27)
+          ! high order: the layout of the shared buffer changes the bytes too (AMD: LBFAST_FUSED_HO_SLOTS=10 with
+          ! 8-byte arithmetic, the tile Tp with S refused)
+          write(cpp_text,'(3a,i0,a,i0,a)')'ERROR: the fused kernel ',trim(fused_variant_name(ivar)), &
+           ' needs ',nbytes_be,' bytes of shared memory per block, this GPU provides ',nlimit, &
+           ': choose another compute geometry with LBFAST_FUSED_TILE or the grouped buffer with '// &
+           'LBFAST_FUSED_HO_SLOTS=10 (docs/CUDA_CPP_BACKEND.md)'
+#else
           write(cpp_text,'(3a,i0,a,i0,a)')'ERROR: the fused kernel ',trim(fused_variant_name(ivar)), &
            ' needs ',nbytes_be,' bytes of shared memory per block, this GPU provides ',nlimit, &
            ': choose another compute geometry with LBFAST_FUSED_TILE (docs/CUDA_CPP_BACKEND.md)'
+#endif
           call doerror(6,trim(cpp_text))
         endif
         istat = lbfast_fused_lb_setup(ivar,nbytes_be)
