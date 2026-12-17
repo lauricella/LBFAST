@@ -42,7 +42,7 @@ The default build still uses CUDA Fortran and is unchanged.
 
 | Item | C++ backend (`LBFAST_BACKEND=cuda_cpp`) |
 |---|---|
-| Lattice | `LATTICE 15`, `19` or `27`, with the second-order kernel; `HIGHORDER` (the high-order D3Q27 kernel) is refused ([Lattices](#lattices)) |
+| Lattice | `LATTICE 15`, `19` or `27`, with the second-order kernel ([Lattices](#lattices)); EXPERIMENTAL on the branch `cpp-highorder`: `LATTICE 27` with `HIGHORDER`, the high-order D3Q27 kernel ([High order](#high-order-experimental-branch-cpp-highorder)) |
 | Precision | `PRC 4` without `MIXEDPRC` (storage and arithmetic in single precision; qualified, the default); EXPERIMENTAL since 2026-12-17: `PRC 8` (double precision) and `PRC 8` `MIXEDPRC` `STRPRC 4` (8-byte arithmetic, 4-byte storage), qualified within the scope of [Precisions and compute geometries](#precisions-and-compute-geometries-experimental) |
 | Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`) |
 | Other macros | no `BOUNCE_BACK`, no `SMAGORINSKI` |
@@ -114,12 +114,11 @@ Configurations outside the [Scope](#scope) stop the build with a message from
 `backends/lbfast_backend_check.h`, which is included by the sources of
 `backends/cuda/` and by `backend_driver_module.f90`. For example, with the
 default `defines.h` (two components, high-order D3Q27, double precision) the
-first message is
+first message is (before the branch `cpp-highorder` it was the message refusing `HIGHORDER`)
 
 ```text
-#error "LBFAST_BACKEND=cuda_cpp does not support HIGHORDER (the high-order D3Q27 kernel) so far,
-only the second-order kernel of D3Q15, D3Q19 and D3Q27; build this configuration with
-LBFAST_BACKEND=cuda_fortran (the default)."
+#error "LBFAST_BACKEND=cuda_cpp supports only one-component flows without internal obstacles
+(FUSED_MOMENTS) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
 ```
 
 The other messages cover a lattice other than 15, 19 and 27, double and mixed
@@ -506,7 +505,7 @@ kernel without it.
 
 Since 2026-12-15 the C++ backends run the second-order kernel of D3Q15, D3Q19
 and D3Q27, selected by `LATTICE` as in the default build; `HIGHORDER` stays
-refused. In the kernel only the gather stages and the weights depend on the
+refused in `development` (on the branch `cpp-highorder`: [High order](#high-order-experimental-branch-cpp-highorder)). In the kernel only the gather stages and the weights depend on the
 lattice, and both are generated ([Gather stages](#design)). Every other
 D3Q19-specific assumption was looked for:
 
@@ -1940,6 +1939,115 @@ the restart admission lines (text only) and this documentation. The cumulative r
 | decomposition tests | test tools PASS; smoke tier 33 PASS, 0 FAIL; extended tier 597 PASS, 0 FAIL, 16 not run (as for `97a5576`); with `cuda_cpp`: 30 PASS, frames and planes identical to `97a5576`, 25 `.xdmf` without problems; the `STRPRC 2` smoke failure of `capillary_wave` (phase-mass error) as for `97a5576` |
 | obstacle decomposition | 2x1x1 and 1x1x2 against 1 rank: restart arrays and solid mask byte-identical |
 | restart admission lines | the commit changes `restart_q_lines` only: every other object identical (`lbfast_device_cuda.o` differs only by the build-directory hash in the names of its anonymous-namespace symbols, as in the earlier rounds), 97 runs with the same exit status, every file identical and `out.log` identical but for the admission lines and the timings |
+
+## High order (EXPERIMENTAL, branch `cpp-highorder`)
+
+**Not in `development`, not qualified.** The high-order D3Q27 kernel of CUDA Fortran (`fused_LB_kernel_h`,
+`HIGHORDER`) ported to the C++ backends (`cuda_cpp`, `hip_cpp`) without a new formulation: the same model, the same
+operations in the same order, the moments in global memory unchanged. Verified on NVIDIA A30 GPUs in single precision,
+double precision and mixed precision 8/4; compiled for AMD gfx90a, not run on an AMD GPU. Scope otherwise that of the
+second-order kernel ([Scope](#scope)): one component, `FUSED_MOMENTS`, fully periodic, 8x8x8 storage tiles; the
+bounce-back variant `fused_LB_kernel_bb_h` is not ported (`BOUNCE_BACK` stays refused).
+
+### The model (from `lb_cuda_fused_module.f90`, `fused_LB_kernel_h`)
+
+| item | content |
+|---|---|
+| basis | the 27 tensor-product Hermite polynomials of D3Q27, `H_k(c) = h_ex(c_x) h_ey(c_y) h_ez(c_z)`, `h_0 = 1`, `h_1 = c`, `h_2 = c^2 - cs^2`, `cs^2 = 1/3`; orthogonal with the D3Q27 weights, norms `N_k = prod n_e`, `n_0 = 1`, `n_1 = cs^2`, `n_2 = 2 cs^4` (checked in exact arithmetic by the generator) |
+| coefficients | 27 per node: the ten of orders zero to two (`A0'` with the trace of `A2` moved into it, `A1`, `A2`, with the Guo forcing terms) and the 17 of orders three to six, one per multi-index `k = (ex, ey, ez)`, every exponent at most 2, `ex + ey + ez >= 3`: order 3 `xxy xxz xyy xzz yzz yyz xyz` (7), order 4 `xxyy xxzz yyzz xyzz xyyz xxyz` (6), order 5 `xxyzz xxyyz xyyzz` (3), order 6 `xxyyzz` (1) |
+| orders three to six | `h_k = E_k + N_k`: `E_k = u^ex v^ey w^ez`, the equilibrium Hermite coefficient of a unit density; `N_k = sum over the pairs of indices of k of B_ab times the velocity components of the other indices`, `B = (1 - omega) Pi_neq`, the regularized non-equilibrium part (recursive relation of Malaspinas); the forcing term is of second order only |
+| normalization | the population of direction `l` receives `Minv_mrt(k,l) h_k`, `Minv_mrt(k,l) = w_l H_k(c_l) / N_k`, exact fractions (`-1/3`, `1/6`, ..., `1/216`) rounded once to the arithmetic type |
+| order of the collision | per node: the moments read; the update of `FUSED_MOMENTS` (velocity plus half the force, second-order moment plus the force term, rounded to the storage kind); `Pi_neq = a2 - u u`; the nine values `u, v, w, (1 - omega) Pi_neq`; the ten second-order coefficients; then the 17 `h_k` from the nine values |
+| order of the accumulation | the ten output moments `o0, ox, oy, oz, qxx, qyy, qzz, oxy, oxz, oyz` first receive the ten second-order stages (coefficient by coefficient, direction pair by direction pair); the 17 high-order stages add, coefficient by coefficient, to separate accumulators `ho0, ..., hoz`, each direction pair as `C (fa + fb - 2 fc)` or `C (fa - fb)` (`fc` the value of the node: exact by orthogonality, it removes cancellation in single precision); the accumulators are added to the output moments once, after the last stage |
+| in global memory | the ten moments per node (`p*`, `u`, `Pi`), two buffers, as at second order; **no coefficient is stored globally**: the 27 coefficients are reconstructed per compute tile in shared memory and never leave the block. The memory footprint of LBFAST is unchanged |
+| `HIGHORDER` | a build macro, `LATTICE 27` only (the build stops otherwise); the restart trailer marks it (build bit 11), so a file of the second-order kernel and one of the high order are not continued exactly into each other (X4, exit status 2) but only as warm starts |
+
+### Shared memory: slots resident per phase
+
+A slot holds one value per node of the compute tile and its one-node halo: S 10 x 10 x 10 = 1000 nodes, Tp 10 x 10 x 6
+= 600 nodes; 4,000 / 8,000 B (S) and 2,400 / 4,800 B (Tp) in FP32 / with 8-byte arithmetic.
+
+| phase (barriers between) | CUDA Fortran and the resident layout (`19`) | grouped layout (`10`, groups `1-9` and `10-17`) |
+|---|---|---|
+| 1 per node: ten coefficients and nine values | writes slots 1-19 (resident 19) | writes slots 1-10; the nine values in registers (resident 10) |
+| barrier 1 | | |
+| 2 second-order gather | reads 1-10 (resident 19: 11-19 kept) | reads 1-10 (resident 10) |
+| barrier 2 (the slots are reused) | | |
+| 3 per node: h_k | reads 11-19 of its own nodes, writes `h_1..h_17` into 1-17 (the thread rereads only what it wrote) | group 1: writes `h_1..h_9` into 1-9 |
+| barrier 3 | | |
+| 4 high-order gather | reads 1-17 (resident 17) | group 1: stages 1-9 (reset of the accumulators first) |
+| barrier 4 (reuse) | - | |
+| 3b | - | group 2: writes `h_10..h_17` into 1-8 |
+| barrier 5 | - | |
+| 4b | - | group 2: stages 10-17, then the addition to the output moments |
+| peak, slots | **19** in every precision (the precision changes the bytes, not the slots) | **10** |
+| bytes, S / Tp, FP32 | 76,000 / 45,600 | 40,000 / 24,000 |
+| bytes, S / Tp, 8-byte arithmetic | 152,000 / 91,200 | 80,000 / 48,000 |
+| barriers | 3 | 5 |
+
+The 17-slot figure of the plan (`HIGHORDER_TP.md`) is the peak with the nine values in registers and all 17
+coefficients resident: 40,800 / 81,600 B with Tp; it is not implemented (neither its FP32 nor its FP64 size gains
+anything over the two layouts above: in FP32 the resident 19 already fits AMD with Tp, in FP64 81,600 B does not).
+
+
+### Selection
+
+`LBFAST_FUSED_TILE` (S or Tp, as at second order) and `LBFAST_FUSED_HO_SLOTS` (`19`: every slot resident, the layout of
+CUDA Fortran; `10`: the grouped buffer), the same on every rank; unset, the default of the build and platform: on NVIDIA
+S with 19 slots in every precision; on AMD Tp with 19 slots in FP32 and Tp grouped with 8-byte arithmetic (the only
+layouts whose shared memory fits the 64 KiB of LDS of a workgroup). A layout whose shared memory exceeds the limit of
+the device stops the run (exit 6) with the message of the second order; there is no fallback. `LBFAST_FUSED_HO_SLOTS` in a
+build of the second-order kernel, an invalid value, or values that differ between ranks stop the run. Rank 0 prints the
+compute tile, the threads, the bytes of shared memory and the layout. The variant codes of the C interface:
+`LBFAST_FUSED_S`, `LBFAST_FUSED_TP` (19 slots in a `HIGHORDER` build), `LBFAST_FUSED_S_GROUPED`, `LBFAST_FUSED_TP_GROUPED`
+(refused in a second-order build); interface version 2 unchanged.
+
+### Verification on NVIDIA (A30, Medooza, 2026-12-17)
+
+Builds of D3Q27 `HIGHORDER` in FP32, FP64 and mixed 8/4: `cuda_cpp` (nvfortran and gfortran hosts, make and CMake), HIP
+for NVIDIA, CUDA Fortran (the reference, with and without fused multiply-add), the C++ builds without fused multiply-add;
+`hip_cpp` for gfx90a compiled only. Taylor-Green with a body force on three axes. Jobs ho_B1-B3, ho_V1-V4, ho_D1, ho_P1
+(notes repository, `highorder_2026-12/`).
+
+| | result |
+|---|---|
+| CUDA Fortran unchanged | the preprocessed `lb_cuda_fused_module.f90` with the generated `fusedh_coef.h` equal to the module with the lines written by hand (comments and line markers aside) and its SASS identical, FP32, FP64, mixed; every file of 200 steps identical |
+| second order unchanged | the SASS of every function of `lbfast_fused_cuda.o` identical to the integrated `development` (three lattices, s, d, m, `cuda_cpp` and HIP for NVIDIA), the gfx90a assembly identical (ROCm 7.2.4) |
+| independent single-step oracle (`tests/highorder_step_oracle.py`) | PASS for every layout, build and precision after 1 and 10 steps and on random fields (78 + 12): worst ratio to the a priori bound 0.03-0.04 (FP32, FP64), 0.64 (mixed); the wrong references (no high-order terms, no non-equilibrium part, no factor 1-omega, the sign of one coefficient, omega by 1e-4) detected; the sixth-order coefficient alone is below the FP32 bound on a smooth state (u ~ 0.04), detected on random fields of large amplitude and in FP64 |
+| CUDA Fortran against C++ | **bit for bit without fused multiply-add**, every layout, after 1, 10 and 200 steps, FP32, FP64 and mixed (the sums of the coefficients written in the association nvfortran gives them, section above); with it, after 200 steps, 7-134 ulp of the scale of each field in FP32 and FP64, identical in mixed |
+| layouts | S19 = T19 bit for bit; without fused multiply-add the grouped layouts equal the resident ones bit for bit; with it they differ by the contraction (FP32, FP64; identical in mixed): Taylor-Green `128^3` FP32 viscosity error 1.64562740 % (S19, T19) against 1.64562982 % (Tg) |
+| uniform flow | every field exactly uniform in every layout, with and without a body force; FP64 `w = 0.04 + 100 fz` within 6e-16 |
+| conservation (200 steps) | FP64 `p*` within 1.3e-15 of the sum of its magnitudes, momentum increase = n steps F within 8e-15; mixed as at second order |
+| Taylor-Green `128^3` of the suite | FP64 1.6497330810 % and mixed 1.6497317549 %, identical for CUDA Fortran and every C++ layout; FP32 1.6456 %; criteria 3 % and 2e-3 met |
+| decompositions | 1x1x2, 2x1x1, 2x2x1, 2x2x2, 1x1x8 byte-identical to one rank (restart file, frames, planes, `.xdmf`), S19 and Tg, s, d, m; `taylorgreen.dat` as at second order: its real64 sums reordered by the grid, within the a priori bound of the reordering (1e-12 and 1e-11 against 1.16e-10) |
+| frames | `framecheck.py`: 47 PASS (restart, frame 0, planes, d and m against FP32, controls) |
+| restart | split runs, changes of grid, odd checkpoints exact within a layout (S19, Tg; `cuda_cpp` with both hosts, HIP for NVIDIA); S19 <-> T19 exact; S19 <-> Tg exact in mixed precision, not bitwise in FP32 and FP64 (fused multiply-add); a file of one host compiler continued by the other: state exact; second order <-> high order refused (build bit 11, exit 2), across backends and precisions refused, warm starts admitted; the admission line below |
+| probes, poisoning | interface, fields and halo probes PASS (35 lines), halo and fields poisoning: runs identical to the runs without |
+| unit tests | device 28, fields 23, halo 28 PASS (`cuda`, `hip-nvidia`, s, d, m) |
+| `compute-sanitizer` | racecheck 0 hazards, synccheck 0 errors, memcheck no leak and no invalid access (the 4 API errors of UCX in `MPI_Init` per run), 72 runs |
+| start-up refusals | invalid `LBFAST_FUSED_HO_SLOTS`, values that differ between ranks, the variable in a second-order build: exit 6 |
+| restart admission line | a `HIGHORDER` build of a C++ backend prints, at an accepted load, `the high-order D3Q27 kernel in the C++ backends (EXPERIMENTAL) has restart tests only for one-component Taylor-Green runs on A30 GPUs within one node, in single precision and with 8-byte arithmetic (...): split runs, odd checkpoints and changes of the process grid with one layout of the shared buffer (LBFAST_FUSED_HO_SLOTS), and changes of the compute tile with 19 slots; ...` (and not the lines of the second-order kernel) |
+| performance (complete solver, Taylor-Green `256^3`, one A30, paired) | `cuda_cpp` S19 against CUDA Fortran: step -1.5 % (FP32), -1.3 % (FP64), -1.6 % (mixed), fused kernel within 0.1-0.8 %; FP32 12.6 ms per step (1.33 GLUPS), FP64 24.4 ms (0.69), mixed 23.3 ms (0.72); T19 -2.2 % in FP32, +9 % with 8-byte arithmetic (Tp halves the occupancy); Sg +7.6 % in FP32, +1-1.5 % with 8-byte arithmetic; the high order costs 2.1 to 2.6 times the second order: the same DRAM traffic, 2.7 times the instructions (Nsight Compute) |
+| resources (nvcc 12.3, sm_80) | registers of the high-order kernel: FP32 S19 54, T19 56, Sg 72, Tg 95; FP64 and mixed S19 94, T19 96, Sg 128 with 32 B of spill, Tg 155; no other spill (CUDA Fortran: 55 and 92) |
+| resources (gfx90a, ROCm 7.2.4, compile only) | FP32 T19 252 VGPRs, no scratch; FP32 Tg 256 VGPRs + 162 AGPRs, no scratch; **FP64 and mixed Tg 256 VGPRs + 256 AGPRs and 2,180 B per lane of scratch (614 VGPRs spilled)**: after the barrier that follows the second-order gather the compiler loads all 176 values of that gather at once; scheduling barriers, occupancy targets, volatile reads and other splits (7 + 10: 1,272 B) do not remove it. The kernel is correct; its cost on AMD, and the resources with ROCm 6.3.4, are not measured |
+
+### Generator
+
+One mathematical source (`gen_fused2_stages.py`): `stage_ops_high` (the 17 gather stages, operations as data) and
+`coef_terms_high` (the terms of every `h_k`, from the pairs of indices, checked in exact arithmetic against
+`(1/2) sum_ab Pi_ab d^2 E_k / du_a du_b`), each rendered in Fortran (`fusedh_stages.h`, unchanged byte for byte;
+`fusedh_coef.h`, which replaces the two blocks written by hand in `fused_LB_kernel_h` and `fused_LB_kernel_bb_h`:
+the preprocessed module and its SASS identical) and in C (`backends/common/fusedh_stages_c.h`,
+`backends/common/fusedh_coef_c.h`: every stage and coefficient guarded by `LBFAST_GATHER_STAGE_H(s)` /
+`LBFAST_COEF_H(s)`, the slot by `HSLOT(s)`, the reset and the final addition of the accumulators by
+`LBFAST_GATHER_H_BEGIN` / `LBFAST_GATHER_H_END`, so one generated file serves the resident layout and every grouping).
+Fortran `x**TWO` is a product in the SASS of nvfortran (no call, no MUFU); the C writes `(x*x)`. The second-order
+stages are unchanged.
+
+Not verified: anything on an AMD GPU (a LUMI package is proposed in the notes repository, `highorder_2026-12/lumi_ho/`,
+not authorized), more than one node, other cases than Taylor-Green and the uniform flow, a restart across the resident
+and the grouped layouts with fused multiply-add (they round differently and the file does not record the layout),
+`STRPRC 2`, bounce-back.
 
 ## Limitations
 
