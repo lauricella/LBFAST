@@ -211,34 +211,60 @@ int main()
   st = lbfast_ctx_destroy(ctx);
   check(st == 0, "lbfast_ctx_destroy");
   /* compute geometries of the fused kernel (EXPERIMENTAL, interface version 2): the default of the build and
-     platform, the geometry of S and Tp in the arithmetic type of the build, the refusals, the limit of the
+     platform, the geometry of S and Tp in the arithmetic type of the build (high order: 19 slots resident, and the
+     grouped buffer of 10 slots; second order: 10 slots, the grouped codes refused), the refusals, the limit of the
      device and the setup of the default (no launch) */
   {
     const int rb = static_cast<int>(sizeof(lbfast_real_t));
     int var = -1, ctz = 0, thr = 0, nb = 0, lim = 0;
     st = lbfast_fused_lb_default_variant(&var);
+#if defined(HIGHORDER) && (LATTICE == 27)
+    const int nslots = 19;
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+    const int want = rb == 4 ? LBFAST_FUSED_TP : LBFAST_FUSED_TP_GROUPED;
+#else
+    const int want = LBFAST_FUSED_S;
+#endif
+#else
+    const int nslots = 10;
 #if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
     const int want = rb == 4 ? LBFAST_FUSED_S : LBFAST_FUSED_TP;
 #else
     const int want = LBFAST_FUSED_S;
 #endif
+#endif
     snprintf(msg, sizeof(msg), "status %d, variant %d (expected %d, %d-byte arithmetic)", st, var, want, rb);
     check(st == 0 && var == want, "lbfast_fused_lb_default_variant", msg);
     st = lbfast_fused_lb_geometry(LBFAST_FUSED_S, &ctz, &thr, &nb);
-    snprintf(msg, sizeof(msg), "status %d, compute tz %d, threads %d, shared %d", st, ctz, thr, nb);
-    check(st == 0 && ctz == 8 && thr == 512 && nb == 10 * 10 * 10 * 10 * rb, "geometry of S (8 x 8 x 8, 512 threads, 10*1000 coefficients)", msg);
+    snprintf(msg, sizeof(msg), "status %d, compute tz %d, threads %d, shared %d (%d slots)", st, ctz, thr, nb, nslots);
+    check(st == 0 && ctz == 8 && thr == 512 && nb == nslots * 10 * 10 * 10 * rb, "geometry of S (8 x 8 x 8, 512 threads, nslots*1000 coefficients)", msg);
     st = lbfast_fused_lb_geometry(LBFAST_FUSED_TP, &ctz, &thr, &nb);
+    snprintf(msg, sizeof(msg), "status %d, compute tz %d, threads %d, shared %d (%d slots)", st, ctz, thr, nb, nslots);
+    check(st == 0 && ctz == 4 && thr == 256 && nb == nslots * 10 * 10 * 6 * rb, "geometry of Tp (8 x 8 x 4, 256 threads, nslots*600 coefficients)", msg);
+#if defined(HIGHORDER) && (LATTICE == 27)
+    st = lbfast_fused_lb_geometry(LBFAST_FUSED_S_GROUPED, &ctz, &thr, &nb);
     snprintf(msg, sizeof(msg), "status %d, compute tz %d, threads %d, shared %d", st, ctz, thr, nb);
-    check(st == 0 && ctz == 4 && thr == 256 && nb == 10 * 10 * 10 * 6 * rb, "geometry of Tp (8 x 8 x 4, 256 threads, 10*600 coefficients)", msg);
+    check(st == 0 && ctz == 8 && thr == 512 && nb == 10 * 10 * 10 * 10 * rb, "geometry of S grouped (8 x 8 x 8, 512 threads, 10*1000 coefficients)", msg);
+    st = lbfast_fused_lb_geometry(LBFAST_FUSED_TP_GROUPED, &ctz, &thr, &nb);
+    snprintf(msg, sizeof(msg), "status %d, compute tz %d, threads %d, shared %d", st, ctz, thr, nb);
+    check(st == 0 && ctz == 4 && thr == 256 && nb == 10 * 10 * 10 * 6 * rb, "geometry of Tp grouped (8 x 8 x 4, 256 threads, 10*600 coefficients)", msg);
+#else
+    {
+      const int g2 = lbfast_fused_lb_geometry(LBFAST_FUSED_S_GROUPED, &ctz, &thr, &nb);
+      const int g3 = lbfast_fused_lb_geometry(LBFAST_FUSED_TP_GROUPED, &ctz, &thr, &nb);
+      snprintf(msg, sizeof(msg), "statuses %d %d", g2, g3);
+      check(g2 != 0 && g3 != 0 && gpuGetLastError() == gpuSuccess, "the grouped codes of the high order are refused in a second-order build", msg);
+    }
+#endif
     const int s2 = lbfast_fused_lb_geometry(7, &ctz, &thr, &nb);
     const int s3 = lbfast_fused_lb_setup(7, 40000);
-    const int s4 = lbfast_fused_lb_setup(LBFAST_FUSED_TP, 10 * 10 * 10 * 6 * rb + 1);
+    const int s4 = lbfast_fused_lb_setup(LBFAST_FUSED_TP, nslots * 10 * 10 * 6 * rb + 1);
     snprintf(msg, sizeof(msg), "statuses %d %d %d", s2, s3, s4);
     check(s2 != 0 && s3 != 0 && s4 != 0 && gpuGetLastError() == gpuSuccess,
           "an unknown variant and a wrong shared size are refused without a pending error", msg);
     st = lbfast_fused_lb_device_shared_limit(&lim);
     snprintf(msg, sizeof(msg), "status %d, limit %d bytes", st, lim);
-    check(st == 0 && lim >= 10 * 10 * 10 * 6 * rb, "lbfast_fused_lb_device_shared_limit holds Tp", msg);
+    check(st == 0 && lim >= 10 * 10 * 10 * 6 * rb, "lbfast_fused_lb_device_shared_limit holds Tp with ten slots", msg);
     st = lbfast_fused_lb_geometry(want, &ctz, &thr, &nb);
     if (st == 0 && nb <= lim) st = lbfast_fused_lb_setup(want, nb);
     snprintf(msg, sizeof(msg), "status %d %s (shared %d, limit %d)", st, st ? text(st) : "", nb, lim);
