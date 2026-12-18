@@ -1973,17 +1973,23 @@ A slot holds one value per node of the compute tile and its one-node halo: S 10 
 | barrier 1 | | |
 | 2 second-order gather | reads 1-10 (resident 19: 11-19 kept) | reads 1-10 (resident 10) |
 | barrier 2 (the slots are reused) | | |
-| 3 per node: h_k | reads 11-19 of its own nodes, writes `h_1..h_17` into 1-17 (the thread rereads only what it wrote) | group 1: writes `h_1..h_9` into 1-9 |
+| 3 per node: h_k | reads 11-19 of its own nodes, writes `h_1..h_17` into 1-17 (the thread rereads only what it wrote) | computes `h_1..h_17` in one pass, as the resident layout (the same expressions in one block); writes `h_1..h_9` into 1-9, keeps `h_10..h_17` in registers |
 | barrier 3 | | |
 | 4 high-order gather | reads 1-17 (resident 17) | group 1: stages 1-9 (reset of the accumulators first) |
 | barrier 4 (reuse) | - | |
-| 3b | - | group 2: writes `h_10..h_17` into 1-8 |
+| 3b | - | group 2: copies `h_10..h_17` from registers into 1-8 |
 | barrier 5 | - | |
 | 4b | - | group 2: stages 10-17, then the addition to the output moments |
 | peak, slots | **19** in every precision (the precision changes the bytes, not the slots) | **10** |
 | bytes, S / Tp, FP32 | 76,000 / 45,600 | 40,000 / 24,000 |
 | bytes, S / Tp, 8-byte arithmetic | 152,000 / 91,200 | 80,000 / 48,000 |
 | barriers | 3 | 5 |
+
+The one-pass phase 3 of the grouped layout dates from 2026-12-18. Before, the grouped layout computed the
+coefficients in two passes, one per group, each with its own block of `fusedh_coef_c.h`: the compiler then shared
+products (`u*u`, ...) and contracted multiply-adds differently from the resident layout, so with fused multiply-add the
+grouped and the resident layouts rounded differently in FP32 and FP64. In one pass the grouped layout evaluates the
+same block as the resident one; it keeps `17 - LBFAST_HO_SPLIT` more values per node in registers.
 
 The 17-slot figure of the plan (`HIGHORDER_TP.md`) is the peak with the nine values in registers and all 17
 coefficients resident: 40,800 / 81,600 B with Tp; it is not implemented (neither its FP32 nor its FP64 size gains

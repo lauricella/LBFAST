@@ -492,9 +492,11 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
    - resident (GROUPED = false, the layout of CUDA Fortran): 19 slots, the nine values of phase 1 in slots 11-19,
      read back by the thread that wrote them in phase 3; three barriers;
    - grouped (GROUPED = true): 10 slots; the nine values of phase 1 stay in registers (at most NNODE nodes per
-     thread), and phases 3 and 4 run twice, for the coefficients 1 to LBFAST_HO_SPLIT and for the rest, each
-     group in slots 1 to its size; the accumulators are not reset between the groups, so the additions are those
-     of the resident layout in the same order; five barriers.
+     thread); phase 3 computes the seventeen coefficients of a node in one pass, as the resident layout does, and
+     the gather of phase 4 runs twice, for the coefficients 1 to LBFAST_HO_SPLIT (stored in phase 3) and for the
+     rest (kept in registers by phase 3 and stored in phase 3b), each group in slots 1 to its size; the
+     accumulators are not reset between the groups, so the additions are those of the resident layout in the same
+     order; five barriers.
    The shared buffer, in the arithmetic type: resident 19 x 10 x 10 x (CTZ + 2) (S 76,000 / 152,000 B, Tp 45,600 /
    91,200 B in FP32 / with 8-byte arithmetic), grouped 10 x 10 x 10 x (CTZ + 2) (S 40,000 / 80,000 B, Tp 24,000 /
    48,000 B). */
@@ -652,7 +654,11 @@ __global__ void LBFAST_HO_BOUNDS(CTZ, GROUPED) fused_LB_kernel_h(const int8_t *_
 #undef LBFAST_GATHER_H_END
 #undef HSLOT
   } else {
-    /* phase 3, first group: coefficients 1 to LBFAST_HO_SPLIT into slots 1 to LBFAST_HO_SPLIT */
+    /* phase 3, one pass: the seventeen coefficients of each node of this thread, from its nine values in registers,
+       in one block as in the resident layout (the same expressions, so the same shared products and the same
+       contractions); the first group, coefficients 1 to LBFAST_HO_SPLIT, into slots 1 to LBFAST_HO_SPLIT, the second
+       kept in registers (hreg, made opaque) until phase 3b */
+    real_t hreg[NNODE][17 - LBFAST_HO_SPLIT];
 #pragma unroll
     for (int inode = 0; inode < NNODE; ++inode) {
       int hi, hj, hk;
@@ -660,11 +666,18 @@ __global__ void LBFAST_HO_BOUNDS(CTZ, GROUPED) fused_LB_kernel_h(const int8_t *_
       const real_t u = pv[inode][0], v = pv[inode][1], w = pv[inode][2];
       const real_t pxx = pv[inode][3], pyy = pv[inode][4], pzz = pv[inode][5];
       const real_t pxy = pv[inode][6], pxz = pv[inode][7], pyz = pv[inode][8];
-#define LBFAST_COEF_H(s) ((s) <= LBFAST_HO_SPLIT)
+#pragma push_macro("ABUF")
+#undef ABUF
+#define ABUF(i, j, k, s) (*((s) <= LBFAST_HO_SPLIT ? &abuf[(i) + nhx * ((j) + nhy * ((k) + nhz * ((s) - 1)))] \
+                                                    : &hreg[inode][(s) > LBFAST_HO_SPLIT ? (s) - LBFAST_HO_SPLIT - 1 : 0]))
+#define LBFAST_COEF_H(s) 1
 #define HSLOT(s) (s)
 #include "backends/common/fusedh_coef_c.h"
 #undef LBFAST_COEF_H
 #undef HSLOT
+#pragma pop_macro("ABUF")
+#pragma unroll
+      for (int q = 0; q < 17 - LBFAST_HO_SPLIT; ++q) opaque(hreg[inode][q]);
     }
     __syncthreads();
     /* phase 4, first group: the reset of the accumulators and the stages 1 to LBFAST_HO_SPLIT */
@@ -681,19 +694,13 @@ __global__ void LBFAST_HO_BOUNDS(CTZ, GROUPED) fused_LB_kernel_h(const int8_t *_
     HO_PIN10(ho0, hox, hoy, hoz, hqxx, hqyy, hqzz, hoxy, hoxz, hoyz);
     /* every thread has read the first group before its slots are reused */
     __syncthreads();
-    /* phase 3, second group: coefficients LBFAST_HO_SPLIT + 1 to 17 into slots 1 to 17 - LBFAST_HO_SPLIT */
+    /* phase 3b: the second group, computed in phase 3, from registers into slots 1 to 17 - LBFAST_HO_SPLIT */
 #pragma unroll
     for (int inode = 0; inode < NNODE; ++inode) {
       int hi, hj, hk;
       if (!buffer_node<CTZ>(inode, ithread, li, lj, lk, hi, hj, hk)) break;
-      const real_t u = pv[inode][0], v = pv[inode][1], w = pv[inode][2];
-      const real_t pxx = pv[inode][3], pyy = pv[inode][4], pzz = pv[inode][5];
-      const real_t pxy = pv[inode][6], pxz = pv[inode][7], pyz = pv[inode][8];
-#define LBFAST_COEF_H(s) ((s) > LBFAST_HO_SPLIT)
-#define HSLOT(s) ((s) - LBFAST_HO_SPLIT)
-#include "backends/common/fusedh_coef_c.h"
-#undef LBFAST_COEF_H
-#undef HSLOT
+#pragma unroll
+      for (int q = 0; q < 17 - LBFAST_HO_SPLIT; ++q) ABUF(hi, hj, hk, q + 1) = hreg[inode][q];
     }
     __syncthreads();
     /* phase 4, second group: the stages LBFAST_HO_SPLIT + 1 to 17 and the addition to the output moments */
