@@ -518,6 +518,19 @@ __device__ __forceinline__ void opaque(float &x) { asm volatile("" : "+f"(x)); }
 __device__ __forceinline__ void opaque(double &x) { asm volatile("" : "+d"(x)); }
 #endif
 
+/* The ten accumulators of a gather are pinned before the barrier that follows it: opaque() on each, an empty asm that
+   "modifies" them, no operation. A gather reads shared memory and adds into its accumulators, which only the final
+   stores use; without the pins the optimizer of hip-clang sinks the arithmetic of the gather past the barriers that
+   follow it, towards those stores, while the reads of shared memory must stay before the barriers, so every value read
+   by the gather stays live across the later phases (gfx90a, ROCm 7.2.4: 256 VGPRs + 256 AGPRs and 2,180 B of scratch
+   per lane for the grouped layout with 8-byte arithmetic, 252 VGPRs for FP32 Tp with 19 slots). With the pins the
+   additions are done before the barrier, in the same order: the floating-point operations are unchanged (the dataflow
+   after instruction selection on gfx90a, the SASS on NVIDIA). */
+#define HO_PIN10(a, b, c, d, e, f, g, h, i, j)                                                                         \
+  do {                                                                                                                 \
+    opaque(a); opaque(b); opaque(c); opaque(d); opaque(e); opaque(f); opaque(g); opaque(h); opaque(i); opaque(j);     \
+  } while (0)
+
 template <int CTZ, bool GROUPED>
 struct ComputeTileH {
   static constexpr int nslots = GROUPED ? 10 : 19;
@@ -606,6 +619,8 @@ __global__ void LBFAST_HO_BOUNDS(CTZ, GROUPED) fused_LB_kernel_h(const int8_t *_
 
 #include "backends/common/fused2_stages_c.h"
 
+  /* the second-order accumulators complete before the barrier (HO_PIN10) */
+  HO_PIN10(o0, ox, oy, oz, qxx, qyy, qzz, oxy, oxz, oyz);
   /* every thread has finished the second-order gather before the slots are reused */
   __syncthreads();
 
@@ -662,6 +677,8 @@ __global__ void LBFAST_HO_BOUNDS(CTZ, GROUPED) fused_LB_kernel_h(const int8_t *_
 #undef LBFAST_GATHER_STAGE_H
 #undef LBFAST_GATHER_H_END
 #undef HSLOT
+    /* the high-order accumulators of the first group complete before the barrier (HO_PIN10) */
+    HO_PIN10(ho0, hox, hoy, hoz, hqxx, hqyy, hqzz, hoxy, hoxz, hoyz);
     /* every thread has read the first group before its slots are reused */
     __syncthreads();
     /* phase 3, second group: coefficients LBFAST_HO_SPLIT + 1 to 17 into slots 1 to 17 - LBFAST_HO_SPLIT */
