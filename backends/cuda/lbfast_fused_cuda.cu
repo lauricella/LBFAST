@@ -172,12 +172,28 @@ __device__ __forceinline__ bool buffer_node(int inode, int ithread, int li, int 
    operations and their order are those of the loop of fused_LB_kernel below, which keeps its text (and its
    instructions) as qualified, as the two Fortran kernels repeat the same lines; the high-order kernel without fused
    multiply-add is bitwise equal to fused_LB_kernel_h of CUDA Fortran (docs/CUDA_CPP_BACKEND.md, High order). */
+/* HIP for AMD: no contraction of multiply and add in the per-node blocks of the high-order kernel, the body of
+   node_phase1 and the seventeen coefficients of fusedh_coef_c.h (clang: the pragma holds to the end of the compound
+   statement that it opens). These blocks run once per node of the shared buffer in each unrolled iteration of the
+   node loop (inode 0 the node of the thread, inode > 0 its halo nodes), and hip-clang contracted them differently in
+   different iterations (ROCm 6.3.4, gfx90a: an operand paired into a packed instruction by the SLP vectorizer in one
+   iteration only), so a node got coefficients that differed in the last bit depending on whether its block computed
+   it as its own node or as a halo node: a uniform flow was not exactly uniform (period 4 in z with Tp), and the
+   resident and grouped layouts differed. Without contraction every iteration rounds each operation once, in the
+   order of the source. The gathers keep the contraction of the build. Empty elsewhere: nvcc (cuda_cpp, HIP for
+   NVIDIA) contracts the iterations alike, and its code is unchanged. */
+#if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+#define LBFAST_HO_NODE_NOCONTRACT _Pragma("clang fp contract(off)")
+#else
+#define LBFAST_HO_NODE_NOCONTRACT
+#endif
 __device__ __forceinline__ void node_phase1(const int8_t *__restrict__ isfluid, const store_t *__restrict__ hfields_in,
                                             const store_t *__restrict__ forces_s, const real_t omega, const real_t fx,
                                             const real_t fy, const real_t fz, const int i, const int j, const int k,
                                             const int nx, const int ny, const int nbuff, const int nxblock,
                                             const int nxyblock, real_t (&A)[10], real_t (&P)[9])
 {
+  LBFAST_HO_NODE_NOCONTRACT
   real_t press, u, v, w, pxx, pyy, pzz, pxy, pxz, pyz;
   real_t um, vm, wm;
   real_t forcex, forcey, forcez, invrhophi_loc;
@@ -638,7 +654,10 @@ __global__ void LBFAST_HO_BOUNDS(CTZ, GROUPED) fused_LB_kernel_h(const int8_t *_
       const real_t pxy = ABUF(hi, hj, hk, 17), pxz = ABUF(hi, hj, hk, 18), pyz = ABUF(hi, hj, hk, 19);
 #define LBFAST_COEF_H(s) 1
 #define HSLOT(s) (s)
+      { /* per-node block: no contraction on AMD (LBFAST_HO_NODE_NOCONTRACT, to the closing brace) */
+        LBFAST_HO_NODE_NOCONTRACT
 #include "backends/common/fusedh_coef_c.h"
+      }
 #undef LBFAST_COEF_H
 #undef HSLOT
     }
@@ -672,7 +691,10 @@ __global__ void LBFAST_HO_BOUNDS(CTZ, GROUPED) fused_LB_kernel_h(const int8_t *_
                                                     : &hreg[inode][(s) > LBFAST_HO_SPLIT ? (s) - LBFAST_HO_SPLIT - 1 : 0]))
 #define LBFAST_COEF_H(s) 1
 #define HSLOT(s) (s)
+      { /* per-node block: no contraction on AMD (LBFAST_HO_NODE_NOCONTRACT, to the closing brace) */
+        LBFAST_HO_NODE_NOCONTRACT
 #include "backends/common/fusedh_coef_c.h"
+      }
 #undef LBFAST_COEF_H
 #undef HSLOT
 #pragma pop_macro("ABUF")

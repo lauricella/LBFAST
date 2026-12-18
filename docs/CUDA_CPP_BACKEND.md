@@ -1991,6 +1991,19 @@ products (`u*u`, ...) and contracted multiply-adds differently from the resident
 grouped and the resident layouts rounded differently in FP32 and FP64. In one pass the grouped layout evaluates the
 same block as the resident one; it keeps `17 - LBFAST_HO_SPLIT` more values per node in registers.
 
+**AMD: no contraction in the per-node blocks.** In the HIP build for AMD the blocks that run once per node of the
+shared buffer, the body of `node_phase1` (phase 1) and the seventeen coefficients of `fusedh_coef_c.h` (phase 3), are
+compiled without contraction of multiply and add (`LBFAST_HO_NODE_NOCONTRACT` in `lbfast_fused_cuda.cu`, `#pragma
+clang fp contract(off)` to the end of the block that it opens); the gathers keep the contraction of the build
+(`-ffp-contract=fast-honor-pragmas`). The node loop of these phases is unrolled (`inode` 0 the node of the thread,
+`inode` 1 and 2 its halo nodes), and hip-clang contracted the copies differently: with ROCm 6.3.4 on gfx90a an operand
+paired into a packed instruction by the SLP vectorizer in one copy only changed which product was fused, so a node of
+the top halo plane of a compute tile got coefficients 1 ulp away from those of the same node as an interior node of the
+next tile. A uniform flow then lost its exact uniformity with a period of 4 in z (Tp), and the resident and grouped
+layouts differed (diagnostic campaign `lumi_hod` of 2026-12-18, notes repository). Without contraction each operation of
+these blocks is rounded once, in the order of the source, in every copy. On NVIDIA (`cuda_cpp`, HIP for NVIDIA) the
+macro is empty: nvcc contracts the copies alike, and its code is unchanged.
+
 The 17-slot figure of the plan (`HIGHORDER_TP.md`) is the peak with the nine values in registers and all 17
 coefficients resident: 40,800 / 81,600 B with Tp; it is not implemented (neither its FP32 nor its FP64 size gains
 anything over the two layouts above: in FP32 the resident 19 already fits AMD with Tp, in FP64 81,600 B does not).
