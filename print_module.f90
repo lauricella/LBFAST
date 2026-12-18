@@ -1531,6 +1531,19 @@ contains
       restart_build_bits=ibset(restart_build_bits,16)
 #endif
 #endif
+#if defined(HIGHORDER) && defined(LBFAST_CPP_BACKEND)
+      ! bit 24: the numerical revision of the high-order kernel of the C++ backends (cuda_cpp and hip_cpp on
+      ! either platform; EXPERIMENTAL, docs/RESTART.md). Set: the revision of 2026-12-18 (cpp-highorder
+      ! 7b577f0: gather accumulators pinned before the barriers, the coefficients of orders three to six in one
+      ! pass in every layout, no contraction of multiply-adds in the per-node blocks on AMD), the first that
+      ! records itself. Clear in every other file: CUDA Fortran, the second order, and the high-order files of
+      ! the C++ backends written up to 7b577f0, whose arithmetic is not identified (b92050d and earlier round
+      ! differently), so their exact continuation is refused here (a warm start is admitted). Not the layout
+      ! of the shared buffer nor the compute tile (equivalent bit for bit). No version before this one set a
+      ! bit above 20 in a file, and every reader of format 2 compares the whole build word, so an earlier
+      ! reader refuses the exact continuation of such a file too.
+      restart_build_bits=ibset(restart_build_bits,24)
+#endif
 
    end function restart_build_bits
 
@@ -2440,6 +2453,19 @@ contains
       enddo
       if(fplat>=0)bits=ibclr(bits,20)
       if(bplat>=0)ebits=ibclr(ebits,20)
+      ! bit 24, the numerical revision of the high-order kernel of the C++ backends: its own message. A file
+      ! without it was written by another kernel (CUDA Fortran, the second order: other lines name that) or by
+      ! an experimental revision of the C++ high order up to cpp-highorder 7b577f0, whose arithmetic is not
+      ! identified: never continued exactly by a build with the bit, and the reverse
+      if(btest(bits,24) .neqv. btest(ebits,24))then
+        write(line,'(a,i0,a,i0,a)')'numerical revision of the high-order kernel of the C++ backends (build '// &
+         'bit 24): file ',merge(1,0,btest(bits,24)),', this build ',merge(1,0,btest(ebits,24)),'; 1 = the '// &
+         'revision of 2026-12-18, 0 = another kernel or an experimental revision up to cpp-highorder 7b577f0, '// &
+         'whose arithmetic differs or is not identified (docs/RESTART.md)'
+        call notexact(trim(line))
+      endif
+      bits=ibclr(bits,24)
+      ebits=ibclr(ebits,24)
       if(bits/=ebits)then
         line='build options differ:'
         ! bits this build does not know (written by a later version) are named by their number
@@ -2885,19 +2911,31 @@ contains
       endif
 #endif
       ! EXPERIMENTAL (branch cpp-highorder): the high-order D3Q27 kernel in the C++ backends (HIGHORDER, bit
-      ! 11, is qualified for CUDA Fortran). Restart tests on A30 GPUs within one node (2026-12-17, jobs ho_V2
-      ! 1374214, ho_V3 1374215, ho_F1 1374234): cuda_cpp with the nvfortran and the gfortran hosts and HIP for NVIDIA,
-      ! single precision and 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): split runs, odd
-      ! checkpoints and changes of the process grid within the layouts S19 and Tp grouped, and between S19
-      ! and T19. The resident and the grouped layouts of the shared buffer round differently with fused
-      ! multiply-add and the file does not record the layout; nothing on AMD GPUs. A message only.
-#if defined(HIGHORDER) && defined(LBFAST_CPP_BACKEND)
-      write(6,'(a)')'WARNING: restart: the high-order D3Q27 kernel in the C++ backends (EXPERIMENTAL) has '// &
-       'restart tests only for one-component Taylor-Green runs on A30 GPUs within one node, in single '// &
-       'precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): split runs, odd '// &
-       'checkpoints and changes of the process grid with one layout of the shared buffer '// &
-       '(LBFAST_FUSED_HO_SLOTS), and changes of the compute tile with 19 slots; bitwise continuation of '// &
-       'other runs, on AMD GPUs included, is still to be qualified (docs/RESTART.md, admission limits)'
+      ! 11, is qualified for CUDA Fortran), numerical revision of 2026-12-18 (build bit 24). Restart tests of
+      ! that revision, one-component Taylor-Green runs in single precision and with 8-byte arithmetic (PRC 8,
+      ! with and without MIXEDPRC STRPRC 4). On A30 GPUs within one node (cuda_cpp with the nvfortran and the
+      ! gfortran hosts, HIP for NVIDIA; jobs r2_V3 1374354, 1374358, 1374362 of the notes repository): split
+      ! runs, odd checkpoints, changes of the process grid, and every ordered pair of the layouts S19, T19, Sg,
+      ! Tg (the compute tile and LBFAST_FUSED_HO_SLOTS). On MI250X GPUs with ROCm 6.3.4 (LUMI package lumi_ho2,
+      ! jobs 24607713, 24607938): split runs, odd checkpoints, changes of the process grid within one node
+      ! (1 to 8 GCDs) and to, from and within 16 GCDs on two nodes, with Tg (with 8-byte arithmetic the only
+      ! layout that fits) and in single precision T19, and every ordered pair of T19, Tg, Sg in single
+      ! precision. A message only: the revision is checked by restart_check_file (bit 24).
+#if defined(HIGHORDER) && defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
+      write(6,'(a)')'WARNING: restart: the high-order D3Q27 kernel in the C++ HIP backend on AMD GPUs '// &
+       '(EXPERIMENTAL; numerical revision of 2026-12-18, build bit 24) has restart tests only for one-component '// &
+       'Taylor-Green runs on MI250X GPUs with ROCm 6.3.4, in single precision and with 8-byte arithmetic (PRC 8, '// &
+       'with and without MIXEDPRC STRPRC 4): split runs, odd checkpoints and changes of the process grid within '// &
+       'one node (1 to 8 GCDs) and to, from and within 16 GCDs on two nodes, and in single precision changes '// &
+       'of the layout of the shared buffer among T19, Tg and Sg; bitwise continuation of other runs is still to '// &
+       'be qualified (docs/RESTART.md, admission limits)'
+#elif defined(HIGHORDER) && defined(LBFAST_CPP_BACKEND)
+      write(6,'(a)')'WARNING: restart: the high-order D3Q27 kernel in the C++ backends on NVIDIA GPUs '// &
+       '(EXPERIMENTAL; numerical revision of 2026-12-18, build bit 24) has restart tests only for one-component '// &
+       'Taylor-Green runs on A30 GPUs within one node, in single precision and with 8-byte arithmetic (PRC 8, '// &
+       'with and without MIXEDPRC STRPRC 4): split runs, odd checkpoints and changes of the process grid, of '// &
+       'the compute tile and of the layout of the shared buffer (LBFAST_FUSED_HO_SLOTS); bitwise continuation '// &
+       'of other runs is still to be qualified (docs/RESTART.md, admission limits)'
 #endif
       if(strdb==2)call q('STRPRC 2')
 #ifndef ASYNCMPI

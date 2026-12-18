@@ -75,7 +75,10 @@ BUILD_BITS = ["TWOCOMPONENT", "DENSRATIO", "CSF", "INTERNAL_OBSTACLES", "FUSED_M
               "CUDA_CPP_BACKEND"]  # bit 16: LBFAST_BACKEND=cuda_cpp (docs/CUDA_CPP_BACKEND.md)
 # bits 16-19 of the build word: the code of the GPU backend of the fused kernel (decision H1,
 # 2026-12-09; codes 0 and 1 are the bit 16 of every earlier file); bit 20, with code 2 only, the
-# platform of HIP (0 AMD, 1 NVIDIA); bits 21-23 reserved (docs/RESTART.md)
+# platform of HIP (0 AMD, 1 NVIDIA); bits 21-23 reserved; bit 24, the numerical revision of the
+# high-order kernel of the C++ backends (1 = the revision of 2026-12-18; 0 in every other file and in
+# the C++ high-order files written up to cpp-highorder 7b577f0) (docs/RESTART.md)
+HO_CPP_REVISION_BIT = 24
 BACKEND_CODES = {0: "cuda_fortran", 1: "cuda_cpp", 2: "hip_cpp", 3: "OpenCL (no such backend yet)",
                  4: "SYCL (no such backend yet)", 5: "CPU C++ (no such backend yet)"}
 
@@ -780,6 +783,8 @@ def main(argv):
             print("{:16s} {}".format(key, desc[key]))
         if "build_bits" in desc:
             print("{:16s} code {} ({})".format("gpu_backend", *backend_of(desc["build_bits"])))
+            print("{:16s} {} (build bit {}: the high-order kernel of the C++ backends)".format(
+                "ho_cpp_revision", (desc["build_bits"] >> HO_CPP_REVISION_BIT) & 1, HO_CPP_REVISION_BIT))
         return 0
     if command == "compare":
         return 0 if compare(argv[2], argv[3], nf, grid) else 1
