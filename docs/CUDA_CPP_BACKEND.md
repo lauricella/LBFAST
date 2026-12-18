@@ -2025,6 +2025,9 @@ compute tile, the threads, the bytes of shared memory and the layout. The varian
 
 ### Verification on NVIDIA (A30, Medooza, 2026-12-17)
 
+This table is the verification of the revision `b92050d`; the candidate of 2026-12-18 is verified in
+[Candidate of 2026-12-18](#candidate-of-2026-12-18).
+
 Builds of D3Q27 `HIGHORDER` in FP32, FP64 and mixed 8/4: `cuda_cpp` (nvfortran and gfortran hosts, make and CMake), HIP
 for NVIDIA, CUDA Fortran (the reference, with and without fused multiply-add), the C++ builds without fused multiply-add;
 `hip_cpp` for gfx90a compiled only. Taylor-Green with a body force on three axes. Jobs ho_B1-B3, ho_V1-V4, ho_D1, ho_P1
@@ -2065,17 +2068,62 @@ the preprocessed module and its SASS identical) and in C (`backends/common/fused
 Fortran `x**TWO` is a product in the SASS of nvfortran (no call, no MUFU); the C writes `(x*x)`. The second-order
 stages are unchanged.
 
-Not verified: anything on an AMD GPU (a LUMI package is prepared in the notes repository, `highorder_2026-12/lumi_ho/`,
-not authorized), more than one node, other cases than Taylor-Green and the uniform flow, `STRPRC 2`, bounce-back.
+Not verified: more than one node, other cases than Taylor-Green and the uniform flow, `STRPRC 2`, bounce-back. On AMD
+the revision `b92050d` ran on MI250X GCDs in single precision with T19 (LUMI package `lumi_ho` of the notes repository,
+q1, 2026-12-18): every criterion but the uniform flow, which was not exactly uniform; the cause was found by the
+diagnostic package `lumi_hod` and is removed by the candidate of 2026-12-18 below, which is not yet run on an AMD GPU.
 
-Restart across layouts (a limit, not a defect): the file does not record the layout of the shared buffer
-(`LBFAST_FUSED_HO_SLOTS`) nor the compute tile, so a continuation that changes them is admitted as exact. It is bitwise
-between S19 and T19, and between the resident and the grouped layouts in mixed precision and without fused
-multiply-add; with fused multiply-add in FP32 and FP64 the resident and the grouped layouts round differently, so such a
-continuation is a valid state of the same physics but not the bitwise continuation it is admitted as. Keep
-`LBFAST_FUSED_HO_SLOTS` the same in every leg of a chain. Recording the layout in the file, or making the layouts
-bitwise equivalent, is a decision still to be taken; the format is unchanged on this branch ([`RESTART.md`](RESTART.md)
-section 6).
+Restart across layouts: the file does not record the layout of the shared buffer (`LBFAST_FUSED_HO_SLOTS`) nor the
+compute tile, so a continuation that changes them is admitted as exact. For `b92050d` it was bitwise between S19 and T19,
+and between the resident and the grouped layouts in mixed precision and without fused multiply-add; with fused
+multiply-add in FP32 and FP64 the resident and the grouped layouts rounded differently. Since the candidate of
+2026-12-18 the four layouts are bitwise equivalent on NVIDIA in every precision and every continuation across layouts
+tested there is bitwise (below); on AMD it is still to be qualified, so keep `LBFAST_FUSED_HO_SLOTS` the same in every
+leg of a chain on AMD. The format is unchanged on this branch ([`RESTART.md`](RESTART.md) section 6).
+
+### Candidate of 2026-12-18
+
+Three commits after `b92050d`, the formulation, the stored moments and the restart format unchanged:
+
+| commit | change | effect |
+|---|---|---|
+| `ad9ef54` | the ten accumulators of a gather pinned before the barrier that follows it (`HO_PIN10`) | on gfx90a the arithmetic of the gathers is no longer sunk past the barriers: no scratch; the floating-point operations unchanged; the code compiled by nvcc unchanged |
+| `bfbbc47` | the grouped layout computes the seventeen coefficients of a node in one pass, as the resident layout | the four layouts evaluate the same expressions; with fused multiply-add they are now bitwise equal on NVIDIA |
+| `8627459` | HIP for AMD only: no contraction of multiply and add in the per-node blocks (`LBFAST_HO_NODE_NOCONTRACT`) | every unrolled copy of the node loop rounds alike on AMD (the cause of the non-uniform flow of `b92050d` on MI250X); the gathers keep the contraction; empty for nvcc |
+
+Verification on NVIDIA (A30, Medooza, 2026-12-18; each commit separately and the cumulative candidate; jobs r2_B, r2_S,
+r2_V1-V4, r2_R, r2_P of the notes repository, `highorder_2026-12/cand2/`):
+
+| | result |
+|---|---|
+| code compiled by nvcc | `ad9ef54`: the SASS of every function of `lbfast_fused_cuda.o` identical to `b92050d` (`cuda_cpp` and HIP for NVIDIA, with and without fused multiply-add, FP32, FP64, mixed, the uniform-flow builds; the PTX text differs, the empty asm statements reorder and rename its virtual registers, and ptxas gives the same SASS); `bfbbc47`: only the SASS of the grouped kernels (Sg, Tg) changes; `8627459`: SASS and PTX identical to `bfbbc47` in every build (the commit has no effect on NVIDIA) |
+| second order | the SASS of every second-order kernel identical to `b92050d` (D3Q15, D3Q19, D3Q27; FP32, FP64, mixed; `cuda_cpp` and HIP for NVIDIA); D3Q27 runs of 200 steps (S and Tp) byte-identical; the gfx90a assembly of the second-order kernels identical (ROCm 6.3.4 and 7.2.4) |
+| layouts | **S19 = T19 = Sg = Tg byte for byte with fused multiply-add in FP32, FP64 and mixed precision** (every file of 200 steps, `cuda_cpp` and HIP for NVIDIA; the uniform flow; Taylor-Green `128^3` FP32 1.6456273981 % in every layout); against `b92050d`: the resident layouts identical, the grouped layouts changed in FP32 and FP64, identical in mixed precision |
+| restart across layouts | every ordered pair of S19, T19, Sg, Tg, 100 + 100 steps: byte-identical to the uninterrupted run of the second layout in FP32, FP64 and mixed precision; also 1 rank -> 2x2x2 across layouts, an odd checkpoint (step 105) across layouts, HIP for NVIDIA S19 <-> Tg |
+| checkpoints of `b92050d` | admitted as exact (no revision in the trailer); files of S19 and T19, and every file in mixed precision, continue byte for byte; files of Sg and Tg in FP32 and FP64 continue to valid states equal neither to the old nor to the new uninterrupted run ([`RESTART.md`](RESTART.md) section 6) |
+| uniform flow | every array of the restart file (the ten moments of both buffers) exactly uniform at every node, every layout, FP32, FP64, mixed, `cuda_cpp`, HIP for NVIDIA and CUDA Fortran, with and without a body force, after 2 and 100 steps: 84 of 84 per revision |
+| oracle, CUDA Fortran | the independent oracle PASS everywhere, the controls as for `b92050d`; bit for bit with CUDA Fortran without fused multiply-add (1, 10, 200 steps, every layout, FP32, FP64, mixed); with it the digest of 200 steps within 98 ulp of the scale in FP32, 70.2 in FP64, 0 in mixed (gfortran host 82, 76, 0), the same in every layout |
+| decompositions, frames, probes, poisoning, unit tests, refusals, `compute-sanitizer` | as for `b92050d`: decompositions 1x1x2, 2x1x1, 2x2x1, 2x2x2, 1x1x8 byte-identical to one rank (with 8-byte arithmetic `taylorgreen.dat` aside: its real64 sums are reordered by the grid), `framecheck.py` PASS (47), probes PASS and the poisoned runs identical, unit tests 28/23/28 PASS, racecheck, synccheck and memcheck clean (72 runs per revision) |
+| registers (nvcc 12.3, sm_80) | FP32: S19 54, T19 56 (unchanged), Sg 72 -> 64, Tg 95 -> 80; FP64 and mixed: S19 94, T19 96 (unchanged), Sg 128 with 32 B of spill -> 122 without spill, Tg 155 -> 134 |
+| performance | complete solver, Taylor-Green `256^3`, 500 steps, one A30 per precision, five paired rounds (job r2_P 1374364): the resident layouts unchanged by every commit (every 95 % interval contains 0); the grouped layouts faster from `bfbbc47` on: FP32 Sg -13.3 %, Tg -6.3 % per step (now 11.72 and 12.03 ms against S19 12.52 ms), FP64 Sg -1.0 %, Tg unchanged, mixed Sg -0.9 %, Tg unchanged; `8627459` = `bfbbc47`. Nsight Compute: the same DRAM bytes in every layout and revision; FP32 Sg and Tg now limited to 2 and 3 blocks per multiprocessor by the registers (were 1 and 2), achieved occupancy 49 % and 37 % (were 25 % and 25 %). The high order costs 2.1 (FP32), 2.5 (FP64), 2.65 (mixed) times the second order (S19 against S) |
+
+AMD (gfx90a, compile only; ROCm 6.3.4 on the LUMI login node, the toolchain of the qualification, and ROCm 7.2.4 on
+Medooza):
+
+| kernel | ROCm 6.3.4: VGPRs, scratch, occupancy (`b92050d`) | ROCm 7.2.4 (`b92050d`) |
+|---|---|---|
+| FP32 T19 | 139, 0, 3 (256 + 57 AGPRs, 0, 1) | 67, 0, 7 (252, 0, 2) |
+| FP32 Tg | 168, 0, 3 (256 + 228 AGPRs, 0, 1) | 105, 0, 4 (256 + 162 AGPRs, 0, 1) |
+| FP32 Sg | 162, 0, 3 (256, 892 B, 2) | 117, 0, 4 (256, 664 B, 2) |
+| FP64 and mixed Tg | 212, 0, 2 (256 + 256 AGPRs, 1,988 / 1,992 B, 1) | 150, 0, 3 (256 + 256 AGPRs, 2,180 B, 1) |
+
+On both toolchains no high-order kernel has scratch, in any layout or precision. In the machine IR after instruction
+selection the per-node phases hold no instruction with the contract flag and no fused multiply-add, while the gathers
+keep theirs (1,929 per kernel); every value stored to the shared buffer and every value kept in registers has the same
+floating-point dataflow in every unrolled copy of the node loop (ROCm 6.3.4: every kernel and precision; ROCm 7.2.4: the
+same, except three groups of the FP32 grouped kernels that the analysis does not resolve, a value carried around a loop
+the compiler kept; notes repository, `highorder_2026-12/cand2/`). These are compile-time results; the candidate is not
+qualified on an AMD GPU (LUMI package `lumi_ho2` of the notes repository, prepared, not authorized).
 
 ## Limitations
 
