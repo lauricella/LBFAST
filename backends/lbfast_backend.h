@@ -129,9 +129,8 @@ int lbfast_device_driver_mapped(int *mapped);
 #define LBFAST_FUSED_TP_GROUPED 3
 
 /* The default variant of this build: LBFAST_FUSED_S in single precision; with 8-byte arithmetic
-   LBFAST_FUSED_S on NVIDIA and LBFAST_FUSED_TP on AMD. High order: LBFAST_FUSED_S on NVIDIA; on AMD
-   LBFAST_FUSED_TP in single precision and LBFAST_FUSED_TP_GROUPED with 8-byte arithmetic. The host may choose
-   another one. */
+   LBFAST_FUSED_S on NVIDIA and LBFAST_FUSED_TP on AMD. High order: LBFAST_FUSED_S on NVIDIA and
+   LBFAST_FUSED_TP_GROUPED on AMD, in every precision. The host may choose another one. */
 int lbfast_fused_lb_default_variant(int *variant);
 
 /* Compute extent along z (8 or 4), threads per block and dynamic shared memory in bytes of a variant: the

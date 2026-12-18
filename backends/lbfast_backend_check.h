@@ -52,7 +52,7 @@
 #endif
 /* precisions: as for cuda_cpp (8-byte arithmetic EXPERIMENTAL; on AMD the default compute geometry with 8-byte
    arithmetic is Tp, the only one whose shared buffer fits the 64 KiB of LDS of a workgroup; at high order Tp
-   with the grouped buffer, and Tp with every slot resident in single precision) */
+   with the grouped buffer in every precision) */
 #if !(PRC == 4 && !defined(MIXEDPRC)) && !(PRC == 8 && !defined(MIXEDPRC)) && !(PRC == 8 && defined(MIXEDPRC) && STRPRC == 4)
 #error "LBFAST_BACKEND=hip_cpp supports only single precision (PRC 4, noMIXEDPRC) and, experimentally, double precision (PRC 8, noMIXEDPRC) and mixed precision with 4-byte storage (PRC 8, MIXEDPRC, STRPRC 4) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif

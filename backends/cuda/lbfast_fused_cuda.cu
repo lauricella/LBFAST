@@ -868,11 +868,14 @@ extern "C" int lbfast_fused_lb_default_variant(int *variant)
   /* single precision: S, the qualified kernel, on every platform. 8-byte arithmetic (PRC 8, with or without
      MIXEDPRC): S on NVIDIA, whose opt-in shared memory per block holds its 80,000 B on the GPUs of the C++
      backends (checked by the host before the setup), Tp on AMD, where a workgroup has 64 KiB of LDS.
-     High order (EXPERIMENTAL): S with every slot resident on NVIDIA (the layout of CUDA Fortran); on AMD Tp, with
-     every slot resident in single precision (45,600 B) and the grouped buffer with 8-byte arithmetic (48,000 B). */
+     High order (EXPERIMENTAL): S with every slot resident on NVIDIA (S19, the layout of CUDA Fortran) in every
+     precision; on AMD Tp with the grouped buffer (Tg) in every precision (24,000 B in single precision, 48,000 B
+     with 8-byte arithmetic). In single precision on AMD Tg runs two workgroups per CU where T19 (45,600 B) runs
+     one; the layouts are byte-identical there (LUMI package lumi_ho2, 7b577f0), and the others stay selectable
+     with LBFAST_FUSED_TILE and LBFAST_FUSED_HO_SLOTS where their shared buffer fits. */
 #if defined(HIGHORDER) && (LATTICE == 27)
 #if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
-  *variant = sizeof(real_t) == 4 ? LBFAST_FUSED_TP : LBFAST_FUSED_TP_GROUPED;
+  *variant = LBFAST_FUSED_TP_GROUPED;
 #else
   *variant = LBFAST_FUSED_S;
 #endif

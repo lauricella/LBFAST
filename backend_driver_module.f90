@@ -288,8 +288,8 @@ contains
         istat = lbfast_fused_lb_device_shared_limit(nlimit)
         if(istat /= 0 .or. nbytes_be > nlimit)then
 #if defined(HIGHORDER) && (LATTICE == 27)
-          ! high order: the layout of the shared buffer changes the bytes too (AMD: LBFAST_FUSED_HO_SLOTS=10 with
-          ! 8-byte arithmetic, the tile Tp with S refused)
+          ! high order: the layout of the shared buffer changes the bytes too (AMD: the default Tg fits in every
+          ! precision; with 8-byte arithmetic every other layout is refused, in single precision S19)
           write(cpp_text,'(3a,i0,a,i0,a)')'ERROR: the fused kernel ',trim(fused_variant_name(ivar)), &
            ' needs ',nbytes_be,' bytes of shared memory per block, this GPU provides ',nlimit, &
            ': choose another compute geometry with LBFAST_FUSED_TILE or the grouped buffer with '// &

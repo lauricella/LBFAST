@@ -221,7 +221,7 @@ int main()
 #if defined(HIGHORDER) && (LATTICE == 27)
     const int nslots = 19;
 #if defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
-    const int want = rb == 4 ? LBFAST_FUSED_TP : LBFAST_FUSED_TP_GROUPED;
+    const int want = LBFAST_FUSED_TP_GROUPED;
 #else
     const int want = LBFAST_FUSED_S;
 #endif
