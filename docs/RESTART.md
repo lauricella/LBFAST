@@ -204,7 +204,10 @@ file, so codes 0 and 1 are exactly the bits of every earlier file: no file chang
 of the default build and of every version before the C++ backend continue exactly with the
 default build, files of `cuda_cpp` with `cuda_cpp`. Bit 20, with code 2 only, is the platform of
 `hip_cpp`: 0 AMD, 1 NVIDIA (`LBFAST_HIP_PLATFORM=nvidia`, a verification build); with another code
-it is a reserved bit like 21-23. A switch of the backend, or of the platform of `hip_cpp`, is
+it is a reserved bit like 21-23. Bit 24 (branch `cpp-highorder`, EXPERIMENTAL) is the numerical revision
+of the high-order kernel of the C++ backends: a `HIGHORDER` build of `cuda_cpp` or `hip_cpp` (either
+platform) sets it, every other build leaves it clear (section 6). Bits 25-30 are unassigned; bit 31 is
+never written. A switch of the backend, or of the platform of `hip_cpp`, is
 refused in both directions with its own line, `GPU backend of the fused kernel: file A, this build
 B; ...` (X4c), where A and B name the code (`cuda_fortran (code 0)`, `cuda_cpp (code 1)`,
 `hip_cpp on AMD (code 2, platform bit 0)`, `hip_cpp on NVIDIA (code 2, platform bit 1)`, a named
@@ -294,6 +297,7 @@ failing check prints `RESTART NOT EXACT: ` and:
 | X4 | `build options differ: NAME (file F, build B), ...` (a bit this build does not know, set by a later version, is named `build bit N`) |
 | X4b | `phase closure path at the solids (1 link closure, 0 previous closure): file A, this run B; set phase_link_closure = A in the fluid namelist to continue exactly` (build bit 15) |
 | X4c | `GPU backend of the fused kernel: file A, this build B; different backends round differently and no pair is proven bitwise equivalent (docs/RESTART.md): build with LBFAST_BACKEND=... to continue exactly` (build bits 16-19, the backend code, and bit 20 with code 2; A and B as in section 3; before 2026-12-09 the line read `... file A, this build B; the two backends round differently (docs/CUDA_CPP_BACKEND.md): build with LBFAST_BACKEND=A to continue exactly`, A and B `cuda_fortran` or `cuda_cpp`) |
+| X4d | `numerical revision of the high-order kernel of the C++ backends (build bit 24): file A, this build B; 1 = the revision of 2026-12-18, 0 = another kernel or an experimental revision up to cpp-highorder 7b577f0, whose arithmetic differs or is not identified (docs/RESTART.md)` (branch `cpp-highorder`; section 6) |
 | X5 | `lattice: file A, this build B` |
 | X6 | `periodicity pbc_x pbc_y pbc_z: file A B C, input X Y Z` |
 | X7 | `openbc: file A, input B`; `openbc_type_D(K): file A, input B` |
@@ -383,27 +387,61 @@ until 2026-12-17 the lattice line named single precision only, a build of `hip_c
   tile (S, Tp); bitwise continuation of other runs is still to be qualified (docs/RESTART.md, admission
   limits)`, L the lattice of the build.
 
-On the branch `cpp-highorder` (EXPERIMENTAL) a `HIGHORDER` build of a C++ backend (`cuda_cpp`, `hip_cpp` for NVIDIA
-or AMD) prints instead of the lines above `WARNING: restart: the high-order D3Q27 kernel in the C++ backends
-(EXPERIMENTAL) has restart tests only for one-component Taylor-Green runs on A30 GPUs within one node, in single
-precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): split runs, odd checkpoints and
-changes of the process grid with one layout of the shared buffer (LBFAST_FUSED_HO_SLOTS), and changes of the compute
-tile with 19 slots; bitwise continuation of other runs, on AMD GPUs included, is still to be qualified
-(docs/RESTART.md, admission limits)`. `HIGHORDER` is build bit 11 of the trailer, so a file of the second-order kernel
-and one of the high order are not continued exactly into each other (X4); the layout of the shared buffer of the
-high-order kernel (`LBFAST_FUSED_HO_SLOTS`, 19 resident slots or the grouped buffer of 10) and the compute tile are not
-recorded, so a continuation that changes them is admitted as exact. Since the candidate of 2026-12-18 (the grouped
-layout computes the coefficients of orders three to six in one pass, as the resident one) the four layouts S19, T19,
-Sg and Tg are bitwise equivalent on NVIDIA in single precision, double precision and mixed precision 8/4, with fused
-multiply-add: every continuation across layouts tested on the A30 is byte-identical to the uninterrupted run of the
-second layout ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), High order, Candidate of 2026-12-18). On AMD the
-equivalence is still to be qualified on the GPU: until then keep `LBFAST_FUSED_HO_SLOTS` the same in every leg of a
-chain on AMD. The trailer records no revision either: a checkpoint of an earlier experimental revision of this branch
-(up to `b92050d`) is admitted as exact by a later one. On NVIDIA such files of the resident layouts, and every file in
-mixed precision, continue byte for byte; files of the grouped layouts in single and double precision continue to valid
-states that are neither the old nor the new uninterrupted run; on AMD no file of an earlier revision continues
-bitwise (the arithmetic of the per-node phases changed). Keep one revision in a chain, or continue such files as warm
-starts. The format is unchanged and no bit of the trailer is used.
+On the branch `cpp-highorder` (EXPERIMENTAL) a `HIGHORDER` build of a C++ backend prints, instead of the lines above,
+one line per platform. With `hip_cpp` for AMD: `WARNING: restart: the high-order D3Q27 kernel in the C++ HIP backend on
+AMD GPUs (EXPERIMENTAL; numerical revision of 2026-12-18, build bit 24) has restart tests only for one-component
+Taylor-Green runs on MI250X GPUs with ROCm 6.3.4, in single precision and with 8-byte arithmetic (PRC 8, with and
+without MIXEDPRC STRPRC 4): split runs, odd checkpoints and changes of the process grid within one node (1 to 8 GCDs)
+and to, from and within 16 GCDs on two nodes, and in single precision changes of the layout of the shared buffer among
+T19, Tg and Sg; bitwise continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)`. With
+`cuda_cpp` and HIP for NVIDIA: `WARNING: restart: the high-order D3Q27 kernel in the C++ backends on NVIDIA GPUs
+(EXPERIMENTAL; numerical revision of 2026-12-18, build bit 24) has restart tests only for one-component Taylor-Green
+runs on A30 GPUs within one node, in single precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC
+STRPRC 4): split runs, odd checkpoints and changes of the process grid, of the compute tile and of the layout of the
+shared buffer (LBFAST_FUSED_HO_SLOTS); bitwise continuation of other runs is still to be qualified (docs/RESTART.md,
+admission limits)`. Until 2026-12-18 one line served both platforms and named the A30 only.
+
+`HIGHORDER` is build bit 11 of the trailer, so a file of the second-order kernel and one of the high order are not
+continued exactly into each other (X4). The layout of the shared buffer of the high-order kernel
+(`LBFAST_FUSED_HO_SLOTS`, 19 resident slots or the grouped buffer of 10) and the compute tile are not recorded, so a
+continuation that changes them is admitted as exact. Since the candidate of 2026-12-18 (the grouped layout computes
+the coefficients of orders three to six in one pass, as the resident one) they are bitwise equivalent where measured:
+on NVIDIA the four layouts S19, T19, Sg and Tg in single precision, double precision and mixed precision 8/4, with fused
+multiply-add (every continuation across layouts on the A30 byte-identical to the uninterrupted run of the second
+layout); on AMD (MI250X, ROCm 6.3.4, LUMI package `lumi_ho2` of the notes repository) the three layouts that fit in
+single precision, T19, Tg and Sg (10 of 10 continuations byte-identical); with 8-byte arithmetic only Tg fits the LDS
+of an AMD workgroup ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), High order).
+
+**The numerical revision, build bit 24.** Before 2026-12-18 the file recorded no revision of this kernel, and a
+checkpoint of an earlier experimental revision of the branch was admitted as exact by a later one although the two
+round differently: the files of `b92050d` continued by `7b577f0` gave, on NVIDIA, valid states equal neither to the old
+nor to the new uninterrupted run for the grouped layouts in single and double precision, and on AMD for single and
+double precision (the arithmetic of the per-node phases changed); the resident layouts on NVIDIA, and mixed precision
+on the one deck measured on each platform, happened to continue byte for byte. Bit 24 now marks the files written by
+the arithmetic of the candidate of 2026-12-18 (`7b577f0`: the gather accumulators pinned before the barriers, the
+coefficients of orders three to six in one pass, no contraction in the per-node blocks on AMD):
+
+- a `HIGHORDER` build of `cuda_cpp` or `hip_cpp` (either platform) sets the bit; CUDA Fortran, the second order and
+  every build without `HIGHORDER` never set it, so their files and their continuations are unchanged (byte-identical
+  to those of `development`);
+- a high-order file of a C++ backend without the bit was written by a revision up to `7b577f0`, whose arithmetic the
+  file cannot tell: its exact continuation is refused with X4d (exit status 2, the run directory unchanged), **the
+  files of `7b577f0` and the mixed-precision files of earlier revisions included**, and it continues as a warm start
+  (`lrestart_exact = .false.`). The warm start loads every array of both buffers unchanged, so a file of `7b577f0`
+  continues exactly as its own chain (byte-identical to the uninterrupted run of `7b577f0` and of the current revision
+  on the A30, every layout and precision, the restart file but for bit 24); a file of `b92050d` continues as above;
+- a file with the bit read by an earlier version: every reader of format 2 (since `9e5b129`, 2026-11-26) compares the
+  whole build word, so the exact continuation is refused (X4, exit status 2) and the warm start admitted. The readers
+  since 2026-12-09 name the bit (`build bit 24 (file 1, build 0)`); the earlier ones, among them `v1.2.0` and
+  `v1.2.1`, print `build options differ:` without a name. No version before this one set a bit above 20 in any file
+  (every revision of every branch of the repository checked);
+- the bit identifies the revision, not the layout of the shared buffer nor the compute tile, which stay unrecorded
+  (equivalent bit for bit where measured, above);
+- one bit records one revision. A later change of the arithmetic of this kernel needs a new identifier, a decision of
+  the owner (for example a field of bits 24-27 whose value 1 is the present bit, compatible with every file written
+  so far).
+
+The format is otherwise unchanged; bit 21 stays reserved.
 
 The lines name what was verified with each backend; the host compiler is not named, because the restart
 tests passed with both hosts of the C++ CUDA backend in the same extent (section 7). Scaling (strong and
@@ -484,7 +522,7 @@ correction interval).
 | lattices of the second-order kernel (2026-12-15, branch `cpp-lattice-extension`; A30): Taylor-Green `64^3` D3Q15, D3Q19 and D3Q27 single precision with a body force, `cuda_fortran`, `cuda_cpp` (and its gfortran host for D3Q27) and HIP for NVIDIA ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Lattices) | a file of another lattice refused (`lattice: file 27, this build 19`, exit status 2), continued as a warm start with `lrestart_exact = .false.`; across backends refused (X4c), warm start with `.false.` | split runs 100 + 100 at one rank and at 2x2x2, a checkpoint of one rank continued at 2x2x2 and one of 2x2x2 continued at 1x1x2, an odd checkpoint (time-limit exit at step 105) continued to steps 199 and 200 with and without `lrestart_full`: restart file and frames byte-identical to the uninterrupted runs (`taylorgreen.dat` too, but for the last digit of one row when the decompositions differ: the order of the energy sums) |
 | lattices of the second-order kernel on AMD (2026-12-16, `efa4cc0` and the integrated code, tree `4719914e`; MI250X GCDs, ROCm 6.3.4, Cray MPICH 8.1.32, LUMI-G; [`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Verification on AMD of the lattices): Taylor-Green `64^3` D3Q15, D3Q19 and D3Q27 single precision with a body force, `hip_cpp` | a file of another lattice refused (exit status 2) and continued as a warm start with `lrestart_exact = .false.` | split runs 100 + 100 at one GCD and at 2x2x2, a checkpoint of one GCD continued at 2x2x2 and one of 2x2x2 continued at 1x1x2, an odd checkpoint (time limit at step 105) continued to steps 199 and 200: restart file and `.dat` files byte-identical to the uninterrupted runs, three lattices (job 24561926); on the integrated code, D3Q19, one GCD continued at 2x2x2 (job 24562346); D3Q19 and D3Q27, a checkpoint of one GCD continued at 2x2x4 over two nodes (16 GCDs) and one of 2x2x4 continued on one GCD: byte-identical (53 files each), the file written by 16 ranks equal to the one written by one GCD (job 24565383) |
 | 8-byte arithmetic and compute geometries of the second-order kernel in the C++ backends (2026-12-16 and 2026-12-17, `68209e1`, integrated unchanged; no format change: a file of 8-byte arithmetic carries `db = 8`, and `RB = 8` in double precision; the compute tile is not recorded): Taylor-Green `64^3` D3Q15, D3Q19 and D3Q27 with a body force in single precision, double precision and mixed precision 8/4; on A30 GPUs `cuda_fortran`, `cuda_cpp` with the nvfortran and the gfortran hosts and HIP for NVIDIA (jobs pt_V3 and pi_V3 1374219-1374221 of the notes repository); on MI250X GCDs `hip_cpp`, ROCm 6.3.4, Tp (`lumi_fp64`: jobs 24569764, 24569927 on LUMI-G) ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Precisions and compute geometries) | - | split runs 100 + 100 at 1 rank and `2x2x2`, 1 rank -> `2x2x2`, `2x2x2` -> `1x1x2`, odd checkpoints 105 -> 200 and -> 199 with and without `lrestart_full`, S -> Tp and Tp -> S: restart file and frames byte-identical to the uninterrupted run (`taylorgreen.dat` too, but where a leg runs on `2x2x2`: the reordered real64 sums of the energy); on AMD the same within one node and between 1 GCD and `2x2x4` GCDs on two nodes (D3Q19, D3Q27); a switch of precision (`d <-> s`, `d <-> m`, `s <-> m`) or of backend (`cuda_fortran`, `cuda_cpp`, `hip_cpp`) refused with exit status 2 and the expected `RESTART NOT EXACT` lines, continued as a warm start with exit status 0; a file of one host compiler continued by the other (one backend) admitted and exact. Not run: a file written on AMD read on NVIDIA (the files of LUMI could not be transferred on 2026-12-17) |
-| the high-order D3Q27 kernel in the C++ backends (branch `cpp-highorder`, EXPERIMENTAL; build bit 11 as for CUDA Fortran, the layout of the shared buffer not recorded): Taylor-Green `64^3` with a body force in single precision, double precision and mixed precision 8/4; A30 GPUs within one node: `cuda_cpp` (S19 and Tp grouped), its gfortran host (S19), HIP for NVIDIA (Tp grouped) (jobs ho_V2 1374214, ho_V3 1374215, ho_F1 1374234 of the notes repository; [`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), High order) | - | split runs 100 + 100 at 1 rank and `2x2x2`, 1 rank -> `2x2x2`, `2x2x2` -> `1x1x2`, odd checkpoints 105 -> 200 and -> 199 with and without `lrestart_full`, S19 -> T19: restart file and frames byte-identical to the uninterrupted run (`taylorgreen.dat` as at second order where a leg runs on `2x2x2`); S19 <-> Tp grouped exact in mixed precision, not bitwise in single and double precision for `b92050d` (fused multiply-add: the two layouts rounded differently; without it their uninterrupted runs are identical); **since the candidate of 2026-12-18 (jobs r2_V3 1374354, 1374358, 1374362): every ordered pair of S19, T19, Sg, Tg byte-identical to the uninterrupted run of the second layout in single, double and mixed precision, also 1 rank -> `2x2x2` across layouts, from an odd checkpoint, and with HIP for NVIDIA; a file of `b92050d` continued: byte for byte for S19, T19 and every layout in mixed precision, not for Sg and Tg in single and double precision**; a file of the nvfortran host continued by the gfortran host and the reverse: state exact; second order <-> high order refused (X4, exit status 2) and admitted as warm starts; across precisions and backends refused and admitted as warm starts. On AMD only `b92050d` in single precision (LUMI package `lumi_ho` q1: split runs, changes of grid, odd checkpoints exact; T19 -> Tg not bitwise) |
+| the high-order D3Q27 kernel in the C++ backends (branch `cpp-highorder`, EXPERIMENTAL; build bit 11 as for CUDA Fortran, the layout of the shared buffer not recorded): Taylor-Green `64^3` with a body force in single precision, double precision and mixed precision 8/4; A30 GPUs within one node: `cuda_cpp` (S19 and Tp grouped), its gfortran host (S19), HIP for NVIDIA (Tp grouped) (jobs ho_V2 1374214, ho_V3 1374215, ho_F1 1374234 of the notes repository; [`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), High order) | - | split runs 100 + 100 at 1 rank and `2x2x2`, 1 rank -> `2x2x2`, `2x2x2` -> `1x1x2`, odd checkpoints 105 -> 200 and -> 199 with and without `lrestart_full`, S19 -> T19: restart file and frames byte-identical to the uninterrupted run (`taylorgreen.dat` as at second order where a leg runs on `2x2x2`); S19 <-> Tp grouped exact in mixed precision, not bitwise in single and double precision for `b92050d` (fused multiply-add: the two layouts rounded differently; without it their uninterrupted runs are identical); **since the candidate of 2026-12-18 (jobs r2_V3 1374354, 1374358, 1374362): every ordered pair of S19, T19, Sg, Tg byte-identical to the uninterrupted run of the second layout in single, double and mixed precision, also 1 rank -> `2x2x2` across layouts, from an odd checkpoint, and with HIP for NVIDIA; a file of `b92050d` continued: byte for byte for S19, T19 and every layout in mixed precision, not for Sg and Tg in single and double precision**; a file of the nvfortran host continued by the gfortran host and the reverse: state exact; second order <-> high order refused (X4, exit status 2) and admitted as warm starts; across precisions and backends refused and admitted as warm starts. On AMD `b92050d` in single precision (LUMI package `lumi_ho` q1: split runs, changes of grid, odd checkpoints exact; T19 -> Tg not bitwise); **`7b577f0` on MI250X GCDs, ROCm 6.3.4 (LUMI package `lumi_ho2`, jobs 24607713 and 24607938): split runs at 1 GCD and `2x2x2`, 1 GCD -> `2x2x2`, `2x2x2` -> `1x1x2`, odd checkpoints 105 -> 200 and -> 199, 1 GCD -> `2x2x4`, `2x2x4` -> 1 GCD and -> `4x2x2` over two nodes exact in single (T19), double and mixed precision (Tg) (`taylorgreen.dat` as at second order); every ordered pair of T19, Tg, Sg in single precision byte-identical, also 1 GCD -> `2x2x2` and `2x2x4` -> `4x2x2` across layouts and from an odd checkpoint; a file of `b92050d`: not bitwise in single and double precision, bitwise in mixed precision on that deck**; **the numerical revision (build bit 24, 2026-12-18, jobs r3_X 1374438, r3_V3 1374435): the files of `7b577f0` (every layout) and of `b92050d` (S19, Tg), single, double and mixed precision, `cuda_cpp` with both hosts and HIP for NVIDIA, refused by the current revision with X4d (exit status 2, run directory unchanged), their warm start admitted and, for `7b577f0`, byte-identical to its uninterrupted run but for bit 24; the files of the current revision refused by the readers of `7b577f0`, `b92050d`, `development` (CUDA Fortran), `v1.2.1` and `9e5b129` (exit status 2) and admitted as warm starts; CUDA Fortran and the second order byte-identical to `development`, restarts across the two in both directions exact** |
 | host compiler of the C++ build (no build bit: the file records neither the compiler nor `Ekin0`; section 2): the build without OpenACC and CUDA Fortran ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Build without CUDA Fortran) with nvfortran 24.3 (HPC-X) and with gfortran 12.2.1 (Open MPI 4.1.6), linked with the same backend objects; Taylor-Green D3Q19 single precision with a body force, checkpoints at the even step 104 and at the odd step 105 (time limit), continued to steps 200 and 199 (time limit), `lrestart_full` `.true.` and `.false.`, pairs within and across the compilers; `64^3` at 1 rank, `1x1x2`, `2x2x1` on one node, and on two nodes with 8 ranks `64^3` as `2x2x2` and `64x64x128` as `1x1x8` | - | every continuation (96 on one node, job 1371815 on `eea7bac`; 64 on two nodes, job 1371916 on `3dbbcfd`): restart file byte-identical to the uninterrupted run of the writer, in both directions, no `RESTART` line; `taylorgreen.dat` byte-identical within one compiler, and across the compilers identical up to the checkpoint and then scaled by a constant factor (`Ekin0` recomputed by the continuing build: 1 -/+ 9.4e-8 on `64^3`, 9.8e-8 on `64x64x128`); on two nodes a checkpoint of either build continued by both gives byte-identical restart files and 3D frames |
 | fresh runs (no restart) | fields, frames and `.dat` files bit-identical to the code before this change | - |
 
