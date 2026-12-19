@@ -692,7 +692,7 @@ contains
       call fields_download(field,lbfast_transfer_diagnostic)
       call get_host(field,hw)
       call probe_check(hw,nbad,ntot,nbad_dir)
-      write(msg,'(a,i0,3a,3(a,i0,a,i0,a),2a)')'halo probe rank ',myrank,' ',name,' path ', &
+      write(msg,'(a,i0,3a,3(a,i0,a,i0),2a)')'halo probe rank ',myrank,' ',name,' path ', &
        'backend: interior ',nbad(1),' bad of ',ntot(1),', first halo layer ',nbad(2), &
        ' bad of ',ntot(2),', deeper halo tiles ',nbad(3),' bad of ',ntot(3),': ', &
        trim(merge('PASS','FAIL',sum(nbad)==0))
