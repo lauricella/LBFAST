@@ -1,0 +1,333 @@
+/* tests/backend/test_moments.cu: unit test of the moment kernel of the C++ backends (backends/cuda/lbfast_moments_cuda.cu,
+   backends/lbfast_backend.h, lbfast_moments_lb_step; EXPERIMENTAL, one component without FUSED_MOMENTS: MULTIHIT).
+   Built and run by tests/backend/run_unit_tests.sh.
+   Checks:
+   - the tile ranges (V8 of MOMENTS_KERNEL_PLAN.md): for every shape of 1 to 4 interior tiles per axis (64 shapes), the
+     launches of LBFAST_MOMENTS_ALL and those of LBFAST_MOMENTS_INT and LBFAST_MOMENTS_EXT together update every
+     interior tile exactly once and no halo tile (lbfast_moments_range_test, the launcher of the step);
+   - one step on a context of 16 x 24 x 8 nodes (2, 3, 1 tiles: one tile along z, two face kernels would update it
+     twice without the guards) with random moments, every node fluid: p* unchanged; u, v, w = RN_st(RN_db(u + 0.5 F))
+     with F = fx + ABC (MULTIHIT) computed on the host; the second-order moments equal to one of the roundings the
+     source admits (without or with the contraction of the multiply-add: the host evaluates both); forces = RN_st(F);
+     the halo tiles of the moments and of forces untouched; the other buffer untouched;
+   - ALL against INT followed by EXT, on two contexts with the same data: byte for byte (the update in place is not
+     idempotent, so a tile updated twice would differ);
+   - the ABC fields: elements of the arithmetic kind, the layout codes checked on the GPU;
+   - refusals: the same buffer as old and in, an unknown range, a null context.
+   One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
+#include "backends/common/lbfast_gpu_runtime.h"
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "defines.h"
+#include "backends/lbfast_backend.h"
+#include "backends/common/lbfast_precision.h"
+
+typedef lbfast_real_t real_t;
+typedef lbfast_store_t store_t;
+
+static int nfail = 0, npass = 0;
+
+static void check(bool ok, const char *what, const char *detail = "")
+{
+  printf("%s %s%s%s\n", ok ? "PASS" : "FAIL", what, detail[0] ? ": " : "", detail);
+  if (ok) ++npass; else ++nfail;
+}
+
+static const int T = GPUTILEX;
+
+static lbfast_ctx_desc make_desc(int dev, int nx, int ny, int nz)
+{
+  lbfast_ctx_desc d;
+  memset(&d, 0, sizeof(d));
+  d.struct_bytes = static_cast<int>(sizeof(d));
+  d.device = dev;
+  d.nx = nx;
+  d.ny = ny;
+  d.nz = nz;
+  d.nbuff = 1;
+  d.nxblock = nx / T + 2;
+  d.nyblock = ny / T + 2;
+  d.nzblock = nz / T + 2;
+  d.nhfields = 10;
+  d.nforces = 3;
+  d.elem_bytes = static_cast<int>(sizeof(store_t));
+  d.isf_bytes = 1;
+  d.print_bytes = 4;
+  d.stepskip = 1;
+  d.stream_mode = 1;
+  d.abi_version = LBFAST_ABI_VERSION;
+  d.real_bytes = static_cast<int>(sizeof(real_t));
+  d.host_elem_bytes = static_cast<int>(sizeof(store_t));
+  return d;
+}
+
+/* a pseudo-random number in [-1, 1) */
+static double rnd(uint64_t *s)
+{
+  *s = *s * 6364136223846793005ULL + 1442695040888963407ULL;
+  return static_cast<double>((*s >> 11) & ((1ULL << 52) - 1)) / static_cast<double>(1ULL << 51) - 1.0;
+}
+
+/* Fortran index of field(ii,jj,kk,c,b), from 1 */
+static int64_t tiled(int ii, int jj, int kk, int c, int ncomp, int b)
+{
+  return static_cast<int64_t>(b - 1) * T * T * T * ncomp + (ii - 1) + T * ((jj - 1) + T * ((kk - 1) + T * (c - 1)));
+}
+
+/* the products and sums the host evaluates in the arithmetic kind: volatile so that the host compiler neither
+   contracts nor reorders them; the contracted variant through fma() of the arithmetic type */
+static real_t mul(real_t a, real_t b) { volatile real_t r = a * b; return r; }
+static real_t add(real_t a, real_t b) { volatile real_t r = a + b; return r; }
+static real_t fmar(real_t a, real_t b, real_t c)
+{
+  return sizeof(real_t) == 4 ? static_cast<real_t>(fmaf(static_cast<float>(a), static_cast<float>(b), static_cast<float>(c)))
+                             : static_cast<real_t>(fma(static_cast<double>(a), static_cast<double>(b), static_cast<double>(c)));
+}
+static bool same_bits(store_t a, store_t b) { return memcmp(&a, &b, sizeof(a)) == 0; }
+
+struct Fields {
+  intptr_t ctx;
+  int nx, ny, nz, nblocks;
+};
+
+static int setup(Fields &F, int dev, int nx, int ny, int nz, const store_t *h, const store_t *h_other,
+                 const real_t *abc[3])
+{
+  F.nx = nx;
+  F.ny = ny;
+  F.nz = nz;
+  lbfast_ctx_desc d = make_desc(dev, nx, ny, nz);
+  F.nblocks = d.nxblock * d.nyblock * d.nzblock;
+  int e = lbfast_ctx_create(&d, &F.ctx);
+  const int64_t nh = static_cast<int64_t>(T) * T * T * 10 * F.nblocks, nf = static_cast<int64_t>(T) * T * T * 3 * F.nblocks;
+  const int64_t ni = static_cast<int64_t>(nx + 2) * (ny + 2) * (nz + 2), na = static_cast<int64_t>(nx) * ny * nz;
+  if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_HFIELDS_FLIP, 0, 0);
+  if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_HFIELDS_FLOP, 0, 0);
+  if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_ISFLUID, 2, 1); /* every node fluid */
+  if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_FORCES, 1, 0);
+  for (int a = 0; a < 3 && !e; ++a) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_ABCX + a, 0, 0);
+  if (!e) e = lbfast_field_upload(F.ctx, LBFAST_FIELD_HFIELDS_FLIP, h, nh * sizeof(store_t), sizeof(store_t), 1);
+  if (!e) e = lbfast_field_upload(F.ctx, LBFAST_FIELD_HFIELDS_FLOP, h_other, nh * sizeof(store_t), sizeof(store_t), 1);
+  for (int a = 0; a < 3 && !e; ++a)
+    e = lbfast_field_upload(F.ctx, LBFAST_FIELD_ABCX + a, abc[a], na * sizeof(real_t), sizeof(real_t), 1);
+  (void)nf;
+  (void)ni;
+  return e;
+}
+
+int main()
+{
+  int ndev = 0;
+  if (gpuGetDeviceCount(&ndev) != gpuSuccess || ndev < 1) {
+    printf("FAIL no GPU\nSUMMARY PASS 0 FAIL 1\n");
+    return 1;
+  }
+  const int dev = 0;
+  if (lbfast_device_select(dev) != 0) {
+    printf("FAIL device selection\nSUMMARY PASS 0 FAIL 1\n");
+    return 1;
+  }
+
+  /* 1. tile ranges */
+  {
+    int bad_shapes = 0;
+    char det[200] = "";
+    for (int nxb = 1; nxb <= 4; ++nxb)
+      for (int nyb = 1; nyb <= 4; ++nyb)
+        for (int nzb = 1; nzb <= 4; ++nzb) {
+          const int nxbl = nxb + 2, nybl = nyb + 2, nzbl = nzb + 2;
+          const int nbl = nxbl * nybl * nzbl;
+          unsigned int *cnt = static_cast<unsigned int *>(calloc(2 * nbl, sizeof(unsigned int)));
+          const int e = lbfast_moments_range_test(nxb, nyb, nzb, cnt);
+          int bad = e ? 1 : 0;
+          for (int z = 0; z < nzbl && !e; ++z)
+            for (int y = 0; y < nybl; ++y)
+              for (int x = 0; x < nxbl; ++x) {
+                const bool interior = x >= 1 && x <= nxb && y >= 1 && y <= nyb && z >= 1 && z <= nzb;
+                const int t = x + y * nxbl + z * nxbl * nybl;
+                const unsigned int want = interior ? 1u : 0u;
+                if (cnt[t] != want || cnt[nbl + t] != want) ++bad;
+              }
+          if (bad) {
+            if (!bad_shapes) snprintf(det, sizeof(det), "first wrong shape %d x %d x %d tiles", nxb, nyb, nzb);
+            ++bad_shapes;
+          }
+          free(cnt);
+        }
+    char msg[260];
+    snprintf(msg, sizeof(msg), "64 shapes of 1 to 4 tiles per axis, %d wrong%s%s", bad_shapes, det[0] ? ", " : "", det);
+    check(bad_shapes == 0, "tile ranges: ALL and INT+EXT update every interior tile once and no halo tile", msg);
+  }
+
+  /* 2-3. one step against the host, and ALL against INT + EXT */
+  const int nx = 16, ny = 24, nz = 8;
+  lbfast_ctx_desc d0 = make_desc(dev, nx, ny, nz);
+  const int nblocks = d0.nxblock * d0.nyblock * d0.nzblock;
+  const int64_t nh = static_cast<int64_t>(T) * T * T * 10 * nblocks, nf = static_cast<int64_t>(T) * T * T * 3 * nblocks;
+  const int64_t na = static_cast<int64_t>(nx) * ny * nz;
+  store_t *h = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
+  store_t *h2 = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
+  store_t *o = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
+  store_t *g = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
+  store_t *fo = static_cast<store_t *>(malloc(nf * sizeof(store_t)));
+  real_t *abc[3];
+  uint64_t seed = 12345;
+  for (int64_t q = 0; q < nh; ++q) {
+    h[q] = static_cast<store_t>(0.05 * rnd(&seed));
+    o[q] = static_cast<store_t>(0.05 * rnd(&seed));
+  }
+  for (int a = 0; a < 3; ++a) {
+    abc[a] = static_cast<real_t *>(malloc(na * sizeof(real_t)));
+    for (int64_t q = 0; q < na; ++q) abc[a][q] = static_cast<real_t>(1.0e-3 * rnd(&seed));
+  }
+  const double fxd = 1.0e-6, fyd = -0.7e-6, fzd = 0.4e-6;
+  Fields A, B;
+  int e = setup(A, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc));
+  if (!e) e = setup(B, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc));
+  check(e == 0, "two contexts with the moments, isfluid, forces and the ABC fields");
+  if (!e) {
+    int s1 = lbfast_moments_lb_step(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_HFIELDS_FLIP, LBFAST_MOMENTS_ALL, fxd, fyd,
+                                    fzd);
+    int s2 = lbfast_moments_lb_step(B.ctx, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_HFIELDS_FLIP, LBFAST_MOMENTS_INT, fxd, fyd,
+                                    fzd);
+    if (!s2)
+      s2 = lbfast_moments_lb_step(B.ctx, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_HFIELDS_FLIP, LBFAST_MOMENTS_EXT, fxd, fyd,
+                                  fzd);
+    char det[160];
+    snprintf(det, sizeof(det), "status ALL %d, INT then EXT %d", s1, s2);
+    check(s1 == 0 && s2 == 0, "steps of the moment kernel", det);
+    /* the step against the host */
+    int eA = lbfast_field_download(A.ctx, LBFAST_FIELD_HFIELDS_FLIP, g, nh * sizeof(store_t), sizeof(store_t), 1);
+    if (!eA) eA = lbfast_field_download(A.ctx, LBFAST_FIELD_FORCES, fo, nf * sizeof(store_t), sizeof(store_t), 1);
+    int64_t bad_p = 0, bad_u = 0, bad_a2 = 0, bad_f = 0, bad_halo = 0, n_fma = 0, n_nofma = 0;
+    const real_t fx = static_cast<real_t>(fxd), fy = static_cast<real_t>(fyd), fz = static_cast<real_t>(fzd);
+    for (int b = 1; b <= nblocks && !eA; ++b) {
+      const int bx = (b - 1) % d0.nxblock, by = ((b - 1) / d0.nxblock) % d0.nyblock, bz = (b - 1) / (d0.nxblock * d0.nyblock);
+      const bool interior = bx >= 1 && bx <= nx / T && by >= 1 && by <= ny / T && bz >= 1 && bz <= nz / T;
+      for (int kk = 1; kk <= T; ++kk)
+        for (int jj = 1; jj <= T; ++jj)
+          for (int ii = 1; ii <= T; ++ii) {
+            if (!interior) {
+              for (int c = 1; c <= 10; ++c)
+                if (!same_bits(g[tiled(ii, jj, kk, c, 10, b)], h[tiled(ii, jj, kk, c, 10, b)])) ++bad_halo;
+              for (int c = 1; c <= 3; ++c)
+                if (fo[tiled(ii, jj, kk, c, 3, b)] != static_cast<store_t>(0)) ++bad_halo;
+              continue;
+            }
+            const int i = (bx - 1) * T + ii, j = (by - 1) * T + jj, k = (bz - 1) * T + kk;
+            const int64_t oa = (i - 1) + static_cast<int64_t>(nx) * ((j - 1) + static_cast<int64_t>(ny) * (k - 1));
+            real_t F[3] = {fx, fy, fz};
+#if defined(MULTIHIT)
+            for (int a = 0; a < 3; ++a) F[a] = add(F[a], mul(static_cast<real_t>(1.0), abc[a][oa]));
+#endif
+            if (!same_bits(g[tiled(ii, jj, kk, 1, 10, b)], h[tiled(ii, jj, kk, 1, 10, b)])) ++bad_p;
+            real_t um[3];
+            for (int a = 0; a < 3; ++a) {
+              um[a] = add(static_cast<real_t>(h[tiled(ii, jj, kk, 2 + a, 10, b)]), mul(static_cast<real_t>(0.5), F[a]));
+              if (!same_bits(g[tiled(ii, jj, kk, 2 + a, 10, b)], static_cast<store_t>(um[a]))) ++bad_u;
+              if (!same_bits(fo[tiled(ii, jj, kk, 1 + a, 3, b)], static_cast<store_t>(F[a]))) ++bad_f;
+            }
+            /* diagonal: pxx + F u */
+            for (int a = 0; a < 3; ++a) {
+              const real_t p = static_cast<real_t>(h[tiled(ii, jj, kk, 5 + a, 10, b)]);
+              const store_t v0 = static_cast<store_t>(add(p, mul(F[a], um[a])));
+              const store_t v1 = static_cast<store_t>(fmar(F[a], um[a], p));
+              const store_t got = g[tiled(ii, jj, kk, 5 + a, 10, b)];
+              if (same_bits(got, v0)) ++n_nofma; else if (same_bits(got, v1)) ++n_fma; else ++bad_a2;
+            }
+            /* off-diagonal: pab + HALF (Fb ua + Fa ub); pairs (comp, b, a): pxy (8: y,x), pxz (9: z,x), pyz (10: z,y) */
+            const int pr[3][3] = {{8, 1, 0}, {9, 2, 0}, {10, 2, 1}};
+            for (int q = 0; q < 3; ++q) {
+              const int c = pr[q][0], bb = pr[q][1], aa = pr[q][2];
+              const real_t p = static_cast<real_t>(h[tiled(ii, jj, kk, c, 10, b)]);
+              const real_t S0 = add(mul(F[bb], um[aa]), mul(F[aa], um[bb]));
+              const real_t S1 = fmar(F[bb], um[aa], mul(F[aa], um[bb]));
+              const real_t S2 = fmar(F[aa], um[bb], mul(F[bb], um[aa]));
+              const store_t got = g[tiled(ii, jj, kk, c, 10, b)];
+              const store_t v0 = static_cast<store_t>(add(p, mul(static_cast<real_t>(0.5), S0)));
+              const store_t v1 = static_cast<store_t>(add(p, mul(static_cast<real_t>(0.5), S1)));
+              const store_t v2 = static_cast<store_t>(add(p, mul(static_cast<real_t>(0.5), S2)));
+              if (same_bits(got, v0)) ++n_nofma; else if (same_bits(got, v1) || same_bits(got, v2)) ++n_fma; else ++bad_a2;
+            }
+          }
+    }
+    char m2[300];
+    snprintf(m2, sizeof(m2), "p* changed %lld, u/v/w wrong %lld, forces wrong %lld, second-order moments wrong %lld (equal to "
+             "the value without contraction %lld, to a contracted one only %lld), halo tiles changed %lld",
+             (long long)bad_p, (long long)bad_u, (long long)bad_f, (long long)bad_a2, (long long)n_nofma, (long long)n_fma,
+             (long long)bad_halo);
+    check(eA == 0 && bad_p == 0 && bad_u == 0 && bad_f == 0 && bad_a2 == 0 && bad_halo == 0,
+          "one step against the host (16 x 24 x 8 nodes, one tile along z)", m2);
+    /* the other buffer untouched */
+    int eo = lbfast_field_download(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, h2, nh * sizeof(store_t), sizeof(store_t), 1);
+    check(eo == 0 && memcmp(h2, o, nh * sizeof(store_t)) == 0, "the other buffer (old) untouched");
+    /* ALL against INT + EXT */
+    store_t *gB = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
+    store_t *foB = static_cast<store_t *>(malloc(nf * sizeof(store_t)));
+    int eB = lbfast_field_download(B.ctx, LBFAST_FIELD_HFIELDS_FLIP, gB, nh * sizeof(store_t), sizeof(store_t), 1);
+    if (!eB) eB = lbfast_field_download(B.ctx, LBFAST_FIELD_FORCES, foB, nf * sizeof(store_t), sizeof(store_t), 1);
+    check(eB == 0 && memcmp(g, gB, nh * sizeof(store_t)) == 0 && memcmp(fo, foB, nf * sizeof(store_t)) == 0,
+          "ALL = INT followed by EXT, moments and forces byte for byte");
+    free(gB);
+    free(foB);
+    /* 4. the ABC fields */
+    int64_t by = 0;
+    int el = 0, mt = 0, dv = -1;
+    const int ei = lbfast_field_info(A.ctx, LBFAST_FIELD_ABCY, &by, &el, &mt, &dv);
+    char m4[160];
+    snprintf(m4, sizeof(m4), "%lld bytes of %d-byte elements, memory type %d", (long long)by, el, mt);
+    check(ei == 0 && el == static_cast<int>(sizeof(real_t)) && by == na * static_cast<int64_t>(sizeof(real_t)),
+          "ABC field of the arithmetic kind (nx ny nz elements)", m4);
+    /* layout codes: element (i,j,k) of field f: (64+f)*2^23 + (i + 37 j + 1369 k) mod 2^23, both halves with 8 bytes */
+    for (int a = 0; a < 3; ++a) {
+      const int f = LBFAST_FIELD_ABCX + a;
+      for (int k = 1; k <= nz; ++k)
+        for (int j = 1; j <= ny; ++j)
+          for (int i = 1; i <= nx; ++i) {
+            const uint64_t c = static_cast<uint64_t>((64 + f) * 8388608LL + ((i + 37LL * j + 1369LL * k) % 8388608LL));
+            const int64_t q = (i - 1) + static_cast<int64_t>(nx) * ((j - 1) + static_cast<int64_t>(ny) * (k - 1));
+            if (sizeof(real_t) == 4) {
+              const uint32_t w = static_cast<uint32_t>(c);
+              memcpy(&abc[a][q], &w, 4);
+            } else {
+              const uint64_t w = (c << 32) | c;
+              memcpy(&abc[a][q], &w, 8);
+            }
+          }
+    }
+    int64_t mism = 0, total = 0;
+    for (int a = 0; a < 3; ++a) {
+      int64_t mm = -1;
+      int ec = lbfast_field_upload(A.ctx, LBFAST_FIELD_ABCX + a, abc[a], na * sizeof(real_t), sizeof(real_t), 1);
+      if (!ec) ec = lbfast_field_check_codes(A.ctx, LBFAST_FIELD_ABCX + a, &mm);
+      total += ec ? 1 : mm;
+      mism += mm < 0 ? 1 : mm;
+    }
+    char m5[100];
+    snprintf(m5, sizeof(m5), "%lld mismatching elements", (long long)total);
+    check(total == 0, "layout codes of ABCx, ABCy, ABCz checked on the GPU", m5);
+    /* 5. refusals */
+    const int r1 = lbfast_moments_lb_step(A.ctx, LBFAST_FIELD_HFIELDS_FLIP, LBFAST_FIELD_HFIELDS_FLIP, LBFAST_MOMENTS_ALL,
+                                          fxd, fyd, fzd);
+    const int r2 = lbfast_moments_lb_step(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_HFIELDS_FLIP, 7, fxd, fyd, fzd);
+    const int r3 = lbfast_moments_lb_step(0, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_HFIELDS_FLIP, LBFAST_MOMENTS_ALL, fxd,
+                                          fyd, fzd);
+    char m6[120];
+    snprintf(m6, sizeof(m6), "statuses %d %d %d", r1, r2, r3);
+    check(r1 != 0 && r2 != 0 && r3 != 0, "refusals: the same buffer as old and in, an unknown range, a null context", m6);
+    lbfast_ctx_destroy(A.ctx);
+    lbfast_ctx_destroy(B.ctx);
+  }
+  free(h);
+  free(h2);
+  free(o);
+  free(g);
+  free(fo);
+  for (int a = 0; a < 3; ++a) free(abc[a]);
+  printf("SUMMARY PASS %d FAIL %d\n", npass, nfail);
+  return nfail ? 1 : 0;
+}

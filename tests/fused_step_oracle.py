@@ -6,7 +6,8 @@
 Scope: one component with FUSED_MOMENTS, D3Q15, D3Q19 or D3Q27 without HIGHORDER, a fully periodic
 box without solid nodes: the configurations of the C++ backends and of the matching CUDA Fortran
 builds, in single precision (PRC 4, STRPRC 4) and (EXPERIMENTAL, 2026-12) in double precision (PRC 8)
-and with 8-byte arithmetic and 4-byte storage (PRC 8, MIXEDPRC, STRPRC 4).
+and with 8-byte arithmetic and 4-byte storage (PRC 8, MIXEDPRC, STRPRC 4). Also (2026-12, the moment
+kernel) one component with MULTIHIT, without FUSED_MOMENTS (build bit 9 set, bit 4 clear): see below.
 
 FILE is an output/restart.raw (format 2, tests/restart_v2.py) written with lrestart_full = .true.:
 it holds the moments after the last step N (arrays 101-110) and after step N-1 (arrays 201-210).
@@ -54,6 +55,15 @@ uses the force in the arithmetic kind, the collision the force rounded to the st
 and the ten outputs once at the end. Each of these roundings adds u_s (|value| + its error) to the
 running error, u_s = 2^-24, and the final one u_s (|reference| + bound) to the bound. In single and in
 double precision those roundings are the identity (u_s = 0) and the force is the same in both places.
+
+Moment kernel (MULTIHIT, no FUSED_MOMENTS; moments_LB_kernel then fused_LB_kernel): the other buffer
+(201-210) holds the moments of step N-1 already updated by the moment kernel (u' and a2', rounded to the
+storage kind), so the update above is not applied again; the collision uses the force the moment kernel
+stored, RN_st(F) with F = fx + ABC(x) per node in the arithmetic kind. The ABC acceleration is recomputed
+here from the scalars 56-60 (abc_ampl, abc_a, abc_b, abc_c, abc_mode) and the global indices with the
+formula of setup_abc_forcing (init_conditions_module.f90), in float64 and rounded once to the arithmetic
+kind; numpy's sin and cos may differ from those of the host library, so ABC is treated as known within one
+unit of the arithmetic kind (as omega within two), an error carried by the running error analysis.
 
 --controls repeats the comparison against four deliberately wrong references (a direction pair
 dropped, the off-diagonal second-order factor 1/(2 cs^4) instead of 1/cs^4, omega and the axis
@@ -141,25 +151,27 @@ class EB:
         return EB(self.v, self.e + US * (np.abs(self.v) + self.e))
 
 
-def coefficients(m, omega, F, Fs=None):
+def coefficients(m, omega, F, Fs=None, update=True):
     """Post-collision coefficients A_k (EB) of every node from the stored moments m[0..9] (float64
     arrays of the stored values), in the order of the operations of the kernel. F: the force in the
     arithmetic kind (the moment update); Fs: the force rounded to the storage kind (the collision;
-    F when omitted)."""
+    F when omitted). Each force is a float or an array, or an EB with its error. update: False for the
+    moment kernel (the stored moments are already updated)."""
     p, u, v, w, pxx, pyy, pzz, pxy, pxz, pyz = [EB(x) for x in m]
-    fx, fy, fz = [EB(x) for x in F]
+    fx, fy, fz = [x if isinstance(x, EB) else EB(x) for x in F]
     half = EB(0.5)
-    # moment update of FUSED_MOMENTS (the division by ONE is exact), in the arithmetic kind, its
-    # results rounded to the storage kind
-    um, vm, wm = u + half * fx, v + half * fy, w + half * fz
-    pxx, pyy, pzz = pxx + fx * um, pyy + fy * vm, pzz + fz * wm
-    pxy = pxy + half * (fy * um + fx * vm)
-    pxz = pxz + half * (fz * um + fx * wm)
-    pyz = pyz + half * (fz * vm + fy * wm)
-    u, v, w = um.to_storage(), vm.to_storage(), wm.to_storage()
-    pxx, pyy, pzz = pxx.to_storage(), pyy.to_storage(), pzz.to_storage()
-    pxy, pxz, pyz = pxy.to_storage(), pxz.to_storage(), pyz.to_storage()
-    fx, fy, fz = [EB(x) for x in (F if Fs is None else Fs)]
+    if update:
+        # moment update of FUSED_MOMENTS (the division by ONE is exact), in the arithmetic kind, its
+        # results rounded to the storage kind
+        um, vm, wm = u + half * fx, v + half * fy, w + half * fz
+        pxx, pyy, pzz = pxx + fx * um, pyy + fy * vm, pzz + fz * wm
+        pxy = pxy + half * (fy * um + fx * vm)
+        pxz = pxz + half * (fz * um + fx * wm)
+        pyz = pyz + half * (fz * vm + fy * wm)
+        u, v, w = um.to_storage(), vm.to_storage(), wm.to_storage()
+        pxx, pyy, pzz = pxx.to_storage(), pyy.to_storage(), pzz.to_storage()
+        pxy, pxz, pyz = pxy.to_storage(), pxz.to_storage(), pyz.to_storage()
+    fx, fy, fz = [x if isinstance(x, EB) else EB(x) for x in (F if Fs is None else Fs)]
     # non-equilibrium part
     pxx, pyy, pzz = pxx - u * u, pyy - v * v, pzz - w * w
     pxy, pxz, pyz = pxy - u * v, pxz - u * w, pyz - v * w
@@ -172,6 +184,24 @@ def coefficients(m, omega, F, Fs=None):
     a_yz = v * w + om * pyz + half * (v * fz + w * fy)
     a0 = p - EB(1.5) * (a_xx + a_yy + a_zz)
     return [a0, u + half * fx, v + half * fy, w + half * fz, a_xx, a_yy, a_zz, a_xy, a_xz, a_yz]
+
+
+def abc_field(desc, sc, db):
+    """The ABC acceleration of setup_abc_forcing on the global grid (float64 arrays of the values rounded to the
+    arithmetic kind): a_x = a0 (A sin(k z) + C cos(k y)), a_y = a0 (B sin(k x) + A cos(k z)), a_z = a0 (C sin(k y) +
+    B cos(k x)), k = 2 pi m, x = (gi-1)/lx."""
+    lx, ly, lz = desc["lx"], desc["ly"], desc["lz"]
+    a0, ca, cb, cc = (float(sc[i]) for i in (56, 57, 58, 59))
+    k = 2.0 * np.pi * float(int(round(sc[60])))
+    hx = (np.arange(lx, dtype=np.float64)) / lx
+    hy = (np.arange(ly, dtype=np.float64)) / ly
+    hz = (np.arange(lz, dtype=np.float64)) / lz
+    X, Y, Z = np.meshgrid(hx, hy, hz, indexing="ij")
+    ax = a0 * (ca * np.sin(k * Z) + cc * np.cos(k * Y))
+    ay = a0 * (cb * np.sin(k * X) + ca * np.cos(k * Z))
+    az = a0 * (cc * np.sin(k * Y) + cb * np.cos(k * X))
+    rd = np.float32 if db == 4 else np.float64
+    return [x.astype(rd).astype(np.float64) for x in (ax, ay, az)]
 
 
 def step(A, c, w, factors, drop=()):
@@ -272,8 +302,11 @@ def main():
     for b, name in ((0, "TWOCOMPONENT"), (3, "INTERNAL_OBSTACLES"), (11, "HIGHORDER")):
         if (bits >> b) & 1:
             sys.exit("ORACLE ERROR: {} is outside the scope of this reference".format(name))
-    if not (bits >> 4) & 1:
-        sys.exit("ORACLE ERROR: the build has no FUSED_MOMENTS")
+    moment_kernel = not (bits >> 4) & 1
+    if moment_kernel and not (bits >> 9) & 1:
+        sys.exit("ORACLE ERROR: without FUSED_MOMENTS only MULTIHIT (one component, the moment kernel) is in the scope")
+    if moment_kernel and any(i not in desc["scalars"] for i in (56, 57, 58, 59, 60)):
+        sys.exit("ORACLE ERROR: a MULTIHIT file without the scalars 56-60 of the ABC forcing")
     if desc["pbc_bits"] != 7 or desc["openbc"] != 0:
         sys.exit("ORACLE ERROR: the box must be fully periodic without open faces")
     arr = rv.arrays(a.file, desc)
@@ -293,7 +326,18 @@ def main():
     omega = EB(float(omega32), 2 * U * float(omega32))
     c, w = lattice(q)
     factors = [fac for _, fac in COEF]
-    coef = coefficients(old, omega, F, Fs)
+    Fsum = [float(n_ * f) for n_, f in zip([desc["lx"] * desc["ly"] * desc["lz"]] * 3, F)]
+    if moment_kernel:
+        # the force stored by the moment kernel: RN_st(RN_db(fx + ABC)), ABC within one unit of the arithmetic kind
+        abc = abc_field(desc, sc, db)
+        rd = np.float32 if db == 4 else np.float64
+        Fn = [(rd(F[a]) + abc[a].astype(rd)).astype(rd).astype(np.float64) for a in range(3)]
+        Fsn = [x.astype(np.float32).astype(np.float64) for x in Fn] if strdb == 4 else Fn
+        Fs = [EB(Fsn[a], U * np.abs(abc[a]) + U * np.abs(Fn[a]) + US * np.abs(Fn[a])) for a in range(3)]
+        Fsum = [float(np.sum(x)) for x in Fsn]
+        coef = coefficients(old, omega, Fs, Fs, update=False)
+    else:
+        coef = coefficients(old, omega, F, Fs)
     A = [x.v for x in coef]
     Aerr = [x.e for x in coef]
     o = step(A, c, w, factors)
@@ -316,11 +360,12 @@ def main():
     for j, ax in ((1, 0), (2, 1), (3, 2)):
         cons["sum_{}_increase_file".format(NAMES[j])] = float(np.sum(new[j]) - np.sum(old[j]))
         cons["sum_{}_increase_reference".format(NAMES[j])] = float(np.sum(ref[j]) - np.sum(old[j]))
-        cons["sum_{}_increase_expected".format(NAMES[j])] = n * F[ax]
+        cons["sum_{}_increase_expected".format(NAMES[j])] = Fsum[ax]
     ok = all(r["max_ratio_to_bound"] <= 1.0 for r in res)
-    print("ORACLE {}: D3Q{}, grid {}x{}x{}, step {} from {}, visc1 {:.9g}, omega {:.9g}, force {}".format(
+    print("ORACLE {}: D3Q{}, grid {}x{}x{}, step {} from {}, visc1 {:.9g}, omega {:.9g}, force {}{}".format(
         a.file, q, desc["lx"], desc["ly"], desc["lz"], desc["step"], desc["step"] - 1, float(visc1),
-        float(omega32), F))
+        float(omega32), F, "; moment kernel (MULTIHIT, abc_ampl {:g}, mode {:d})".format(
+            desc["scalars"][56], int(round(desc["scalars"][60]))) if moment_kernel else ""))
     if (db, strdb) != (4, 4):
         print("  kinds: arithmetic {} bytes (u = 2^{}), storage {} bytes{}".format(
             db, -24 if db == 4 else -53, strdb, " (rounding u_s = 2^-24)" if US > 0 else ""))
@@ -334,7 +379,7 @@ def main():
             r["diff_in_ulp_of_scale"], r["max_ratio_to_bound"], r["max_bound_over_scale"]))
     print("  conservation: sum p* before {:.9e}, after (file) {:.9e}, after (reference) {:.9e}".format(
         cons["sum_p_before"], cons["sum_p_after_file"], cons["sum_p_after_reference"]))
-    print("  momentum increase per component (file / reference / n F): " + "; ".join(
+    print("  momentum increase per component (file / reference / sum of the force): " + "; ".join(
         "{:.6e} / {:.6e} / {:.6e}".format(cons["sum_{}_increase_file".format(nm)],
                                           cons["sum_{}_increase_reference".format(nm)],
                                           cons["sum_{}_increase_expected".format(nm)])
@@ -349,7 +394,8 @@ def main():
             oc = step(A, c, w, kw.get("factors", factors), kw.get("drop", ()))
             rc = compare(new, stored(oc), bnd, mant)
             ctrl[name] = max(r["max_ratio_to_bound"] for r in rc)
-        A_om = [x.v for x in coefficients(old, EB(float(omega32) * (1 + 1e-4)), F, Fs)]
+        A_om = [x.v for x in (coefficients(old, EB(float(omega32) * (1 + 1e-4)), Fs, Fs, update=False)
+                              if moment_kernel else coefficients(old, EB(float(omega32) * (1 + 1e-4)), F, Fs))]
         ctrl["omega_rel_1e-4"] = max(r["max_ratio_to_bound"] for r in compare(new, stored(step(A_om, c, w, factors)), bnd, mant))
         w_ax = [wl * (1 + 1e-4) if sum(x * x for x in cl) == 1 else wl for cl, wl in zip(c, w)]
         ctrl["axis_weight_rel_1e-4"] = max(r["max_ratio_to_bound"] for r in compare(new, stored(step(A, c, w_ax, factors)), bnd, mant))
