@@ -1,6 +1,6 @@
 #include "defines.h"
-! HF_FLIP and HF_FLOP name the two buffers of the moments in the calls of the halo exchange and of
-! the fused kernel: the arrays, or with the C++ backend their identifiers in the backend context
+! HF_FLIP and HF_FLOP name the two buffers of the moments in the calls of the halo exchange, of the moment kernel
+! and of the fused kernel: the arrays, or with the C++ backend their identifiers in the backend context
 ! (backend_fields_module.f90), which owns their device memory
 #ifdef LBFAST_CPP_BACKEND
 #define HF_FLIP lbfast_field_hfields_flip
@@ -30,8 +30,8 @@ module integrator_module
            exchange_auxfields_sendrecv,exchange_auxfields_intpbc,exchange_auxfields_wait, &
 #ifndef LBFAST_CPP_BACKEND
            exchange_hfields_sendrecv,exchange_hfields_intpbc,exchange_hfields_wait, &
-#endif
            exchange_forces_sendrecv,exchange_forces_intpbc,exchange_forces_wait, &
+#endif
 #ifdef CRAY 
            int_buffpbc,nbuffpbc_int, &
 #endif
@@ -79,6 +79,12 @@ module integrator_module
    ! the step of the fused kernel and the interface probe of the C++ backend, in standard Fortran
    ! (backend_driver_module.f90), under the names the calls use
    use backend_driver, only : fused_lb_cuda=>fused_LB_backend,cuda_cpp_probe
+#ifndef FUSED_MOMENTS
+   ! without FUSED_MOMENTS (EXPERIMENTAL, one component: MULTIHIT) the moment kernel of the backend; the calls name the
+   ! buffers of the moments by identifier (HF_FLIP, HF_FLOP), as those of the fused kernel
+   use backend_driver, only : moments_LB_cuda=>moments_LB_backend,moments_LB_cuda_int=>moments_LB_backend_int, &
+    moments_LB_cuda_ext=>moments_LB_backend_ext
+#endif
 #endif
 #ifdef LBFAST_CPP_BACKEND
    ! C++ backend: the halo exchange of the moments goes through backend_halo_module.f90, which runs
@@ -86,6 +92,11 @@ module integrator_module
    use backend_halo, only : exchange_hfields_sendrecv=>halo_hfields_sendrecv, &
            exchange_hfields_intpbc=>halo_hfields_intpbc,exchange_hfields_wait=>halo_hfields_wait, &
            halo_hfields_setup,halo_hfields_finalize,halo_hfields_probe
+   ! the exchange of the forces in the backend (without FUSED_MOMENTS): exchange_forces_* of mpi_module.f90 are
+   ! OpenACC loops, which in this build would run on the host arrays without an error
+   use backend_halo, only : exchange_forces_sendrecv=>halo_forces_sendrecv, &
+           exchange_forces_intpbc=>halo_forces_intpbc,exchange_forces_wait=>halo_forces_wait, &
+           halo_forces_setup,halo_forces_finalize,halo_forces_probe
    ! the device fields belong to a context of the backend (backend_fields_module.f90)
    use backend_fields, only : fields_setup,fields_finalize,fields_loop_mark,fields_upload,fields_download
    use backend_interface, only : lbfast_field_hfields_flip,lbfast_field_hfields_flop, &
@@ -367,8 +378,12 @@ contains
 #endif
  
 #ifdef LBFAST_CPP_BACKEND
-      ! halo exchange of the moments of the C++ backend: path, buffers and tables (once)
+      ! halo exchange of the moments of the C++ backend: path, buffers and tables (once); without FUSED_MOMENTS also
+      ! the exchange of the forces written by the moment kernel
       call halo_hfields_setup
+#ifndef FUSED_MOMENTS
+      call halo_forces_setup
+#endif
 #endif
 	  !***********************************pbcs boundary conditions ********************************!
       if(ldiagnostic)call start_timing2("LB","ex_hfields_sendrecv")
@@ -388,6 +403,9 @@ contains
       ! halo probe, only when LBFAST_CUDA_CPP_HALO_PROBE is 1; the state of the run is restored
       call halo_hfields_probe(lbfast_field_hfields_flip,'hfields_flip')
       call halo_hfields_probe(lbfast_field_hfields_flop,'hfields_flop')
+#ifndef FUSED_MOMENTS
+      call halo_forces_probe()
+#endif
 #endif
 
       ! start diagnostic if requested
@@ -600,7 +618,7 @@ contains
 #ifdef ASYNCMPI
 #ifndef FUSED_MOMENTS
          if(ldiagnostic)call start_timing2("LB","moments_LB_cuda_ext")
-         call moments_LB_cuda_ext(hfields_flop,hfields_flip &
+         call moments_LB_cuda_ext(HF_FLOP,HF_FLIP &
 #ifdef TWOCOMPONENT         
           ,phifields_flip &
 #endif
@@ -627,7 +645,7 @@ contains
 		 
 #ifndef FUSED_MOMENTS
 		 if(ldiagnostic)call start_timing2("LB","moments_LB_cuda_int")
-         call moments_LB_cuda_int(hfields_flop,hfields_flip &
+         call moments_LB_cuda_int(HF_FLOP,HF_FLIP &
 #ifdef TWOCOMPONENT         
           ,phifields_flip &
 #endif
@@ -646,7 +664,7 @@ contains
 #else
 #ifndef FUSED_MOMENTS
          if(ldiagnostic)call start_timing2("LB","moments_LB_cuda")
-         call moments_LB_cuda(hfields_flop,hfields_flip &
+         call moments_LB_cuda(HF_FLOP,HF_FLIP &
 #ifdef TWOCOMPONENT         
           ,phifields_flip &
 #endif
@@ -949,7 +967,7 @@ contains
 #ifdef ASYNCMPI
 #ifndef FUSED_MOMENTS
          if(ldiagnostic)call start_timing2("LB","moments_LB_cuda_ext")
-         call moments_LB_cuda_ext(hfields_flip,hfields_flop &
+         call moments_LB_cuda_ext(HF_FLIP,HF_FLOP &
 #ifdef TWOCOMPONENT         
           ,phifields_flop &
 #endif
@@ -976,7 +994,7 @@ contains
 		 
 #ifndef FUSED_MOMENTS
          if(ldiagnostic)call start_timing2("LB","moments_LB_cuda_int")
-         call moments_LB_cuda_int(hfields_flip,hfields_flop &
+         call moments_LB_cuda_int(HF_FLIP,HF_FLOP &
 #ifdef TWOCOMPONENT         
           ,phifields_flop &
 #endif
@@ -996,7 +1014,7 @@ contains
 
 #ifndef FUSED_MOMENTS
          if(ldiagnostic)call start_timing2("LB","moments_LB_cuda")
-         call moments_LB_cuda(hfields_flip,hfields_flop &
+         call moments_LB_cuda(HF_FLIP,HF_FLOP &
 #ifdef TWOCOMPONENT         
           ,phifields_flop &
 #endif
@@ -1243,6 +1261,9 @@ contains
       ! release of the halo exchange of the backend: every MPI request has been completed; then
       ! of the context of the device fields, which the exchange uses
       call halo_hfields_finalize
+#ifndef FUSED_MOMENTS
+      call halo_forces_finalize
+#endif
       call fields_finalize
 #endif
       !$wait

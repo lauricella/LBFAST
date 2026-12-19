@@ -195,16 +195,21 @@ __device__ __forceinline__ void node_phase1(const int8_t *__restrict__ isfluid, 
 {
   LBFAST_HO_NODE_NOCONTRACT
   real_t press, u, v, w, pxx, pyy, pzz, pxy, pxz, pyz;
+#ifdef FUSED_MOMENTS
   real_t um, vm, wm;
+#endif
   real_t forcex, forcey, forcez, invrhophi_loc;
   real_t omega_loc;
   int myblock, ii, jj, kk;
   node_tile(i, j, k, nxblock, nxyblock, myblock, ii, jj, kk);
+#ifdef FUSED_MOMENTS
   const int isf = isfluid[isfluid_offset(i, j, k, nx, ny, nbuff)];
+#endif
 
   /* Fortran: invrhophi_loc = 1.0_db (no DENSRATIO) */
   invrhophi_loc = static_cast<real_t>(1.0);
 
+#ifdef FUSED_MOMENTS
   /* uniform body force, rounded to the storage kind as moments_LB_kernel stores it at fluid
      nodes; other nodes are skipped by moments_LB_kernel, so their stored force is read */
   if (abs(isf) == 1) {
@@ -216,6 +221,18 @@ __device__ __forceinline__ void node_phase1(const int8_t *__restrict__ isfluid, 
     forcey = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 2, nforces, myblock)]) * invrhophi_loc;
     forcez = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 3, nforces, myblock)]) * invrhophi_loc;
   }
+#else
+  /* without FUSED_MOMENTS (the moment kernel, lbfast_moments_cuda.cu): the force it stored at every node of the tile
+     and of its halo (the forces halo exchanged), as fused_LB_kernel_h of CUDA Fortran without FUSED_MOMENTS; the high
+     order with MULTIHIT is refused by lbfast_backend_check.h (not validated) */
+  (void)fx;
+  (void)fy;
+  (void)fz;
+  (void)isfluid;
+  forcex = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 1, nforces, myblock)]) * invrhophi_loc;
+  forcey = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 2, nforces, myblock)]) * invrhophi_loc;
+  forcez = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 3, nforces, myblock)]) * invrhophi_loc;
+#endif
 
   press = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 1, nhfields, myblock)]);
   u = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 2, nhfields, myblock)]);
@@ -228,6 +245,7 @@ __device__ __forceinline__ void node_phase1(const int8_t *__restrict__ isfluid, 
   pxz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 9, nhfields, myblock)]);
   pyz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 10, nhfields, myblock)]);
 
+#ifdef FUSED_MOMENTS
   /* FUSED_MOMENTS: the update of moments_LB_kernel (velocity plus half the body force,
      second-order moment plus the force term), with the same operations and the same rounding
      to the storage kind; /ONE stands for the division by the density, equal to one */
@@ -251,6 +269,7 @@ __device__ __forceinline__ void node_phase1(const int8_t *__restrict__ isfluid, 
     pxz = static_cast<real_t>(static_cast<store_t>(pxz));
     pyz = static_cast<real_t>(static_cast<store_t>(pyz));
   }
+#endif
 
   /* non-equilibrium part of the second-order Hermite moments, Pi_neq = a2 - u u */
   pxx = pxx - u * u;
@@ -317,7 +336,9 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
   extern __shared__ real_t abuf[];
 
   real_t press, u, v, w, pxx, pyy, pzz, pxy, pxz, pyz;
+#ifdef FUSED_MOMENTS
   real_t um, vm, wm;
+#endif
   real_t o0, ox, oy, oz, qxx, qyy, qzz, oxy, oxz, oyz;
   real_t forcex, forcey, forcez, invrhophi_loc;
   real_t fa, fb, ge, go;
@@ -380,11 +401,14 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
     const int k = (bz - 1) * TILE_DIMz + koff + hk;
     int myblock, ii, jj, kk;
     node_tile(i, j, k, nxblock, nxyblock, myblock, ii, jj, kk);
+#ifdef FUSED_MOMENTS
     const int isf = isfluid[isfluid_offset(i, j, k, nx, ny, nbuff)];
+#endif
 
     /* Fortran: invrhophi_loc = 1.0_db (no DENSRATIO) */
     invrhophi_loc = static_cast<real_t>(1.0);
 
+#ifdef FUSED_MOMENTS
     /* uniform body force, rounded to the storage kind as moments_LB_kernel stores it at fluid
        nodes; other nodes are skipped by moments_LB_kernel, so their stored force is read */
     if (abs(isf) == 1) {
@@ -396,6 +420,14 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
       forcey = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 2, nforces, myblock)]) * invrhophi_loc;
       forcez = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 3, nforces, myblock)]) * invrhophi_loc;
     }
+#else
+    /* without FUSED_MOMENTS (the moment kernel, lbfast_moments_cuda.cu; MULTIHIT): Fortran
+       forcex=real(forces_s(ii,jj,kk,1,myblock),kind=db)*invrhophi_loc at every node of the tile and of its halo (the
+       forces halo exchanged after the moment kernel), and no moment update below (the moment kernel applied it) */
+    forcex = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 1, nforces, myblock)]) * invrhophi_loc;
+    forcey = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 2, nforces, myblock)]) * invrhophi_loc;
+    forcez = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 3, nforces, myblock)]) * invrhophi_loc;
+#endif
 
     press = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 1, nhfields, myblock)]);
     u = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 2, nhfields, myblock)]);
@@ -408,6 +440,7 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
     pxz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 9, nhfields, myblock)]);
     pyz = static_cast<real_t>(hfields_in[tiled(ii, jj, kk, 10, nhfields, myblock)]);
 
+#ifdef FUSED_MOMENTS
     /* FUSED_MOMENTS: the update of moments_LB_kernel (velocity plus half the body force,
        second-order moment plus the force term), with the same operations and the same rounding
        to the storage kind; /ONE stands for the division by the density, equal to one */
@@ -431,6 +464,7 @@ __global__ void fused_LB_kernel(const int8_t *__restrict__ isfluid,
       pxz = static_cast<real_t>(static_cast<store_t>(pxz));
       pyz = static_cast<real_t>(static_cast<store_t>(pyz));
     }
+#endif
 
     /* non-equilibrium part of the second-order Hermite moments, Pi_neq = a2 - u u */
     pxx = pxx - u * u;

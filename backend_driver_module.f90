@@ -13,9 +13,14 @@
 !                     of the backend (the GPU of the rank is selected in start_mpi);
 !   fused_LB_backend  one step of the fused collide-and-stream kernel of the backend on the fields of
 !                     its context (the C++ branch of fused_LB_cuda);
+!   moments_LB_backend, moments_LB_backend_int, moments_LB_backend_ext
+!                     without FUSED_MOMENTS (EXPERIMENTAL, one component: MULTIHIT), the moment kernel of the
+!                     backend on the fields of its context, every interior tile or the ranges of ASYNCMPI (the C++
+!                     branches of moments_LB_cuda, moments_LB_cuda_int, moments_LB_cuda_ext);
 !   cuda_cpp_probe    the interface probe (LBFAST_CUDA_CPP_PROBE=1).
 ! The main program and the integrator import them under the names of lb_cuda_driver (setup_cuda,
-! fused_lb_cuda), so their calls are the same in both backends.
+! fused_lb_cuda, moments_LB_cuda, moments_LB_cuda_int, moments_LB_cuda_ext), so their calls are the same in both
+! backends.
 !------------------------------------------------------------------------------------------------
 module backend_driver
 
@@ -43,12 +48,18 @@ module backend_driver
     lbfast_field_probe_read,lbfast_field_probe_write,lbfast_field_hfields_flip,lbfast_field_hfields_flop, &
     lbfast_field_isfluid,lbfast_field_forces,lbfast_transfer_diagnostic,lbfast_device_info, &
     lbfast_device_current,lbfast_device_query
+#ifndef FUSED_MOMENTS
+   use backend_interface, only: lbfast_moments_lb_step,lbfast_moments_all,lbfast_moments_int,lbfast_moments_ext
+#endif
    use backend_fields, only: fields_ctx,fields_download,fields_poison_host_again
 
    implicit none
 
    private
    public :: setup_tiles,fused_LB_backend,cuda_cpp_probe
+#ifndef FUSED_MOMENTS
+   public :: moments_LB_backend,moments_LB_backend_int,moments_LB_backend_ext
+#endif
 
    ! integer kind of the width of a stored real (strdb): the probe compares the bit patterns of stored
    ! values through it (transfer between equal sizes, no conversion of a value)
@@ -363,6 +374,48 @@ contains
    ! The compute geometry asked by LBFAST_FUSED_TILE (EXPERIMENTAL): -1 when the variable is not set or
    ! empty (the default of the build), lbfast_fused_s for 8x8x8 or S, lbfast_fused_tp for 8x8x4 or Tp;
    ! any other value, or values that differ between ranks, stop the run.
+#ifndef FUSED_MOMENTS
+   ! The moment kernel of the backend (moments_LB_kernel; EXPERIMENTAL, one component without FUSED_MOMENTS, that is
+   ! MULTIHIT) on the fields of the context, by identifier: hfields_old the other buffer of the moments, hfields_in the
+   ! buffer it updates in place (lbfast_field_hfields_flop and _flip, or the reverse), as the arguments of
+   ! moments_LB_cuda; the backend waits for the whole device before and after the launches, as the CUDA Fortran
+   ! wrappers do. The ranges: every interior tile; with ASYNCMPI the interior tiles (_int) and the six faces (_ext),
+   ! which partition them exactly (the update in place is not idempotent).
+   subroutine moments_LB_backend(hfields_old,hfields_in)
+      integer(c_int), intent(in) :: hfields_old,hfields_in
+      call moments_step(hfields_old,hfields_in,lbfast_moments_all)
+   end subroutine moments_LB_backend
+
+   subroutine moments_LB_backend_int(hfields_old,hfields_in)
+      integer(c_int), intent(in) :: hfields_old,hfields_in
+      call moments_step(hfields_old,hfields_in,lbfast_moments_int)
+   end subroutine moments_LB_backend_int
+
+   subroutine moments_LB_backend_ext(hfields_old,hfields_in)
+      integer(c_int), intent(in) :: hfields_old,hfields_in
+      call moments_step(hfields_old,hfields_in,lbfast_moments_ext)
+   end subroutine moments_LB_backend_ext
+
+   subroutine moments_step(hfields_old,hfields_in,range)
+      integer(c_int), intent(in) :: hfields_old,hfields_in,range
+      integer(c_int) :: istat,ierr_text
+      logical, save :: lfirst=.true.
+      character(len=400) :: cpp_text
+      if(lfirst .and. myrank==0)then
+         write(6,'(2a,i0,a,i0,a)')lbfast_cpp_label,': moment kernel (moments_LB_kernel, one component without '// &
+          'FUSED_MOMENTS: MULTIHIT; EXPERIMENTAL; arithmetic ',db,'-byte reals, storage ',strdb,'-byte reals)'
+         call flush(6)
+      endif
+      lfirst=.false.
+      istat=lbfast_moments_lb_step(fields_ctx(),hfields_old,hfields_in,range,real(fx,c_double),real(fy,c_double), &
+       real(fz,c_double))
+      if(istat/=0)then
+         ierr_text=lbfast_backend_status_text(istat,cpp_text,int(len(cpp_text),c_int))
+         call doerror(6,'ERROR in moments_LB_backend (C++ backend): '//trim(cpp_text))
+      endif
+   end subroutine moments_step
+#endif
+
    function fused_variant_from_env() result(ivar)
       integer(c_int) :: ivar
       character(len=32) :: val

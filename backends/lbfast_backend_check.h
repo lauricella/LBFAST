@@ -7,7 +7,8 @@
    only for the configurations it has been verified on (docs/CUDA_CPP_BACKEND.md): D3Q15, D3Q19 or D3Q27 with
    the second-order kernel, and D3Q27 with the high-order kernel; single precision (PRC 4 without MIXEDPRC)
    and, EXPERIMENTAL, 8-byte arithmetic (PRC 8 without MIXEDPRC, and PRC 8 with MIXEDPRC and STRPRC 4);
-   single-component flow without internal obstacles (FUSED_MOMENTS), no BOUNCE_BACK and no SMAGORINSKI,
+   single-component flow without internal obstacles (FUSED_MOMENTS; EXPERIMENTAL, branch cpp-moments: MULTIHIT with
+   the moment kernel, not with HIGHORDER), no BOUNCE_BACK and no SMAGORINSKI,
    8 x 8 x 8 tiles. Any other configuration stops the build with one of the messages below. This file is
    included after defines.h by the sources of backends/cuda/ and by backend_driver_module.f90, so the
    message appears whichever is compiled first. The two backends share the sources and the scope; the
@@ -28,8 +29,14 @@
 #if !(PRC == 4 && !defined(MIXEDPRC)) && !(PRC == 8 && !defined(MIXEDPRC)) && !(PRC == 8 && defined(MIXEDPRC) && STRPRC == 4)
 #error "LBFAST_BACKEND=cuda_cpp supports only single precision (PRC 4, noMIXEDPRC) and, experimentally, double precision (PRC 8, noMIXEDPRC) and mixed precision with 4-byte storage (PRC 8, MIXEDPRC, STRPRC 4) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
-#if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || defined(MULTIHIT) || !defined(FUSED_MOMENTS)
-#error "LBFAST_BACKEND=cuda_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
+/* one component without internal obstacles: FUSED_MOMENTS (qualified) and, EXPERIMENTAL (branch cpp-moments), MULTIHIT
+   (the ABC forcing, FUSED_MOMENTS switched off by defines.h) with the moment kernel of backends/cuda/lbfast_moments_cuda.cu;
+   not with the high-order kernel (the branch without FUSED_MOMENTS of the high-order kernel is not validated) */
+#if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || (!defined(FUSED_MOMENTS) && !defined(MULTIHIT))
+#error "LBFAST_BACKEND=cuda_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS, and experimentally MULTIHIT) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
+#endif
+#if defined(MULTIHIT) && defined(HIGHORDER)
+#error "LBFAST_BACKEND=cuda_cpp does not support HIGHORDER with MULTIHIT so far (the high-order kernel without FUSED_MOMENTS is not validated); build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
 #if defined(BOUNCE_BACK) || defined(SMAGORINSKI)
 #error "LBFAST_BACKEND=cuda_cpp does not support BOUNCE_BACK or SMAGORINSKI so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
@@ -56,8 +63,14 @@
 #if !(PRC == 4 && !defined(MIXEDPRC)) && !(PRC == 8 && !defined(MIXEDPRC)) && !(PRC == 8 && defined(MIXEDPRC) && STRPRC == 4)
 #error "LBFAST_BACKEND=hip_cpp supports only single precision (PRC 4, noMIXEDPRC) and, experimentally, double precision (PRC 8, noMIXEDPRC) and mixed precision with 4-byte storage (PRC 8, MIXEDPRC, STRPRC 4) so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
-#if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || defined(MULTIHIT) || !defined(FUSED_MOMENTS)
-#error "LBFAST_BACKEND=hip_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
+/* one component without internal obstacles: FUSED_MOMENTS (qualified) and, EXPERIMENTAL (branch cpp-moments), MULTIHIT
+   (the ABC forcing, FUSED_MOMENTS switched off by defines.h) with the moment kernel of backends/cuda/lbfast_moments_cuda.cu;
+   not with the high-order kernel (the branch without FUSED_MOMENTS of the high-order kernel is not validated) */
+#if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || (!defined(FUSED_MOMENTS) && !defined(MULTIHIT))
+#error "LBFAST_BACKEND=hip_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS, and experimentally MULTIHIT) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
+#endif
+#if defined(MULTIHIT) && defined(HIGHORDER)
+#error "LBFAST_BACKEND=hip_cpp does not support HIGHORDER with MULTIHIT so far (the high-order kernel without FUSED_MOMENTS is not validated); build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
 #if defined(BOUNCE_BACK) || defined(SMAGORINSKI)
 #error "LBFAST_BACKEND=hip_cpp does not support BOUNCE_BACK or SMAGORINSKI so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."

@@ -844,8 +844,13 @@ contains
 #endif
 #ifdef LBFAST_CPP_BACKEND
       ! C++ backend: the same arrays computed on the GPU by the backend (lbfast_print_moments) from
-      ! the buffer of the moments named by hfields_s, then downloaded into rhoprint and velprint
+      ! the buffer of the moments named by hfields_s, then downloaded into rhoprint and velprint; without
+      ! FUSED_MOMENTS (the moment kernel, MULTIHIT) the stored velocity is already the updated one (no update added)
+#ifdef FUSED_MOMENTS
       call fields_print(hfields_s,lupd)
+#else
+      call fields_print(hfields_s,.false.)
+#endif
 #else
 #ifdef ACCNOKERNELS
 #if defined(DENSRATIO) && defined(TWOCOMPONENT)

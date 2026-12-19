@@ -48,7 +48,7 @@ LBFAST_HEADERS = defines.h fused2_stages.h fusedh_stages.h fusedh_coef.h lb_cuda
 # objects; LBFAST_CUDA_CPP is then defined for every source.
 LBFAST_CUDA_CPP_SOURCES = backends/cuda/lbfast_fused_cuda.cu \
 	backends/cuda/lbfast_halo_cuda.cu backends/cuda/lbfast_fields_cuda.cu \
-	backends/cuda/lbfast_device_cuda.cu
+	backends/cuda/lbfast_device_cuda.cu backends/cuda/lbfast_moments_cuda.cu
 LBFAST_CUDA_CPP_HEADERS = backends/lbfast_backend.h \
 	backends/common/lbfast_gpu_runtime.h \
 	backends/common/fused2_stages_c.h \
