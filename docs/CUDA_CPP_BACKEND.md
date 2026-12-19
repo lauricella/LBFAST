@@ -42,7 +42,7 @@ The default build still uses CUDA Fortran and is unchanged.
 
 | Item | C++ backend (`LBFAST_BACKEND=cuda_cpp`) |
 |---|---|
-| Lattice | `LATTICE 15`, `19` or `27`, with the second-order kernel ([Lattices](#lattices)); EXPERIMENTAL on the branch `cpp-highorder`: `LATTICE 27` with `HIGHORDER`, the high-order D3Q27 kernel ([High order](#high-order-experimental-branch-cpp-highorder)) |
+| Lattice | `LATTICE 15`, `19` or `27`, with the second-order kernel ([Lattices](#lattices)); EXPERIMENTAL since 2026-12-19: `LATTICE 27` with `HIGHORDER`, the high-order D3Q27 kernel, qualified within the scope of [High order](#high-order-experimental) |
 | Precision | `PRC 4` without `MIXEDPRC` (storage and arithmetic in single precision; qualified, the default); EXPERIMENTAL since 2026-12-17: `PRC 8` (double precision) and `PRC 8` `MIXEDPRC` `STRPRC 4` (8-byte arithmetic, 4-byte storage), qualified within the scope of [Precisions and compute geometries](#precisions-and-compute-geometries-experimental) |
 | Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`) |
 | Other macros | no `BOUNCE_BACK`, no `SMAGORINSKI` |
@@ -114,7 +114,7 @@ Configurations outside the [Scope](#scope) stop the build with a message from
 `backends/lbfast_backend_check.h`, which is included by the sources of
 `backends/cuda/` and by `backend_driver_module.f90`. For example, with the
 default `defines.h` (two components, high-order D3Q27, double precision) the
-first message is (before the branch `cpp-highorder` it was the message refusing `HIGHORDER`)
+first message is (until 2026-12-19 it was the message refusing `HIGHORDER`)
 
 ```text
 #error "LBFAST_BACKEND=cuda_cpp supports only one-component flows without internal obstacles
@@ -504,8 +504,8 @@ kernel without it.
 ## Lattices
 
 Since 2026-12-15 the C++ backends run the second-order kernel of D3Q15, D3Q19
-and D3Q27, selected by `LATTICE` as in the default build; `HIGHORDER` stays
-refused in `development` (on the branch `cpp-highorder`: [High order](#high-order-experimental-branch-cpp-highorder)). In the kernel only the gather stages and the weights depend on the
+and D3Q27, selected by `LATTICE` as in the default build; `HIGHORDER` was
+refused until 2026-12-19 and is since then an experimental feature ([High order](#high-order-experimental)). In the kernel only the gather stages and the weights depend on the
 lattice, and both are generated ([Gather stages](#design)). Every other
 D3Q19-specific assumption was looked for:
 
@@ -1834,7 +1834,7 @@ integration, instruction for instruction.
 | precisions | FP32 (S and Tp), FP64, mixed 8/4 |
 | NVIDIA | A30 (sm_80), nvcc 12.3: `cuda_cpp` with the nvfortran 24.3 host (HPC-X) and with the gfortran 12.2.1 host (Open MPI 4.1.6); HIP for NVIDIA (nvcc 12.9 with the HIP 7.2.4 headers) as a verification build; one node, up to 8 ranks on 2 to 4 GPUs |
 | AMD | MI250X GCDs (gfx90a), ROCm 6.3.4, PrgEnv-gnu 8.6.0 (GNU Fortran 14.3.0), Cray MPICH 8.1.32 with GPU-aware MPI (GTL), LUMI-G; Tp with 8-byte arithmetic (S refused: 80,000 B > 64 KiB of LDS); up to 16 GCDs on two nodes (2x2x4) for D3Q19 and D3Q27, D3Q15 within one node |
-| not qualified | scaling (strong and weak) in FP64 and mixed, which was not run; more than two nodes; ROCm other than 6.3.4; other cases than Taylor-Green and the uniform flow; `STRPRC 2`, `HIGHORDER`, two components, walls, open faces and obstacles in the C++ backends (refused at build or at start-up; `HIGHORDER` EXPERIMENTAL on the branch `cpp-highorder`, [High order](#high-order-experimental-branch-cpp-highorder)) |
+| not qualified | scaling (strong and weak) in FP64 and mixed, which was not run; more than two nodes; ROCm other than 6.3.4; other cases than Taylor-Green and the uniform flow; `STRPRC 2`, `HIGHORDER`, two components, walls, open faces and obstacles in the C++ backends (refused at build or at start-up; `HIGHORDER` EXPERIMENTAL since 2026-12-19 and qualified separately, [High order](#high-order-experimental)) |
 
 | | content |
 |---|---|
@@ -1940,17 +1940,22 @@ the restart admission lines (text only) and this documentation. The cumulative r
 | obstacle decomposition | 2x1x1 and 1x1x2 against 1 rank: restart arrays and solid mask byte-identical |
 | restart admission lines | the commit changes `restart_q_lines` only: every other object identical (`lbfast_device_cuda.o` differs only by the build-directory hash in the names of its anonymous-namespace symbols, as in the earlier rounds), 97 runs with the same exit status, every file identical and `out.log` identical but for the admission lines and the timings |
 
-## High order (EXPERIMENTAL, branch `cpp-highorder`)
+## High order (EXPERIMENTAL)
 
-**Not in `development`.** The high-order D3Q27 kernel of CUDA Fortran (`fused_LB_kernel_h`,
-`HIGHORDER`) ported to the C++ backends (`cuda_cpp`, `hip_cpp`) without a new formulation: the same model, the same
-operations in the same order, the moments in global memory unchanged. Verified on NVIDIA A30 GPUs in single precision,
-double precision and mixed precision 8/4; the candidate of 2026-12-18 (`7b577f0`) is qualified on AMD MI250X GPUs with
-ROCm 6.3.4 in single precision with T19 (Tg and Sg byte-identical to it) and with 8-byte arithmetic with Tg, within the
-scope of the LUMI package `lumi_ho2` of the notes repository ([Candidate of 2026-12-18](#candidate-of-2026-12-18)); the
-defaults and the restart revision that follow it change no kernel ([Defaults and restart revision](#defaults-and-restart-revision-2026-12-18-evening)). Scope otherwise that of the
-second-order kernel ([Scope](#scope)): one component, `FUSED_MOMENTS`, fully periodic, 8x8x8 storage tiles; the
-bounce-back variant `fused_LB_kernel_bb_h` is not ported (`BOUNCE_BACK` stays refused).
+The high-order D3Q27 kernel of CUDA Fortran (`fused_LB_kernel_h`, `HIGHORDER`) ported to the C++ backends (`cuda_cpp`,
+`hip_cpp`) without a new formulation: the same model, the same operations in the same order, the moments in global
+memory unchanged. Developed on the branch `cpp-highorder` and integrated into `development` on 2026-12-19
+([Integration into `development` and qualified scope](#integration-into-development-and-qualified-scope-2026-12-19)).
+Verified on NVIDIA A30 GPUs in single precision, double precision and mixed precision 8/4; the candidate of 2026-12-18
+(`7b577f0`) is qualified on AMD MI250X GPUs with ROCm 6.3.4 in single precision with T19 (Tg and Sg byte-identical to it)
+and with 8-byte arithmetic with Tg, within the scope of the LUMI package `lumi_ho2` of the notes repository
+([Candidate of 2026-12-18](#candidate-of-2026-12-18)); the defaults and the restart revision that follow it change no
+kernel ([Defaults and restart revision](#defaults-and-restart-revision-2026-12-18-evening)), and the final candidate
+(`0e035f9`) is qualified on the MI250X with the new defaults by the package `lumi_ho3`
+([Verification on AMD of the final candidate](#verification-on-amd-of-the-final-candidate-2026-12-19)). Scope otherwise
+that of the second-order kernel ([Scope](#scope)): one component, `FUSED_MOMENTS`, fully periodic, 8x8x8 storage tiles;
+the bounce-back variant `fused_LB_kernel_bb_h` is not ported (`BOUNCE_BACK` stays refused). The messages of the kernel
+and of the restart keep the word EXPERIMENTAL.
 
 ### The model (from `lb_cuda_fused_module.f90`, `fused_LB_kernel_h`)
 
@@ -2160,7 +2165,7 @@ Three commits after `7b577f0`; no kernel changes:
 |---|---|
 | `f049ace` | the AMD default of the high order is Tg in every precision (it was T19 in FP32): byte-identical to T19 and 32 % faster per step on the MI250X (`lumi_ho2`); NVIDIA keeps S19 in every precision; the second order keeps its defaults; the other layouts stay selectable where they fit |
 | `2882e00` | the restart trailer records the numerical revision of this kernel (build bit 24, [`RESTART.md`](RESTART.md) section 6); the admission line of the high order split per platform, with the restart tests of this revision on the A30 and on the MI250X |
-| this commit | documentation |
+| `0e035f9` | documentation |
 
 Verification on NVIDIA (A30, Medooza; jobs r3_B, r3_V1-V4, r3_R, r3_X, r3_X2 1374427-1374439 of the notes repository,
 `highorder_2026-12/cand3/`):
@@ -2174,9 +2179,66 @@ Verification on NVIDIA (A30, Medooza; jobs r3_B, r3_V1-V4, r3_R, r3_X, r3_X2 137
 | restart revision | bit 24 set in the files of the C++ high order, clear in CUDA Fortran and the second order; the files of `7b577f0` and `b92050d` refused (X4d, exit status 2, run directory unchanged) and admitted as warm starts, a file of `7b577f0` then byte-identical to its own chain but for bit 24; the files of this revision refused by the readers of `7b577f0`, `b92050d`, `development`, `v1.2.1` and `9e5b129` and admitted as warm starts (`9e5b129` leaves an empty `time.dat` at every refusal, a property of that version); the historical files without `HIGHORDER` (CUDA Fortran of `v1.2.1` and `9e5b129`, the AMD checkpoints of 2026-12-16) read by this revision with the same lines and continuations as by `development` |
 | selection | NVIDIA: S19 by default in every precision, T19, Sg, Tg selectable; invalid values and the variable in a second-order build refused (exit 6) |
 
-AMD: compile only on Medooza (no AMD GPU). The new default, the equivalence with `7b577f0` on the MI250X, FP32 Tg over
-two nodes, the restart with the identifier and the final checkpoints are the object of the LUMI package `lumi_ho3` of
-the notes repository (prepared, not authorized).
+AMD: compile only on Medooza (no AMD GPU); verified on the MI250X by the LUMI package `lumi_ho3` (next section).
+
+### Verification on AMD of the final candidate (2026-12-19)
+
+LUMI package `lumi_ho3` of the notes repository (MI250X GCDs, ROCm 6.3.4, PrgEnv-gnu 8.6.0, Cray MPICH 8.1.32; jobs
+24622889 and 24622977, 0.42 GPU-hours, and the diagnostic job 24624001), the candidate `0e035f9` built from its SHA on
+LUMI, compared with the executables of `7b577f0` that `lumi_ho2` qualified:
+
+| | result |
+|---|---|
+| code compiled (login node, before any job) | the device assembly of `0e035f9` identical to `7b577f0` with ROCm 6.3.4 in 12 of 12 builds (the high order in every layout, the second order of D3Q15, D3Q19, D3Q27; FP32, FP64, mixed); in the executables `.text`, `.rodata` and `.note` of the 18 gfx90a code objects of the six high-order builds identical (only the name of the `__hip_cuid` symbol differs); no scratch (FP32 Tg 168 VGPRs, T19 139, Sg 162; FP64 and mixed Tg 212); the host function of the default stores Tg in every precision |
+| default and selection | Tg in FP32, FP64 and mixed (identity lines; unit test of the default variant); FP32 T19 and Sg selectable; S19 in FP32, T19 in FP64 and mixed, Sg in FP64, `LBFAST_FUSED_HO_SLOTS=17` and the variable in a second-order build refused at start-up (exit 6), 7 of 7 |
+| against `7b577f0` | every file of 200 steps identical, 1 GCD and 2x2x2, FP32 against T19 and Tg, FP64 and mixed against Tg, the restart file but for bit 24; the state at step 200 identical to the authentic checkpoint of `7b577f0` (`lumi_ho2`) but for bit 24 in the three precisions |
+| CUDA Fortran, oracle, uniform flow | digest of 200 steps within 83.4 / 99.0 / 0.0 ulp of the scale (criterion 1000); the independent oracle 15 of 15 with its controls; `UNIFORM10` (the ten moments of both buffers exactly uniform, 2 and 100 steps, with and without force) 12 of 12 |
+| restart with bit 24 | build word `0x01020810` in every file; split runs at 1 GCD and 2x2x2, 1 GCD -> 2x2x2, odd checkpoint 105 -> 200 exact (FP64 1 GCD -> 2x2x2: `taylorgreen.dat` within its bound, as for `7b577f0`); FP32 Tg = T19 = Sg and the continuations Tg -> T19, T19 -> Tg, Tg -> Sg exact; high order <-> second order and FP32 -> FP64 refused (exit status 2) and admitted as warm starts |
+| the six authentic checkpoints of `7b577f0` (`lumi_ho2`: FP32 T19, FP64 and mixed Tg, steps 100 and 200) | exact restart refused (exit status 2, one line, X4d, no new file); warm start with `nsteps = 0`: the 20 arrays of both buffers byte-identical; warm start + 100 steps from step 100: the authentic step 200 but for bit 24, and its oracle PASS; a FP32 file of `b92050d` refused and admitted as a warm start; a file of `0e035f9` refused by `7b577f0` (`build bit 24 (file 1, build 0)`) and continued by it as a warm start to the state of `0e035f9` |
+| FP32 Tg on 16 GCDs over two nodes | GPU-aware MPI oracle PASS; 2x2x4, 4x2x2, 1x2x8 byte-identical to 1 GCD (53 files each), `.xdmf` without problems, frames, halo probe and poisoning; restarts 1 GCD -> 2x2x4, 2x2x4 -> 1 GCD, 2x2x4 -> 4x2x2 exact; the checkpoint of 16 ranks = 1 GCD, with bit 24; the authentic FP32 step 100 of `7b577f0` on 16 ranks: exact restart refused (one line, no new file; exit status 255, [`RESTART.md`](RESTART.md) section 4), warm start + 100 steps = the authentic step 200 but for bit 24 |
+| final checkpoints | six files (FP32, FP64, mixed Tg; steps 100 and 200; both buffers; bit 24), each byte-identical to the authentic checkpoint of `7b577f0` of the same precision and step but for bit 24, with manifest and SHA256, kept on LUMI (no binary file in a repository) |
+
+The exit status of a refused restart: with one rank `srun` returned 2; with 16 ranks it returned 255. A diagnostic job
+showed that on LUMI (Cray MPICH 8.1.32, Slurm) `MPI_Abort(MPI_COMM_WORLD, 2)` gives 255 through `srun` in every step of
+more than one task, for a minimal MPI program and for `development` alike: a property of the environment, not of this
+kernel ([`RESTART.md`](RESTART.md) section 4).
+
+### AMD checkpoints read on NVIDIA (2026-12-19)
+
+The twelve authentic AMD checkpoints kept on LUMI, retrieved with their manifests (`sha256sum -c` 37 of 37 per
+directory, on LUMI and after the transfer): the six of `7b577f0` (`lumi_ho2`: FP32 T19, FP64 Tg, mixed Tg, steps 100 and
+200, both buffers, bit 24 clear) and the six of `0e035f9` (`lumi_ho3`: FP32, FP64, mixed Tg, bit 24 set), read on an A30
+by the final candidate and by `7b577f0` with `cuda_cpp` (nvfortran and gfortran hosts), HIP for NVIDIA and CUDA Fortran
+(job r4_K 1375126 of the notes repository, `highorder_2026-12/final/`; 341 verdict lines PASS, 0 FAIL):
+
+| | result |
+|---|---|
+| files | the trailer of each: D3Q27, 64^3, step 100 or 200, 20 arrays (both buffers), backend code 2, platform bit 0 (AMD), `HIGHORDER`, `FUSED_MOMENTS`, bit 24 clear (`7b577f0`, build word `0x20810`) or set (`0e035f9`, `0x1020810`); each file of `0e035f9` byte-identical to the file of `7b577f0` of the same precision and step but for bit 24 (FP32 Tg against T19) |
+| independent oracle | PASS on the twelve AMD files (worst difference over the bound 0.037-0.044 in FP32 and FP64, 0.73-0.81 in mixed precision, as on the A30) |
+| exact restart | refused by the eight readers of every file (96 of 96): exit status 2, the X4c line (`file hip_cpp on AMD`), and a line of bit 24 exactly where the bit of the file and of the reader differ (the C++ high order of the candidate reading `7b577f0`; CUDA Fortran and `7b577f0` reading `0e035f9`), no other line, no new file |
+| warm start, `nsteps = 0` | the 20 arrays of both buffers byte-identical to the AMD file, every trailer word but the build word equal, the scalars equal; the build word of the reader written (`cuda_cpp` `0x1010810`, HIP for NVIDIA `0x1120810`, CUDA Fortran `0x810`; without bit 24 for `7b577f0`) (96 of 96) |
+| evolution | 100 steps from each file: finite; `7b577f0` and the candidate identical but for bit 24, S19 = Tg; the oracle of the first NVIDIA step PASS; from step 100, the state at step 200 within 81 (FP32), 90 (FP64), 0 (mixed) ulp of the scale of the CUDA Fortran digest of the A30 (CUDA Fortran continuing the AMD state: 75.5, 77, 0; criterion 1000); against the AMD step 200: at most 141 ulp in FP32 and 128 in FP64 (no bitwise criterion across vendors), byte-identical in mixed precision; the continuations of the files of `7b577f0` and `0e035f9` identical |
+
+An AMD checkpoint therefore continues on NVIDIA only as a declared warm start, which loads its state unchanged.
+
+### Integration into `development` and qualified scope (2026-12-19)
+
+`cpp-highorder` was integrated into `development` by fast-forward (`49b351b` is its ancestor): the generator of the
+high-order stages and coefficients (`fc38e2c` and earlier), the kernel and its layouts, the defaults (`f049ace`), the
+restart revision identifier (`2882e00`) and the documentation. The cumulative regression of the integrated code against
+`49b351b` on the A30 GPUs of Medooza is in the notes repository (`highorder_2026-12/final/`). The qualified scope of the
+high-order D3Q27 kernel of the C++ backends:
+
+| | scope |
+|---|---|
+| model | `LATTICE 27` with `HIGHORDER`, one component, `FUSED_MOMENTS`, fully periodic, 8x8x8 storage tiles; Taylor-Green with a body force on three axes and the uniform flow, with and without force; the same formulation as CUDA Fortran, bit for bit with it without fused multiply-add on the A30 |
+| precisions | FP32 (`PRC 4`), FP64 (`PRC 8`), mixed 8/4 (`PRC 8` `MIXEDPRC` `STRPRC 4`) |
+| NVIDIA | A30 (sm_80), nvcc 12.3: `cuda_cpp` with the nvfortran 24.3 and the gfortran 12.2.1 hosts, HIP for NVIDIA (a verification build); one node, up to 8 ranks; default S19 in every precision, T19, Sg and Tg selectable and byte-identical to it |
+| AMD | MI250X GCDs (gfx90a), ROCm 6.3.4, PrgEnv-gnu 8.6.0, Cray MPICH 8.1.32 with GPU-aware MPI, LUMI-G; up to 16 GCDs on two nodes; default Tg in every precision; in FP32 T19 and Sg selectable and byte-identical to Tg; with 8-byte arithmetic only Tg fits the 64 KiB of LDS (the others refused at start-up) |
+| restart | format 2 unchanged; build bit 24 marks this revision of the kernel; exact within the revision across decompositions, nodes, layouts and odd checkpoints where tested ([`RESTART.md`](RESTART.md) section 7); refused across revisions of the kernel, precisions, backends and platforms, the warm start admitted |
+| not qualified | more than one node on NVIDIA, more than two nodes on AMD; ROCm other than 6.3.4 and other GPUs; other flows than Taylor-Green and the uniform flow; scaling; `STRPRC 2`, two components, walls, open faces, obstacles, `BOUNCE_BACK` (`fused_LB_kernel_bb_h` not ported), `SMAGORINSKI` (refused at build or at start-up) |
+
+CUDA Fortran stays the default backend, and its high-order kernel is unchanged.
 
 ## Limitations
 
