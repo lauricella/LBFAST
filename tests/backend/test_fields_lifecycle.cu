@@ -96,7 +96,7 @@ static void warm_up(int dev, int n, int skip, const int *fill)
 {
   const char *stage = "";
   const size_t w0 = free_mem();
-  /* a context on the caller's stream: the six fields with the fill modes of the checks, a transfer of each
+  /* a context on the caller's stream: every field with the fill modes of the checks, a transfer of each
      field in both directions, the count and code kernels, the release */
   lbfast_ctx_desc d = make_desc(dev, n, skip, 0);
   intptr_t c = 0;
@@ -210,6 +210,20 @@ static void *codes(const lbfast_ctx_desc &d, int field, int64_t bytes)
         for (int i = 1; i <= d.nxskip; ++i)
           for (int c = 1; c <= 3; ++c)
             p[o++] = static_cast<uint32_t>(70LL * 8388608LL + m23(c + 37LL * i + 1369LL * j + 50653LL * k));
+  } else if (field == LBFAST_FIELD_ABCX || field == LBFAST_FIELD_ABCY || field == LBFAST_FIELD_ABCZ) {
+    /* the ABC fields (nx,ny,nz) of the arithmetic size: the 32-bit code, or with 8-byte reals in both halves */
+    uint32_t *p = static_cast<uint32_t *>(h);
+    unsigned long long *q = static_cast<unsigned long long *>(h);
+    int64_t o = 0;
+    for (int k = 1; k <= d.nz; ++k)
+      for (int j = 1; j <= d.ny; ++j)
+        for (int i = 1; i <= d.nx; ++i) {
+          const uint32_t w = static_cast<uint32_t>((64LL + field) * 8388608LL + m23(i + 37LL * j + 1369LL * k));
+          if (sizeof(lbfast_real_t) == 8)
+            q[o++] = (static_cast<unsigned long long>(w) << 32) | w;
+          else
+            p[o++] = w;
+        }
   } else {
     /* elements of the storage size: the 32-bit code, or with 8-byte storage the code in both halves */
     const int nc = field == LBFAST_FIELD_FORCES ? 3 : 10;
@@ -242,11 +256,12 @@ int main()
   /* identifiers */
   int ids[LBFAST_NFIELDS];
   s = lbfast_field_id_table(LBFAST_NFIELDS, ids);
-  check(s == 0 && ids[0] == 1 && ids[1] == 2 && ids[2] == 3 && ids[3] == 4 && ids[4] == 5 && ids[5] == 6,
-        "identifier table 1..6 in the documented order");
+  check(s == 0 && ids[0] == 1 && ids[1] == 2 && ids[2] == 3 && ids[3] == 4 && ids[4] == 5 && ids[5] == 6 &&
+            ids[6] == 7 && ids[7] == 8 && ids[8] == 9 && LBFAST_NFIELDS == 9,
+        "identifier table 1..9 in the documented order");
 
   /* creation, allocation, release */
-  const int fill[LBFAST_NFIELDS + 1] = {0, 0, 0, 0, 1, 1, 2};
+  const int fill[LBFAST_NFIELDS + 1] = {0, 0, 0, 0, 1, 1, 2, 0, 0, 0};
   warm_up(dev, n, skip, fill);
   lbfast_ctx_desc d = make_desc(dev, n, skip, 0);
   const size_t f0 = free_mem();
@@ -261,20 +276,23 @@ int main()
     int elem = 0, mtype = 0, mdev = -1;
     if (s == 0) s = lbfast_field_info(c, f, &bytes, &elem, &mtype, &mdev);
     const int nb = d.nxblock * d.nyblock * d.nzblock;
-    /* moments and forces in the storage type of the build, isfluid 1 byte, the output arrays 4 bytes */
+    /* moments and forces in the storage type of the build, isfluid 1 byte, the output arrays 4 bytes, the ABC
+       fields (7-9, MULTIHIT) n^3 reals of the arithmetic type */
     const int64_t expect = f <= 2 ? 512LL * 10 * nb * static_cast<int64_t>(sizeof(lbfast_store_t))
                          : f == 3 ? static_cast<int64_t>(n + 2) * (n + 2) * (n + 2)
                          : f == 4 ? 512LL * 3 * nb * static_cast<int64_t>(sizeof(lbfast_store_t))
                          : f == 5 ? 4LL * (n / skip) * (n / skip) * (n / skip)
-                                  : 12LL * (n / skip) * (n / skip) * (n / skip);
-    const int expect_elem = f == 3 ? 1 : (f >= 5 ? 4 : static_cast<int>(sizeof(lbfast_store_t)));
+                         : f == 6 ? 12LL * (n / skip) * (n / skip) * (n / skip)
+                                  : static_cast<int64_t>(n) * n * n * static_cast<int64_t>(sizeof(lbfast_real_t));
+    const int expect_elem = f == 3 ? 1 : (f >= 7 ? static_cast<int>(sizeof(lbfast_real_t))
+                                                 : (f >= 5 ? 4 : static_cast<int>(sizeof(lbfast_store_t))));
     if (s != 0 || bytes != expect || elem != expect_elem || mtype != 2 || mdev != dev) ok = false;
     sum += bytes;
   }
   const size_t f1 = free_mem();
   snprintf(det, sizeof(det), "%lld bytes of fields, %zu bytes taken", static_cast<long long>(sum), f0 - f1);
   check(ok && f0 - f1 >= static_cast<size_t>(sum) && f0 - f1 <= static_cast<size_t>(sum) + 16u * 2097152u,
-        "allocation of the six fields: sizes, element sizes, device memory of this GPU", det);
+        "allocation of the nine fields: sizes, element sizes, device memory of this GPU", det);
   int64_t fb = 0, fr = 0, to = 0;
   s = lbfast_ctx_memory(c, &fb, &fr, &to);
   check(s == 0 && fb == sum && fr > 0 && to > fr, "context memory report");
@@ -316,13 +334,13 @@ int main()
     const int r1 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, h, bytes - elem, elem, 0);
     const int r2 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, h, bytes, 1, 0);
     const int r3 = lbfast_field_upload(c, 0, h, bytes, elem, 0);
-    const int r4 = lbfast_field_upload(c, 7, h, bytes, elem, 0);
+    const int r4 = lbfast_field_upload(c, LBFAST_NFIELDS + 1, h, bytes, elem, 0);
     const int r5 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, h, bytes, elem, 2);
     const int r6 = lbfast_field_upload(c, LBFAST_FIELD_HFIELDS_FLIP, nullptr, bytes, elem, 0);
     const int r7 = lbfast_field_alloc(c, LBFAST_FIELD_HFIELDS_FLIP, 0, 0);
     snprintf(det, sizeof(det), "wrong size: %s", text(r1));
     check(r1 && r2 && r3 && r4 && r5 && r6 && r7,
-          "wrong size, element size, field id (0, 7), kind, null host array, double allocation refused", det);
+          "wrong size, element size, field id (0, LBFAST_NFIELDS + 1), kind, null host array, double allocation refused", det);
     int64_t p[4];
     lbfast_field_transfers(c, LBFAST_FIELD_HFIELDS_FLIP, 0, p);
     check(p[0] == 1, "refused transfers are not counted");
@@ -354,7 +372,7 @@ int main()
     }
     free(h);
   }
-  check(ok, "layout codes of the six fields: 0 mismatches, 1 after corrupting one element");
+  check(ok, "layout codes of the nine fields: 0 mismatches, 1 after corrupting one element");
 
   /* destruction refused while a halo exchange is attached */
   s = lbfast_ctx_attach(c, 1);
