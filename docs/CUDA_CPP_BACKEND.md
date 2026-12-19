@@ -44,7 +44,7 @@ The default build still uses CUDA Fortran and is unchanged.
 |---|---|
 | Lattice | `LATTICE 15`, `19` or `27`, with the second-order kernel ([Lattices](#lattices)); EXPERIMENTAL since 2026-12-19: `LATTICE 27` with `HIGHORDER`, the high-order D3Q27 kernel, qualified within the scope of [High order](#high-order-experimental) |
 | Precision | `PRC 4` without `MIXEDPRC` (storage and arithmetic in single precision; qualified, the default); EXPERIMENTAL since 2026-12-17: `PRC 8` (double precision) and `PRC 8` `MIXEDPRC` `STRPRC 4` (8-byte arithmetic, 4-byte storage), qualified within the scope of [Precisions and compute geometries](#precisions-and-compute-geometries-experimental) |
-| Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`) |
+| Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`); EXPERIMENTAL (branch `cpp-moments`): `MULTIHIT` with the moment kernel, second order only ([Moment kernel](#moment-kernel-experimental-branch-cpp-moments)) |
 | Other macros | no `BOUNCE_BACK`, no `SMAGORINSKI` |
 | Tiles | `GPUTILEX = GPUTILEY = GPUTILEZ = 8` |
 | Domain | fully periodic (`pbc_x = pbc_y = pbc_z = 1`), no solid node (`isfluid = 0`) |
@@ -2239,6 +2239,184 @@ high-order D3Q27 kernel of the C++ backends:
 | not qualified | more than one node on NVIDIA, more than two nodes on AMD; ROCm other than 6.3.4 and other GPUs; other flows than Taylor-Green and the uniform flow; scaling; `STRPRC 2`, two components, walls, open faces, obstacles, `BOUNCE_BACK` (`fused_LB_kernel_bb_h` not ported), `SMAGORINSKI` (refused at build or at start-up) |
 
 CUDA Fortran stays the default backend, and its high-order kernel is unchanged.
+
+## Moment kernel (EXPERIMENTAL, branch `cpp-moments`)
+
+The moment kernel `moments_LB_kernel` of CUDA Fortran
+(`lb_cuda_moments_module.f90`) ported to the C++ backends, so that one-component
+runs with the ABC forcing of `MULTIHIT` (forced homogeneous turbulence, O9) run
+with `cuda_cpp` and `hip_cpp`. The branch `cpp-moments` (from `development`
+`20676e9`) is experimental and not integrated. The plan, the inventory of the
+dependencies and the decisions are in the notes repository
+(`cpp_lds_precision_2026-12/MOMENTS_KERNEL_PLAN.md`); the validation jobs are in
+`cpp_moments_2026-12/REPORT.md` there.
+
+### Scope
+
+| Item | Moment kernel of the C++ backends |
+|---|---|
+| Flow | one component without internal obstacles and without `FUSED_MOMENTS`, that is `MULTIHIT` (`defines.h` switches `FUSED_MOMENTS` off); two components, `DENSRATIO`, `INTERNAL_OBSTACLES`, walls and open faces stay refused at build time or at start-up |
+| Lattice | D3Q15, D3Q19, D3Q27 with the second-order kernel; `HIGHORDER` with `MULTIHIT` is refused at build time (`lbfast_backend_check.h`; [the next phase](#high-order-with-multihit-next-phase-not-validated)) |
+| Precision | `PRC 4`; `PRC 8`; `PRC 8` `MIXEDPRC` `STRPRC 4` (the scope of [Precisions](#precisions-and-compute-geometries-experimental)) |
+| Builds | `cuda_cpp` with the nvfortran and gfortran hosts, HIP for NVIDIA, make and CMake; `hip_cpp` for AMD compiled for gfx90a (resources below), not run on AMD |
+| Decks | the benchmark builds (`DOBENCHMARK`, Taylor-Green with a body force and the ABC forcing) and the builds without `DOBENCHMARK` (`lreadinit`, the laminar Beltrami flow and the HIT of O9) |
+| MPI | every decomposition, with and without `ASYNCMPI` |
+
+### Design
+
+- **One kernel for CUDA and HIP** (`backends/cuda/lbfast_moments_cuda.cu`,
+  D-M3): the one-component branches of the Fortran body
+  (`lb_cuda_moments_body.h`, the include shared since M2 by the eight
+  Fortran kernels): the total force `F = (fx, fy, fz) + ABC(x)` (the
+  acceleration fields `ABCx`, `ABCy`, `ABCz` of `MULTIHIT`), the update
+  `u' = RN_st(u + F/2)` of the velocity and `Pi' = RN_st(Pi + sym(F u))` of
+  the six second-order moments with the unrounded velocity, and the force
+  `RN_st(F)` stored for the fused kernel. `p*` is never written. The
+  operations, their order and parentheses and the twelve roundings to the
+  storage kind are those of the Fortran body; no explicit rounding intrinsic
+  is used (D-M7).
+- **In place, not idempotent.** The kernel updates the input buffer of the
+  fused kernel at every fluid node; a node updated twice would be wrong.
+- **Tile ranges** (`ASYNCMPI`, D-M4): one C entry
+  `lbfast_moments_lb_step(ctx, field_old, field_in, range, fx, fy, fz)` with
+  `range` = `LBFAST_MOMENTS_ALL`, `_INT` or `_EXT`. The three ranges are the
+  eight Fortran kernels: all the tiles; the interior tiles; and the six faces
+  in the order and with the guards of `setup_cuda` (z faces as whole planes,
+  y faces without the z layers, x faces without both; the plus face only with
+  at least two tiles along its axis). `int` and `ext` partition the tiles
+  exactly: `lbfast_moments_range_test` counts, for 64 shapes of 1 to 4 tiles
+  per axis, every interior tile updated once and no halo tile touched
+  (`tests/backend/test_moments.cu`).
+- **Fields** (M3): the ABC fields are device fields 7, 8, 9 of the context
+  (`LBFAST_FIELD_ABCX`, `_ABCY`, `_ABCZ`), in the arithmetic kind (`db`, not
+  the storage kind) and not tiled (`nx*ny*nz`). A `MULTIHIT` build allocates
+  and uploads them once in `fields_setup`; nothing is transferred per step.
+  The layout probe (`LBFAST_CUDA_CPP_FIELDS_PROBE`) checks them too.
+- **Two halo sets** (M4): `backend_halo_module.f90` keeps one state per set,
+  the moments (the `b_` tables, 10 components) and the forces (the `c_`
+  tables with the `b_` boxes, 3 components, 26 directions, corners
+  included). The two exchanges are independent and may be pending at the
+  same time (`ASYNCMPI`: the forces of the faces are exchanged while the
+  interior tiles are updated). The probe and the poisoning before and after
+  the exchange work on both sets; the messages of the moments are those of
+  `development`.
+- **Fused kernel without `FUSED_MOMENTS`**: the second-order fused kernel
+  reads the stored force at every node of the tile and of its halo, as
+  `fused_LB_kernel` of CUDA Fortran without `FUSED_MOMENTS`. With
+  `FUSED_MOMENTS` the device code is unchanged (SASS of `lbfast_fused_cuda.o`
+  equal to `development` for D3Q15, D3Q19, D3Q27 and the high order in s, d,
+  m on NVIDIA; device assembly for gfx90a equal with ROCm 7.2.4).
+- **Fixes of latent problems** in the C++ path without `FUSED_MOMENTS`:
+  `copy_print` did not compile (the update flag exists only with
+  `FUSED_MOMENTS`; without it the stored velocity is already updated, and
+  `fields_print_adds_update` of `backend_fields` is `.false.`); the six calls
+  of the moment kernel named the buffers by `HF_FLIP`/`HF_FLOP` identifiers in
+  the C++ build; the exchange of the forces called the OpenACC host loops of
+  `mpi_template` and now uses the backend path. `print_module.f90` keeps the
+  line numbering of `development` (nvfortran names its generated kernels
+  after their source line).
+
+### Verification on NVIDIA (A30, Medooza, 2026-12-19)
+
+The matrix V1-V11 of the plan for D3Q15, D3Q19 and D3Q27 in `PRC 4`, `PRC 8`
+and `PRC 8` `MIXEDPRC` `STRPRC 4` (jobs mv 1375303-1375305 at `dc79d4a`: 340,
+334 and 328 checks PASS, 0 FAIL; the first job of D3Q19 FP32, 1375273, found
+the defect of the probe message). The two later commits (`copy_print`, the
+restart line) leave every result of the C++ builds byte for byte unchanged
+(job fin 1375381). Bitwise where the arithmetic is the
+same; numerical where it is not.
+
+| id | check | result |
+|---|---|---|
+| M1 | CUDA Fortran reference: `FUSED_MOMENTS` against `MULTIHIT` with `abc_ampl = 0` (Taylor-Green `64^3`, body force, 200 steps; 1 rank and 1x1x2; s, d, m; with and without FMA) | newest buffer, frames, planes, `.xdmf`, `.dat` and probe lines identical. The other buffer holds another phase of the update: pre-update with `FUSED_MOMENTS`, post-update with `MULTIHIT`, the second the exact update of the first (every rounding enumerated). Steps are counted as executed: an odd `nsteps` runs one more step; odd checkpoints come from a time-limit exit |
+| V1 | C++ `MULTIHIT` `abc_ampl = 0` against C++ `FUSED_MOMENTS`, with and without FMA, 1 rank and 1x1x2, the nvfortran and gfortran hosts | newest buffer and outputs bitwise, also with FMA (nvcc contracts the separate and the fused update as nvfortran does, M1); other buffer = the exact update |
+| V2 | C++ against CUDA Fortran, `abc_ampl = 1e-5`, 2, 10, 105 and 200 steps, both buffers | benchmark builds bitwise with and without FMA; builds without `DOBENCHMARK` bitwise without FMA (laminar flow; HIT `128^3` over 100000 steps, 21 frames), with FMA a few ulp apart as `development` already is with `FUSED_MOMENTS` (below) |
+| V3 | independent oracle (`tests/fused_step_oracle.py`, mode `MULTIHIT`: the force `RN_st(fx + ABC)` from scalars 56-60) on files of `cuda_cpp`, HIP for NVIDIA and CUDA Fortran, with and without FMA | PASS; worst ratio to the bound 0.10-0.15 (FP32), 0.12-0.18 (FP64), 0.997-0.999 (mixed: the bound of a step from already-updated moments is one rounding to the 4-byte storage, which the result attains; CUDA Fortran has the same ratio); controls detected |
+| V4 | consecutive files: other(106) = update(newest(105)) | exact, every rounding listed; the control newest(106) = update(newest(105)) fails as it must |
+| V5 | laminar Beltrami flow `32^3` (4000 steps) and `64^3` (16000 steps), nu 0.1, a0 1e-6 | relative L2 error equal to CUDA Fortran to 3-4 digits (D3Q19 FP32: 2.559e-3 and 6.260e-4 against 2.559e-3 and 6.259e-4); D/P 0.9974 and 0.9994; frames bitwise in mixed precision |
+| V6 | 1x1x2, 2x1x1, 2x2x2 against 1 rank, with and without `ASYNCMPI`; boxes with 1, 2, 3 tiles per axis on 1 rank and on 2x2x2 | both buffers of the restart file, frames, planes and `.xdmf` byte for byte; `taylorgreen.dat` byte for byte except, for D3Q15 in FP32 and D3Q27 with 8-byte arithmetic, the last digit of `log(E/E0)` in some rows (the order of the FP64 energy sums, as in every backend, [Lattices](#lattices)) |
+| V7 | poisoning of both halo sets and of the forces on the GPU; halo probes of moments and forces; layout probe of the fields (ABC included) | results identical; every first-layer node written by each exchange; every probe PASS |
+| V8 | unit tests (`test_moments`, `test_fields_lifecycle`, `test_halo_lifecycle`, `test_device_api`), `cuda` and `hip-nvidia` | PASS |
+| V9 | restart: split 100 + 100 on 1 rank and on 2x2x2; 1 rank -> 2x2x2; odd checkpoint (time limit at 105, 96 more steps) against a run stopped by the time limit at 201, for C++ and CUDA Fortran; the same for the gfortran host and HIP for NVIDIA (D3Q19 s and d, job fin 1375381); refusals | exact; a file of the other backend refused (X4c), another `abc_ampl` refused (X16), `FUSED_MOMENTS` <-> `MULTIHIT` refused (X4); each continued as a warm start |
+| V10 | HIP for NVIDIA against `cuda_cpp` | identical but for the backend word |
+| V11 | HIT `128^3` FP32 (the deck of O9), 100000 steps, statistics from step 30000 (accLB `tests/hit_post.py`) | C++ `Re_lambda` 134 +- 23, CUDA Fortran 131 +- 34 (O9: 141 +- 18), the other quantities within one standard deviation; 1.75 GLUPS (C++) and 1.23-1.26 GLUPS (CUDA Fortran) on one A30 |
+| other | frames (`framecheck`: restart, analytic0, planes, control), compute-sanitizer (racecheck, synccheck, memcheck with one log per process), CMake = make | PASS; memcheck: only UCX records (`cuCtxGetDevice` in `MPI_Init`; with two ranks the CUDA IPC mappings of the peer, not released at finalize), none of the backend, no device access |
+
+**The builds without `DOBENCHMARK` with FMA.** C++ and CUDA Fortran differ by a
+few ulp after two steps, with `FUSED_MOMENTS` as with `MULTIHIT`, already in
+`development` (`20676e9`): the fused kernel of those builds contracts
+differently in nvcc and nvfortran. Without FMA, `MULTIHIT` is bitwise;
+`FUSED_MOMENTS` differs at step 2 in 32 nodes of the other buffer and is
+bitwise at step 10, also in `development`. The branch changes none of this:
+its builds without `DOBENCHMARK` equal those of `development` byte for byte,
+and the HIT `128^3` of CUDA Fortran is the same, frame for frame.
+
+**Regression** (jobs rg 1375275 and, at the tip, rg 1375382: 100 PASS, 0
+FAIL). Every configuration qualified before the branch is unchanged: the SASS
+of every object of the default backend (five configurations; the host code is
+the same but for `print_module.o` of the `MULTIHIT` configuration, the restart
+line of D-M6) and of
+`lbfast_fused_cuda.o` of the C++ backends (D3Q15, D3Q19, D3Q27 and the high
+order, s, d, m, `cuda_cpp` and HIP for NVIDIA), the device assembly for gfx90a
+of the `FUSED_MOMENTS` and high-order builds; the smoke suite and the runs of
+the C++ builds with `FUSED_MOMENTS` at 1 and 8 ranks byte for byte.
+
+### Performance (A30, `256^3`, 500 steps, median of three rounds)
+
+Milliseconds per step (the section times of LBFAST).
+
+| build | fused kernel | moment kernel (int + ext) | forces: pack, copy, unpack | loop | GLUPS |
+|---|---|---|---|---|---|
+| C++ D3Q19 s, `FUSED_MOMENTS` | 4.13 | - | - | 4.53 | 3.71 |
+| C++ D3Q19 s, `MULTIHIT` | 4.62 | 1.69 + 0.42 | 0.18 | 7.30 | 2.30 |
+| CUDA Fortran D3Q19 s, `MULTIHIT` | 4.70 | 1.71 + 0.48 | 0.36 | 8.51 | 2.14 |
+| C++ D3Q19 d, `MULTIHIT` | 7.67 | 3.31 + 0.76 | 0.21 | 12.43 | 1.35 |
+| C++ D3Q19 m, `MULTIHIT` | 5.87 | 1.85 + 0.45 | 0.18 | 8.75 | 1.92 |
+| C++ D3Q27 s, `MULTIHIT` | 5.50 | 1.69 + 0.42 | 0.19 | 8.19 | 2.05 |
+
+The moment kernel moves about 89 bytes per node in FP32 (reads: 10 moments, 3
+ABC values, `isfluid`; writes: 9 moments, 3 forces): 2.09 ms per step at
+`256^3` (Nsight Systems, seven launches per step) is about 710 GB/s, three
+quarters of the A30 peak. Without `FUSED_MOMENTS` the fused kernel reads the
+stored force instead of computing it (+0.5 ms in FP32). The ABC fields take
+192 MiB (FP32) or 384 MiB (8-byte arithmetic) at `256^3`; no array is
+duplicated and nothing is transferred per step. On two GPUs (1x1x2, one
+round) the sendrecv and wait of the forces take 0.18 ms per step (C++)
+against 0.48 ms (CUDA Fortran). No optimization changes the algorithm.
+
+### AMD (gfx90a, compile only)
+
+With the flags of the make build and ROCm 7.2.4 (Medooza): `moments_LB_kernel`
+24, 40 and 34 VGPRs in s, d and m, no scratch, occupancy 8, every lattice; the
+fused kernels without `FUSED_MOMENTS` (S and Tp) 30 to 52 VGPRs, no scratch.
+The qualification on MI250X is a proposed LUMI package of the notes
+repository (`cpp_moments_2026-12/lumi_mom/`), not run.
+
+### Restart
+
+A `MULTIHIT` file records bit 9 and the scalars 56-60 (O9); the moment
+kernel adds no state and no build bit (the backend code, X4c, separates the
+files of `cuda_cpp`, `hip_cpp` and CUDA Fortran). Since the restart tests of
+V9, CUDA Fortran and the C++ backends on NVIDIA no longer print the line
+"`MULTIHIT` has no restart test" (D-M6); `hip_cpp` for AMD still does.
+
+### High order with `MULTIHIT` (next phase, not validated)
+
+The combination is refused at build time. What it needs:
+
+- the CUDA Fortran reference: `fused_LB_kernel_h` has a branch without
+  `FUSED_MOMENTS` (it reads the stored force at every node), but no run of
+  `HIGHORDER` with `MULTIHIT` has been qualified on CUDA Fortran;
+- the C++ high-order kernel has the same branch (`node_phase1`), compiled
+  only behind the refusal and not validated: no oracle reads it yet;
+- the high-order oracle (`tests/highorder_step_oracle.py`) needs the mode of
+  `MULTIHIT` (input moments already updated, the force `RN_st(fx + ABC)` at
+  every node of the tile and of its halo);
+- the forces halo already covers the 26 directions (the high-order kernel
+  reads the force at every halo node of a tile, corners included);
+- the restart lines of bits 9, 11 and 24 together, and the AMD resources of
+  the high-order kernel without `FUSED_MOMENTS` (the shared-memory layouts
+  are unchanged).
 
 ## Limitations
 
