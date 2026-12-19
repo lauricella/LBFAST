@@ -56,6 +56,9 @@ module backend_fields
    use vars, only: nx,ny,nz,nxblock,nyblock,nzblock,strdb,db,isf,printdb,lprint, &
     nxskip,nyskip,nzskip,stepskip,hfields_flip,hfields_flop,isfluid,forces
    use vars, only: nhfields,nforces,rhoprint,velprint,fx,fy,fz
+#ifdef MULTIHIT
+   use vars, only: ABCx,ABCy,ABCz
+#endif
    use mpi_template, only: myrank,mydev,nbuff,doerror
    use backend_interface
 #ifdef MPI
@@ -77,7 +80,7 @@ module backend_fields
    integer(c_int64_t), save :: mark_counts(4,lbfast_nfields,0:1,2)=0
    logical, save :: lmarked(2)=.false.
    character(len=12), parameter :: field_label(lbfast_nfields)=[character(len=12) :: &
-    'hfields_flip','hfields_flop','isfluid','forces','rhoprint','velprint']
+    'hfields_flip','hfields_flop','isfluid','forces','rhoprint','velprint','ABCx','ABCy','ABCz']
 
    ! integer kind of the width of a stored real (strdb): the bit patterns of the poisoning and of the
    ! layout codes are integers of that width, given to the real arrays by transfer between equal sizes
@@ -164,7 +167,8 @@ contains
       istat=lbfast_field_id_table(lbfast_nfields,ids)
       if(istat/=0)call fail_status('lbfast_field_id_table',istat)
       if(any(ids/=[lbfast_field_hfields_flip,lbfast_field_hfields_flop,lbfast_field_isfluid, &
-       lbfast_field_forces,lbfast_field_rhoprint,lbfast_field_velprint]))call doerror(6, &
+       lbfast_field_forces,lbfast_field_rhoprint,lbfast_field_velprint,lbfast_field_abcx,lbfast_field_abcy, &
+       lbfast_field_abcz]))call doerror(6, &
        'ERROR: the field identifiers of the C++ backend differ from those of backend_interface_module.f90')
 
       ! the kinds of the backend and the version of its C interface against those of this host:
@@ -228,12 +232,24 @@ contains
          call alloc(lbfast_field_rhoprint,1_c_int)
          call alloc(lbfast_field_velprint,1_c_int)
       endif
+#ifdef MULTIHIT
+      ! the ABC acceleration (MULTIHIT): set by setup_abc_forcing before the integrator, in kind db, uploaded once
+      ! here (the moment kernel reads it at every step; no transfer in the time loop)
+      call alloc(lbfast_field_abcx,0_c_int)
+      call alloc(lbfast_field_abcy,0_c_int)
+      call alloc(lbfast_field_abcz,0_c_int)
+#endif
 
       if(lprobe)call layout_probe()
 
       call fields_upload(lbfast_field_hfields_flip,lbfast_transfer_productive)
       call fields_upload(lbfast_field_hfields_flop,lbfast_transfer_productive)
       call fields_upload(lbfast_field_isfluid,lbfast_transfer_productive)
+#ifdef MULTIHIT
+      call fields_upload(lbfast_field_abcx,lbfast_transfer_productive)
+      call fields_upload(lbfast_field_abcy,lbfast_transfer_productive)
+      call fields_upload(lbfast_field_abcz,lbfast_transfer_productive)
+#endif
 
       call check_not_present('at the setup')
 
@@ -247,9 +263,15 @@ contains
       lsetup=.true.
 
       if(myrank==0)then
+#ifdef MULTIHIT
+         write(6,'(2a)')lbfast_cpp_label,': device fields owned by the backend context (hfields_flip, '// &
+          'hfields_flop, isfluid, forces zero-filled'//trim(merge(', rhoprint, velprint',repeat(' ',20),lprint))// &
+          ', ABCx, ABCy, ABCz); none in OpenACC'
+#else
          write(6,'(2a)')lbfast_cpp_label,': device fields owned by the backend context (hfields_flip, '// &
           'hfields_flop, isfluid, forces zero-filled'//trim(merge(', rhoprint, velprint',repeat(' ',20),lprint))// &
           '); none in OpenACC'
+#endif
          if(lprobe .or. lpoison_host .or. lpoison_device .or. lreport)then
             write(6,'(2a,l1,a,l1,a,l1,a,l1)')lbfast_cpp_label,': fields diagnostics: probe ',lprobe, &
              ', poisoning of the host arrays ',lpoison_host,', poisoning of forces on the GPU ', &
@@ -301,6 +323,17 @@ contains
       case(lbfast_field_velprint)
          istat=lbfast_field_upload(ctx,field,velprint,nbytes_p(size(velprint,kind=c_int64_t)), &
           int(storage_size(velprint)/8,c_int),kind)
+#ifdef MULTIHIT
+      case(lbfast_field_abcx)
+         istat=lbfast_field_upload(ctx,field,ABCx,size(ABCx,kind=c_int64_t)*(storage_size(ABCx)/8), &
+          int(storage_size(ABCx)/8,c_int),kind)
+      case(lbfast_field_abcy)
+         istat=lbfast_field_upload(ctx,field,ABCy,size(ABCy,kind=c_int64_t)*(storage_size(ABCy)/8), &
+          int(storage_size(ABCy)/8,c_int),kind)
+      case(lbfast_field_abcz)
+         istat=lbfast_field_upload(ctx,field,ABCz,size(ABCz,kind=c_int64_t)*(storage_size(ABCz)/8), &
+          int(storage_size(ABCz)/8,c_int),kind)
+#endif
       case default
          call doerror(6,'ERROR: fields_upload of a field without a host array')
       end select
@@ -330,6 +363,17 @@ contains
       case(lbfast_field_velprint)
          istat=lbfast_field_download(ctx,field,velprint,nbytes_p(size(velprint,kind=c_int64_t)), &
           int(storage_size(velprint)/8,c_int),kind)
+#ifdef MULTIHIT
+      case(lbfast_field_abcx)
+         istat=lbfast_field_download(ctx,field,ABCx,size(ABCx,kind=c_int64_t)*(storage_size(ABCx)/8), &
+          int(storage_size(ABCx)/8,c_int),kind)
+      case(lbfast_field_abcy)
+         istat=lbfast_field_download(ctx,field,ABCy,size(ABCy,kind=c_int64_t)*(storage_size(ABCy)/8), &
+          int(storage_size(ABCy)/8,c_int),kind)
+      case(lbfast_field_abcz)
+         istat=lbfast_field_download(ctx,field,ABCz,size(ABCz,kind=c_int64_t)*(storage_size(ABCz)/8), &
+          int(storage_size(ABCz)/8,c_int),kind)
+#endif
       case default
          call doerror(6,'ERROR: fields_download of a field without a host array')
       end select
@@ -392,6 +436,14 @@ contains
             if(lprint)then
                if(acc_is_present_c(velprint,1_c_size_t)/=0)n=n+1
             endif
+#ifdef MULTIHIT
+         case(lbfast_field_abcx)
+            if(acc_is_present_c(ABCx,1_c_size_t)/=0)n=n+1
+         case(lbfast_field_abcy)
+            if(acc_is_present_c(ABCy,1_c_size_t)/=0)n=n+1
+         case(lbfast_field_abcz)
+            if(acc_is_present_c(ABCz,1_c_size_t)/=0)n=n+1
+#endif
          end select
       enddo
       if(n/=0)then
@@ -482,6 +534,7 @@ contains
    subroutine layout_probe()
       real(kind=strdb), allocatable, dimension(:,:,:,:,:) :: save5
       integer(kind=isf), allocatable, dimension(:,:,:) :: savei
+      real(kind=db), allocatable, dimension(:,:,:) :: save3
       integer(c_int) :: f,istat,elem,mtype,mdev
       integer(c_int64_t) :: bytes,bad,bad_down,nbad,nbadall
       integer :: ierr
@@ -489,6 +542,9 @@ contains
       nbad=0
       do f=1,lbfast_nfields
          if((f==lbfast_field_rhoprint .or. f==lbfast_field_velprint) .and. .not. lprint)cycle
+#ifndef MULTIHIT
+         if(f==lbfast_field_abcx .or. f==lbfast_field_abcy .or. f==lbfast_field_abcz)cycle
+#endif
          istat=lbfast_field_info(ctx,f,bytes,elem,mtype,mdev)
          if(istat/=0)call fail_status('lbfast_field_info',istat,release=.true.)
          bad=0
@@ -516,6 +572,20 @@ contains
          case(lbfast_field_velprint)
             call codes_vel(velprint)
             if(bytes/=nbytes_p(size(velprint,kind=c_int64_t)))bad=bad+1
+#ifdef MULTIHIT
+         case(lbfast_field_abcx)
+            allocate(save3,source=ABCx)
+            call codes_abc(ABCx,f)
+            if(bytes/=size(ABCx,kind=c_int64_t)*db .or. elem/=db)bad=bad+1
+         case(lbfast_field_abcy)
+            allocate(save3,source=ABCy)
+            call codes_abc(ABCy,f)
+            if(bytes/=size(ABCy,kind=c_int64_t)*db .or. elem/=db)bad=bad+1
+         case(lbfast_field_abcz)
+            allocate(save3,source=ABCz)
+            call codes_abc(ABCz,f)
+            if(bytes/=size(ABCz,kind=c_int64_t)*db .or. elem/=db)bad=bad+1
+#endif
          end select
          if(mtype/=2 .or. mdev/=mydev)bad=bad+1
          call fields_upload(f,lbfast_transfer_diagnostic)
@@ -554,10 +624,28 @@ contains
             call fields_download(f,lbfast_transfer_diagnostic)
             bad_down=count_bad_vel(velprint)
             velprint=0
+#ifdef MULTIHIT
+         case(lbfast_field_abcx)
+            ABCx=0
+            call fields_download(f,lbfast_transfer_diagnostic)
+            bad_down=count_bad_abc(ABCx,f)
+            ABCx=save3
+         case(lbfast_field_abcy)
+            ABCy=0
+            call fields_download(f,lbfast_transfer_diagnostic)
+            bad_down=count_bad_abc(ABCy,f)
+            ABCy=save3
+         case(lbfast_field_abcz)
+            ABCz=0
+            call fields_download(f,lbfast_transfer_diagnostic)
+            bad_down=count_bad_abc(ABCz,f)
+            ABCz=save3
+#endif
          end select
          bad=bad+bad_down
          if(allocated(save5))deallocate(save5)
          if(allocated(savei))deallocate(savei)
+         if(allocated(save3))deallocate(save3)
          write(msg,'(a,i0,4a,i0,a,i0,a)')'fields probe rank ',myrank,' ',trim(field_label(f)),': ', &
           'bytes, memory type, GPU, codes on the GPU and after a download: ',bad,' bad of ', &
           bytes/max(1,elem),' elements'
@@ -641,6 +729,52 @@ contains
          enddo
       enddo
    end function count_bad_tiled
+
+   ! ABCx, ABCy, ABCz (fields 7-9), element (i,j,k): the 32-bit code (64+f)*2**23 + modulo(i + 37*j + 1369*k, 2**23),
+   ! and with 8-byte reals (db = 8) that code in both halves (a normal binary64 number)
+   pure function code_abc(f,i,j,k) result(v)
+      integer(c_int), intent(in) :: f
+      integer, intent(in) :: i,j,k
+      integer(c_int64_t) :: v
+      v=(64_c_int64_t+f)*8388608_c_int64_t+modulo(int(i,c_int64_t)+37_c_int64_t*j+1369_c_int64_t*k,8388608_c_int64_t)
+      if(db==8)v=ior(ishft(v,32),v)
+   end function code_abc
+
+   subroutine codes_abc(a,f)
+      real(kind=db), dimension(:,:,:), intent(out) :: a
+      integer(c_int), intent(in) :: f
+      integer :: i,j,k
+      do k=1,size(a,3)
+         do j=1,size(a,2)
+            do i=1,size(a,1)
+               if(db==8)then
+                  a(i,j,k)=transfer(code_abc(f,i,j,k),1.0_db)
+               else
+                  a(i,j,k)=transfer(int(code_abc(f,i,j,k),c_int32_t),1.0_db)
+               endif
+            enddo
+         enddo
+      enddo
+   end subroutine codes_abc
+
+   function count_bad_abc(a,f) result(nb)
+      real(kind=db), dimension(:,:,:), intent(in) :: a
+      integer(c_int), intent(in) :: f
+      integer(c_int64_t) :: nb
+      integer :: i,j,k
+      nb=0
+      do k=1,size(a,3)
+         do j=1,size(a,2)
+            do i=1,size(a,1)
+               if(db==8)then
+                  if(transfer(a(i,j,k),0_c_int64_t)/=code_abc(f,i,j,k))nb=nb+1
+               else
+                  if(transfer(a(i,j,k),0_c_int32_t)/=int(code_abc(f,i,j,k),c_int32_t))nb=nb+1
+               endif
+            enddo
+         enddo
+      enddo
+   end function count_bad_abc
 
    ! rhoprint(i,j,k): 69*2**23 + modulo(i + 37*j + 1369*k, 2**23)
    pure function code_rho(i,j,k) result(v)

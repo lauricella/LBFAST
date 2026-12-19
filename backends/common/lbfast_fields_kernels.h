@@ -67,6 +67,15 @@ __device__ __forceinline__ unsigned int fields_code_vel(int c, int i, int j, int
   return static_cast<unsigned int>(70LL * 8388608LL + fields_m23(c + 37LL * i + 1369LL * j + 50653LL * k));
 }
 
+/* The code of element (i,j,k) of a non-tiled field (the ABC acceleration, fields 7-9) as a word of its width */
+template <typename W>
+__device__ __forceinline__ W fields_code_abc_word(int field, int i, int j, int k)
+{
+  const unsigned long long c = static_cast<unsigned long long>((64 + field) * 8388608LL +
+                                                               fields_m23(i + 37LL * j + 1369LL * k));
+  return sizeof(W) == 4 ? static_cast<W>(c) : static_cast<W>((c << 32) | c);
+}
+
 /* Every element of p set to v */
 template <typename T>
 __global__ void fields_fill_kernel(T *p, int64_t n, T v)
@@ -107,6 +116,24 @@ __global__ void fields_check_tiled_kernel(const W *p, int field, int ncomp, int 
     const int jj = static_cast<int>(r % TILE_DIMy) + 1;
     const int ii = static_cast<int>(r / TILE_DIMy) + 1;
     if (p[fields_tiled(ii, jj, kk, cc, ncomp, b)] != fields_code_tiled_word<W>(field, ii, jj, kk, cc, b)) ++c;
+  }
+  if (c) atomicAdd(bad, c);
+}
+
+/* Layout probe of a non-tiled field (nx,ny,nz), Fortran order (the ABC acceleration of MULTIHIT): the nodes are
+   enumerated with k fastest, the element read at its Fortran offset as a word W of its width */
+template <typename W>
+__global__ void fields_check_abc_kernel(const W *p, int field, int nx, int ny, int nz, unsigned long long *bad)
+{
+  const int64_t n = static_cast<int64_t>(nx) * ny * nz;
+  unsigned long long c = 0;
+  for (int64_t t = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; t < n;
+       t += static_cast<int64_t>(gridDim.x) * blockDim.x) {
+    const int k = static_cast<int>(t % nz) + 1;
+    const int j = static_cast<int>((t / nz) % ny) + 1;
+    const int i = static_cast<int>(t / (static_cast<int64_t>(nz) * ny)) + 1;
+    const int64_t o = (i - 1) + static_cast<int64_t>(nx) * ((j - 1) + static_cast<int64_t>(ny) * (k - 1));
+    if (p[o] != fields_code_abc_word<W>(field, i, j, k)) ++c;
   }
   if (c) atomicAdd(bad, c);
 }

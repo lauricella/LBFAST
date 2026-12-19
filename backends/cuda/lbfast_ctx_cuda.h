@@ -13,11 +13,15 @@
      post-collision coefficients in the arithmetic kind (lbfast_fused_cuda.cu holds it; status
      nonzero and zeros before the setup): the step of the context launches with them, so that the
      size is computed in one place, with the type of the buffer, and not again with the storage
-     type. */
+     type.
+   - lbfast_ctx_field_ncomp: the components per node of a tiled field of the context (the moments: nhfields; forces:
+     nforces), so that a halo exchange created from the context checks that a field it is given has the components of
+     its descriptor (lbfast_fields_cuda.cu holds it). */
 #ifndef LBFAST_CTX_CUDA_H
 #define LBFAST_CTX_CUDA_H
 
 #include <stdint.h>
+#include "backends/lbfast_backend.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +31,9 @@ void lbfast_backend_set_detail(const char *text);
 int lbfast_ctx_attach(intptr_t ctx, int delta);
 int lbfast_device_selected(void);
 int lbfast_fused_lb_selected_shape(int *compute_tz, int *nbytes);
+int lbfast_ctx_field_ncomp(intptr_t ctx, int field, int *ncomp);
+/* a copy of the descriptor of a context (its geometry), for the launches of the moment kernel */
+int lbfast_ctx_geometry(intptr_t ctx, lbfast_ctx_desc *desc);
 
 #ifdef __cplusplus
 }

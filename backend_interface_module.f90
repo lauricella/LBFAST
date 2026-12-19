@@ -72,7 +72,11 @@ module backend_interface
    integer(c_int), parameter :: lbfast_field_forces=4
    integer(c_int), parameter :: lbfast_field_rhoprint=5
    integer(c_int), parameter :: lbfast_field_velprint=6
-   integer(c_int), parameter :: lbfast_nfields=6
+   ! the ABC acceleration of MULTIHIT (EXPERIMENTAL): (nx,ny,nz), not tiled, in the arithmetic kind db
+   integer(c_int), parameter :: lbfast_field_abcx=7
+   integer(c_int), parameter :: lbfast_field_abcy=8
+   integer(c_int), parameter :: lbfast_field_abcz=9
+   integer(c_int), parameter :: lbfast_nfields=9
    ! Kinds of transfer: productive (setup, restart, output) and diagnostic (probes, tests)
    integer(c_int), parameter :: lbfast_transfer_productive=0
    integer(c_int), parameter :: lbfast_transfer_diagnostic=1
@@ -84,6 +88,9 @@ module backend_interface
    ! HIGHORDER also the grouped buffer of the high-order kernel, LBFAST_FUSED_S_GROUPED, LBFAST_FUSED_TP_GROUPED)
    integer(c_int), parameter :: lbfast_fused_s=0,lbfast_fused_tp=1
    integer(c_int), parameter :: lbfast_fused_s_grouped=2,lbfast_fused_tp_grouped=3
+   ! ranges of the moment kernel (C: LBFAST_MOMENTS_ALL, _INT, _EXT): every interior tile, the tiles that do not touch
+   ! the subdomain boundary, the six faces (moments_LB_cuda, moments_LB_cuda_int, moments_LB_cuda_ext)
+   integer(c_int), parameter :: lbfast_moments_all=0,lbfast_moments_int=1,lbfast_moments_ext=2
 
    ! Descriptor of a backend context (C: lbfast_ctx_desc); struct_bytes = c_sizeof(desc)
    type, bind(C) :: lbfast_ctx_desc
@@ -497,6 +504,16 @@ module backend_interface
          real(c_double), value :: omega,fx,fy,fz
          integer(c_int) :: ierr
       end function lbfast_fused_lb_step
+
+      ! the moment kernel (EXPERIMENTAL, one component without FUSED_MOMENTS: MULTIHIT) on the fields of the context
+      function lbfast_moments_lb_step(ctx,field_old,field_in,range,fx,fy,fz) bind(C,name='lbfast_moments_lb_step') &
+       result(ierr)
+         import :: c_int,c_intptr_t,c_double
+         integer(c_intptr_t), value :: ctx
+         integer(c_int), value :: field_old,field_in,range
+         real(c_double), value :: fx,fy,fz
+         integer(c_int) :: ierr
+      end function lbfast_moments_lb_step
 
       ! the output arrays from a buffer of the moments, computed on the GPU and downloaded
       function lbfast_print_moments(ctx,field,moment_update,fx,fy,fz,rhoprint,rho_bytes,velprint,vel_bytes) &

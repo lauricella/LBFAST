@@ -68,8 +68,8 @@ struct Ctx {
   unsigned long long *count; /* device counter of the test kernels */
 };
 
-static const char *field_name[LBFAST_NFIELDS + 1] = {"", "hfields_flip", "hfields_flop", "isfluid",
-                                                        "forces", "rhoprint", "velprint"};
+static const char *field_name[LBFAST_NFIELDS + 1] = {"", "hfields_flip", "hfields_flop", "isfluid", "forces",
+                                                        "rhoprint", "velprint", "ABCx", "ABCy", "ABCz"};
 
 static int fail(gpuError_t err, const char *fmt, ...)
 {
@@ -132,6 +132,13 @@ static void field_size(const lbfast_ctx_desc *d, int field, int64_t *bytes, int 
   case LBFAST_FIELD_VELPRINT:
     *elem = d->print_bytes;
     *bytes = 3 * nprint * d->print_bytes;
+    break;
+  case LBFAST_FIELD_ABCX:
+  case LBFAST_FIELD_ABCY:
+  case LBFAST_FIELD_ABCZ:
+    /* the acceleration of MULTIHIT: (nx,ny,nz), not tiled, in the arithmetic kind (Fortran real(kind=db)) */
+    *elem = d->real_bytes;
+    *bytes = static_cast<int64_t>(d->nx) * d->ny * d->nz * d->real_bytes;
     break;
   default:
     *elem = 0;
@@ -301,6 +308,29 @@ extern "C" int lbfast_ctx_attach(intptr_t ctx, int delta)
   return 0;
 }
 
+extern "C" int lbfast_ctx_geometry(intptr_t ctx, lbfast_ctx_desc *desc)
+{
+  Ctx *c = ctx_of(ctx);
+  if (c == nullptr) return null_ctx("lbfast_ctx_geometry");
+  *desc = c->d;
+  return 0;
+}
+
+extern "C" int lbfast_ctx_field_ncomp(intptr_t ctx, int field, int *ncomp)
+{
+  *ncomp = 0;
+  Ctx *c = ctx_of(ctx);
+  if (c == nullptr) return null_ctx("lbfast_ctx_field_ncomp");
+  if (field == LBFAST_FIELD_HFIELDS_FLIP || field == LBFAST_FIELD_HFIELDS_FLOP)
+    *ncomp = c->d.nhfields;
+  else if (field == LBFAST_FIELD_FORCES)
+    *ncomp = c->d.nforces;
+  else
+    return fail(gpuErrorInvalidValue, "device fields: field %d is not a tiled field with a halo (the moments or forces)",
+                field);
+  return 0;
+}
+
 extern "C" int lbfast_ctx_synchronize(intptr_t ctx, int device_wide)
 {
   Ctx *c = ctx_of(ctx);
@@ -337,9 +367,9 @@ extern "C" int lbfast_field_id_table(int n, int *ids)
 {
   if (n < 0 || n > LBFAST_NFIELDS)
     return fail(gpuErrorInvalidValue, "device fields: %d identifiers asked, %d exist", n, LBFAST_NFIELDS);
-  const int table[LBFAST_NFIELDS] = {LBFAST_FIELD_HFIELDS_FLIP, LBFAST_FIELD_HFIELDS_FLOP,
-                                         LBFAST_FIELD_ISFLUID,      LBFAST_FIELD_FORCES,
-                                         LBFAST_FIELD_RHOPRINT,     LBFAST_FIELD_VELPRINT};
+  const int table[LBFAST_NFIELDS] = {LBFAST_FIELD_HFIELDS_FLIP, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_ISFLUID,
+                                     LBFAST_FIELD_FORCES,       LBFAST_FIELD_RHOPRINT,     LBFAST_FIELD_VELPRINT,
+                                     LBFAST_FIELD_ABCX,         LBFAST_FIELD_ABCY,         LBFAST_FIELD_ABCZ};
   for (int q = 0; q < n; ++q) ids[q] = table[q];
   return 0;
 }
@@ -578,6 +608,17 @@ extern "C" int lbfast_field_check_codes(intptr_t ctx, int field, int64_t *mismat
           fields_check_print_kernel<<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
               static_cast<const unsigned int *>(f.ptr), field == LBFAST_FIELD_RHOPRINT ? 1 : 3, d.nxskip, d.nyskip,
               d.nzskip, c->count);
+          break;
+        case LBFAST_FIELD_ABCX:
+        case LBFAST_FIELD_ABCY:
+        case LBFAST_FIELD_ABCZ:
+          /* the element width is the arithmetic kind of the field, not the storage kind */
+          if (f.elem_bytes == 4)
+            fields_check_abc_kernel<unsigned int><<<blocks_for(f.bytes / 4), kThreads, 0, c->stream>>>(
+                static_cast<const unsigned int *>(f.ptr), field, d.nx, d.ny, d.nz, c->count);
+          else
+            fields_check_abc_kernel<unsigned long long><<<blocks_for(f.bytes / 8), kThreads, 0, c->stream>>>(
+                static_cast<const unsigned long long *>(f.ptr), field, d.nx, d.ny, d.nz, c->count);
           break;
         default:
           fields_check_tiled_kernel<store_bits_t><<<blocks_for(f.bytes / f.elem_bytes), kThreads, 0, c->stream>>>(

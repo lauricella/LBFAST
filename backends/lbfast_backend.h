@@ -341,6 +341,10 @@ int lbfast_halo_count(intptr_t handle, const void *field, int region, int64_t bi
      4     forces: (TILE_DIMx,TILE_DIMy,TILE_DIMz,nforces,nblocks) storage reals
      5     rhoprint: (nxskip,nyskip,nzskip) 4-byte reals (only with an output grid)
      6     velprint: (3,nxskip,nyskip,nzskip) 4-byte reals (only with an output grid)
+     7, 8, 9  ABCx, ABCy, ABCz: (nx,ny,nz) reals of the arithmetic kind (real_bytes, Fortran db), not tiled, the
+           acceleration of the ABC forcing of MULTIHIT (EXPERIMENTAL; allocated only by a MULTIHIT build, uploaded
+           once at the setup; added in interface version 2 without a change of version: a host that does not
+           allocate them is unaffected)
    The two moment buffers have a fixed identity: their roles of input and output alternate with
    the time step, the buffers are never swapped.
 
@@ -358,7 +362,10 @@ int lbfast_halo_count(intptr_t handle, const void *field, int region, int64_t bi
 #define LBFAST_FIELD_FORCES 4
 #define LBFAST_FIELD_RHOPRINT 5
 #define LBFAST_FIELD_VELPRINT 6
-#define LBFAST_NFIELDS 6
+#define LBFAST_FIELD_ABCX 7
+#define LBFAST_FIELD_ABCY 8
+#define LBFAST_FIELD_ABCZ 9
+#define LBFAST_NFIELDS 9
 
 #define LBFAST_TRANSFER_PRODUCTIVE 0
 #define LBFAST_TRANSFER_DIAGNOSTIC 1
@@ -439,6 +446,28 @@ int lbfast_field_device_address(intptr_t ctx, int field, void **address);
 int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, double omega, double fx, double fy,
                          double fz);
 
+/* The moment kernel (moments_LB_kernel of lb_cuda_moments_module.f90; EXPERIMENTAL: one component without
+   FUSED_MOMENTS, that is MULTIHIT, backends/cuda/lbfast_moments_cuda.cu) on the fields of the context: at every fluid
+   node of the tiles of range, the half-force update of the velocity and of the second-order moments of field_in
+   (LBFAST_FIELD_HFIELDS_FLIP or _FLOP) in place, components 2-10, and the force stored in forces (the body force fx,
+   fy, fz plus, with MULTIHIT, the ABC acceleration of the fields ABCx, ABCy, ABCz); field_old is the other buffer
+   (read by the two-component branches only, not ported). Ranges: LBFAST_MOMENTS_ALL every interior tile
+   (moments_LB_cuda); LBFAST_MOMENTS_INT the tiles that do not touch the subdomain boundary (moments_LB_cuda_int);
+   LBFAST_MOMENTS_EXT the six faces (moments_LB_cuda_ext), with the guards of setup_cuda, so that INT and EXT
+   partition the interior tiles exactly, every tile once. Waits for the whole device before the launches and after
+   them, as the wrappers of CUDA Fortran, on the stream of the context; fx, fy, fz are converted to the arithmetic type
+   (exactly when it is double, restoring the original value when the caller widened a float). */
+#define LBFAST_MOMENTS_ALL 0
+#define LBFAST_MOMENTS_INT 1
+#define LBFAST_MOMENTS_EXT 2
+int lbfast_moments_lb_step(intptr_t ctx, int field_old, int field_in, int range, double fx, double fy, double fz);
+
+/* Tests only: the launches of the ranges for nxb x nyb x nzb interior tiles (with the two halo tiles of each axis,
+   (nxb+2)(nyb+2)(nzb+2) storage tiles) count, per storage tile, the blocks that update it: counts[t] for
+   LBFAST_MOMENTS_ALL, counts[nblocks + t] for LBFAST_MOMENTS_INT and LBFAST_MOMENTS_EXT together, t = x + y*nxblock
+   + z*nxblock*nyblock with x, y, z from 0 (0 and n+1 the halo tiles). counts: a host array of 2*nblocks values. */
+int lbfast_moments_range_test(int nxb, int nyb, int nzb, unsigned int *counts);
+
 /* The output arrays from a buffer of the moments (copy_print of print_module.f90 for the
    one-component flows of FUSED_MOMENTS): on the GPU, rhoprint(i,j,k) and velprint(1:3,i,j,k) of the
    output grid from field (LBFAST_FIELD_HFIELDS_FLIP or _FLOP) and isfluid, with the velocity
@@ -449,11 +478,14 @@ int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, double omega
 int lbfast_print_moments(intptr_t ctx, int field, int moment_update, double fx, double fy, double fz,
                          void *rhoprint, int64_t rho_bytes, void *velprint, int64_t vel_bytes);
 
-/* A halo exchange of the moments created from a context: its stream and GPU are those of the
-   context, with which it registers (the context cannot be destroyed before it). The functions with
-   the suffix _field take the identifier of a buffer of the moments (LBFAST_FIELD_HFIELDS_FLIP or
-   _FLOP) instead of a device address; for the buffer regions (4, 5) of the test functions the
-   field is ignored. The other functions of the exchange are unchanged. */
+/* A halo exchange created from a context: its stream and GPU are those of the context, with which it registers
+   (the context cannot be destroyed before it). The functions with the suffix _field take the identifier of a tiled
+   field of the context instead of a device address: a buffer of the moments (LBFAST_FIELD_HFIELDS_FLIP or _FLOP), or
+   LBFAST_FIELD_FORCES (the exchange of the forces written by the moment kernel, MULTIHIT, EXPERIMENTAL); the field
+   must have the components of the descriptor (ncomp: 10 for the moments, 3 for forces), so one exchange serves one
+   field set, and the two exchanges of a context may be pending at the same time (their buffers and requests are
+   their own). For the buffer regions (4, 5) of the test functions the field is ignored. The other functions of the
+   exchange are unchanged. */
 int lbfast_halo_create_in(intptr_t ctx, const lbfast_halo_desc *desc, intptr_t *handle);
 int lbfast_halo_pack_field(intptr_t handle, int field);
 int lbfast_halo_periodic_field(intptr_t handle, int field);
@@ -471,7 +503,9 @@ int lbfast_halo_count_field(intptr_t handle, int field, int region, int64_t bits
        C*2**32 + C (a normal binary64 number);
      field 3, element (i,j,k): mod(i+nbuff + 3*(j+nbuff) + 7*(k+nbuff), 200) - 100 (int8);
      field 5, element (i,j,k): 69*2**23 + m(i + 37*j + 1369*k);
-     field 6, element (c,i,j,k): 70*2**23 + m(c + 37*i + 1369*j + 50653*k). */
+     field 6, element (c,i,j,k): 70*2**23 + m(c + 37*i + 1369*j + 50653*k);
+     fields 7, 8, 9, element (i,j,k): (64+field)*2**23 + m(i + 37*j + 1369*k), and with 8-byte reals that 32-bit
+       code C in both halves, C*2**32 + C. */
 int lbfast_field_fill(intptr_t ctx, int field, int64_t bits);
 /* lbfast_backend_probe_read and lbfast_backend_probe_write on the fields of the context: field is
    a buffer of the moments or forces; isfluid is that of the context (what = 2 writes it); values are

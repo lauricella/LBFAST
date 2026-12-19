@@ -416,16 +416,24 @@ extern "C" int lbfast_halo_create_in(intptr_t ctx, const lbfast_halo_desc *desc,
   return 0;
 }
 
-/* device address of a buffer of the moments of the context of the exchange */
+/* device address of a tiled field of the context of the exchange: a buffer of the moments, or forces (the exchange of
+   the forces of the moment kernel, MULTIHIT); the field must have the components of the descriptor of the exchange,
+   so that one handle serves one field set (the moments: the two buffers; forces: one field) */
 static int moments_of(Halo *h, int field, void **p, const char *what)
 {
   *p = nullptr;
   if (h == nullptr) return null_handle(what);
   if (h->ctx == 0)
     return fail(gpuErrorInvalidValue, "halo exchange: %s on an exchange created without a context", what);
-  if (field != LBFAST_FIELD_HFIELDS_FLIP && field != LBFAST_FIELD_HFIELDS_FLOP)
-    return fail(gpuErrorInvalidValue, "halo exchange: %s of field %d, which is not a buffer of the moments", what,
-                field);
+  if (field != LBFAST_FIELD_HFIELDS_FLIP && field != LBFAST_FIELD_HFIELDS_FLOP && field != LBFAST_FIELD_FORCES)
+    return fail(gpuErrorInvalidValue, "halo exchange: %s of field %d, which is neither a buffer of the moments nor "
+                "forces", what, field);
+  int ncomp = 0;
+  const int e = lbfast_ctx_field_ncomp(h->ctx, field, &ncomp);
+  if (e) return e;
+  if (ncomp != h->d.ncomp)
+    return fail(gpuErrorInvalidValue, "halo exchange: %s of field %d, which has %d components, on an exchange of %d "
+                "components", what, field, ncomp, h->d.ncomp);
   return lbfast_field_device_address(h->ctx, field, p);
 }
 
