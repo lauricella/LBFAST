@@ -2398,7 +2398,11 @@ A `MULTIHIT` file records bit 9 and the scalars 56-60 (O9); the moment
 kernel adds no state and no build bit (the backend code, X4c, separates the
 files of `cuda_cpp`, `hip_cpp` and CUDA Fortran). Since the restart tests of
 V9, CUDA Fortran and the C++ backends on NVIDIA no longer print the line
-"`MULTIHIT` has no restart test" (D-M6); `hip_cpp` for AMD still does.
+"`MULTIHIT` has no restart test" (D-M6) in the extent qualified: one component
+of second order without `INTERNAL_OBSTACLES`. `hip_cpp` for AMD still prints it,
+and so does a `MULTIHIT` build with two components, the high order or internal
+obstacles (CUDA Fortran; outside the scope of the C++ backends), which no
+restart test covers.
 
 ### High order with `MULTIHIT` (next phase, not validated)
 

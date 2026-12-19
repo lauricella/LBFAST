@@ -2844,12 +2844,12 @@ contains
       ! bit 16 (backend code 1), the C++ CUDA backend: Taylor-Green split runs qualified, 1 and 2 ranks
       ! (no state of its own: the backend reads and writes the moment buffers of the file)
       qmask=ibset(qmask,16)
-      ! bit 9, MULTIHIT (D-M6, 2026-12-19): one component, the ABC forcing. CUDA Fortran: split runs and changes of
-      ! the process grid (O9, 2026-12-07), odd checkpoints (2026-12-19). The moment kernel of the C++ backends on
-      ! NVIDIA GPUs (EXPERIMENTAL, branch cpp-moments; cuda_cpp with the nvfortran and gfortran hosts, HIP for
-      ! NVIDIA; A30, D3Q15, D3Q19, D3Q27, PRC 4, PRC 8, MIXEDPRC STRPRC 4): split runs on one rank and on 2x2x2, one
-      ! rank -> 2x2x2, odd checkpoints. Not on AMD GPUs: hip_cpp for AMD keeps the line of no restart test.
-#if !(defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA))
+      ! bit 9, MULTIHIT (D-M6, 2026-12-19), in the extent qualified only: one component, second order, no internal
+      ! obstacles. CUDA Fortran: split runs and changes of the process grid (O9, 2026-12-07), odd checkpoints. The
+      ! moment kernel of the C++ backends on NVIDIA GPUs (EXPERIMENTAL, branch cpp-moments; cuda_cpp with both hosts,
+      ! HIP for NVIDIA; A30, D3Q15/19/27, PRC 4, 8, 8/4): split runs, one rank -> 2x2x2, odd checkpoints. hip_cpp for
+      ! AMD, two components, the high order and internal obstacles keep the line of no restart test.
+#if (!defined(LBFAST_HIP_CPP)||defined(LBFAST_HIP_NVIDIA))&&!defined(TWOCOMPONENT)&&!defined(HIGHORDER)&&!defined(INTERNAL_OBSTACLES)
       qmask=ibset(qmask,9)
 #endif
       do b=0,16

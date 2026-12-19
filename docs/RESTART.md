@@ -360,8 +360,10 @@ path: split runs of an obstacle deck, 1 and 2 ranks; the node list holds no stat
 start-up), bit 16 (backend code 1, the C++ CUDA backend: Taylor-Green D3Q19 single-precision split
 runs, 1 to 4 ranks on one node and 8 ranks on two nodes, and since 2026-12-15 D3Q15 and D3Q27
 split runs, since 2026-12-16 with 8-byte arithmetic, section 7; the backend has no state of its own), bit 9
-(`MULTIHIT`, since 2026-12-19 and on the branch `cpp-moments`, EXPERIMENTAL: CUDA Fortran and the C++ backends on NVIDIA
-GPUs, section 7; a build of `hip_cpp` for AMD still prints the line), and
+(`MULTIHIT`, since 2026-12-19 and on the branch `cpp-moments`, EXPERIMENTAL, in the extent qualified: one component of
+second order without `INTERNAL_OBSTACLES`, CUDA Fortran and the C++ backends on NVIDIA GPUs, section 7; a build of
+`hip_cpp` for AMD, and a `MULTIHIT` build with two components, the high order or internal obstacles, still prints the
+line), and
 for `STRPRC 2`, a build without `ASYNCMPI` and `openbc = 1`. Three lines state a qualified extent instead
 of its absence (since 2026-12, after the AMD qualifications of the lattices and of the precisions; until
 2026-12-15 a line `LATTICE /= 27` was printed for D3Q15 and D3Q19 and none for D3Q27 without `HIGHORDER`;
