@@ -69,7 +69,15 @@ module backend_fields
 
    private
    public :: fields_setup,fields_finalize,fields_loop_mark,fields_ctx,fields_upload,fields_download, &
-    fields_print,fields_poison_host_again
+    fields_print,fields_poison_host_again,fields_print_adds_update
+
+   ! copy_print adds the moment update to the printed velocity only with FUSED_MOMENTS (the stored moments
+   ! lack it); without FUSED_MOMENTS (MULTIHIT, EXPERIMENTAL) the moment kernel stored the updated velocity
+#ifdef FUSED_MOMENTS
+   logical, parameter :: fields_print_adds_update=.true.
+#else
+   logical, parameter :: fields_print_adds_update=.false.
+#endif
 
    ! the context and its state
    integer(c_intptr_t), save :: ctx=0
@@ -396,7 +404,9 @@ contains
 
    ! copy_print of print_module.f90: the output arrays rhoprint and velprint from the buffer of the
    ! moments field (an identifier), computed on the GPU and downloaded (productive transfers); lupd:
-   ! the velocity after the moment update at the fluid nodes (lprint_moments_update)
+   ! the velocity after the moment update at the fluid nodes (lprint_moments_update, FUSED_MOMENTS only:
+   ! without FUSED_MOMENTS the moment kernel stored the updated velocity, and copy_print passes .false.,
+   ! fields_print_adds_update below)
    subroutine fields_print(field,lupd)
       integer, intent(in) :: field
       logical, intent(in) :: lupd

@@ -44,7 +44,7 @@ module prints
     restart_abort,sum_world_i8arr,min_world_i8,pbc_x,pbc_y,pbc_z,proc_x,proc_y,proc_z
 #ifdef LBFAST_CPP_BACKEND
    ! C++ backend: the output arrays are computed by the backend from its device fields
-   use backend_fields, only : fields_print
+   use backend_fields, only : fields_print,fields_print_adds_update
 #endif
 
    implicit none
@@ -835,7 +835,7 @@ contains
       integer :: xblock,yblock,zblock,myblock
       
       real(kind=db) :: rhophi_loc
-#ifdef FUSED_MOMENTS
+#if defined(FUSED_MOMENTS) || defined(LBFAST_CPP_BACKEND)
       logical :: lupd
 #endif
 
@@ -843,14 +843,9 @@ contains
       lupd=lprint_moments_update
 #endif
 #ifdef LBFAST_CPP_BACKEND
-      ! C++ backend: the same arrays computed on the GPU by the backend (lbfast_print_moments) from
-      ! the buffer of the moments named by hfields_s, then downloaded into rhoprint and velprint; without
-      ! FUSED_MOMENTS (the moment kernel, MULTIHIT) the stored velocity is already the updated one (no update added)
-#ifdef FUSED_MOMENTS
+      ! C++ backend: rhoprint and velprint computed on the GPU (lbfast_print_moments) from the buffer hfields_s
+      if(.not. fields_print_adds_update)lupd=.false.  ! MULTIHIT: the stored velocity is already updated
       call fields_print(hfields_s,lupd)
-#else
-      call fields_print(hfields_s,.false.)
-#endif
 #else
 #ifdef ACCNOKERNELS
 #if defined(DENSRATIO) && defined(TWOCOMPONENT)
