@@ -456,7 +456,10 @@ int lbfast_fused_lb_step(intptr_t ctx, int field_in, int field_out, double omega
    LBFAST_MOMENTS_EXT the six faces (moments_LB_cuda_ext), with the guards of setup_cuda, so that INT and EXT
    partition the interior tiles exactly, every tile once. Waits for the whole device before the launches and after
    them, as the wrappers of CUDA Fortran, on the stream of the context; fx, fy, fz are converted to the arithmetic type
-   (exactly when it is double, restoring the original value when the caller widened a float). */
+   (exactly when it is double, restoring the original value when the caller widened a float). The nodes that are not
+   fluid keep their moments and forces. In a FUSED_MOMENTS build (the fused kernel updates the moments) the moment
+   kernel is not compiled and the function returns gpuErrorNotPermitted (800 in both runtimes) without launching
+   anything or touching a field. */
 #define LBFAST_MOMENTS_ALL 0
 #define LBFAST_MOMENTS_INT 1
 #define LBFAST_MOMENTS_EXT 2

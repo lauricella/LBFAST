@@ -13,7 +13,11 @@
    - ALL against INT followed by EXT, on two contexts with the same data: byte for byte (the update in place is not
      idempotent, so a tile updated twice would differ);
    - the ABC fields: elements of the arithmetic kind, the layout codes checked on the GPU;
-   - refusals: the same buffer as old and in, an unknown range, a null context.
+   - refusals: the same buffer as old and in, an unknown range, a null context;
+   in a FUSED_MOMENTS build (the fused kernel updates the moments, the moment kernel is not compiled) only the tile
+   ranges and:
+   - lbfast_moments_lb_step refused with gpuErrorNotPermitted (800) and a detail that names FUSED_MOMENTS, the moments
+     of both buffers and forces untouched.
    One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
 #include "backends/common/lbfast_gpu_runtime.h"
 #include <math.h>
@@ -72,6 +76,7 @@ static double rnd(uint64_t *s)
   return static_cast<double>((*s >> 11) & ((1ULL << 52) - 1)) / static_cast<double>(1ULL << 51) - 1.0;
 }
 
+#if !defined(FUSED_MOMENTS)
 /* Fortran index of field(ii,jj,kk,c,b), from 1 */
 static int64_t tiled(int ii, int jj, int kk, int c, int ncomp, int b)
 {
@@ -88,6 +93,7 @@ static real_t fmar(real_t a, real_t b, real_t c)
                              : static_cast<real_t>(fma(static_cast<double>(a), static_cast<double>(b), static_cast<double>(c)));
 }
 static bool same_bits(store_t a, store_t b) { return memcmp(&a, &b, sizeof(a)) == 0; }
+#endif
 
 struct Fields {
   intptr_t ctx;
@@ -185,6 +191,36 @@ int main()
     for (int64_t q = 0; q < na; ++q) abc[a][q] = static_cast<real_t>(1.0e-3 * rnd(&seed));
   }
   const double fxd = 1.0e-6, fyd = -0.7e-6, fzd = 0.4e-6;
+#if defined(FUSED_MOMENTS)
+  /* 2. FUSED_MOMENTS: the entry point refuses, nothing changes */
+  {
+    Fields A;
+    int e = setup(A, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc));
+    check(e == 0, "a context with the moments, isfluid, forces and the ABC fields");
+    if (!e) {
+      const int s = lbfast_moments_lb_step(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_HFIELDS_FLIP,
+                                           LBFAST_MOMENTS_ALL, fxd, fyd, fzd);
+      char text[513];
+      lbfast_backend_status_text(s, text, 512);
+      text[512] = '\0';
+      int64_t bad_f = 0;
+      int ed = lbfast_field_download(A.ctx, LBFAST_FIELD_HFIELDS_FLIP, g, nh * sizeof(store_t), sizeof(store_t), 1);
+      if (!ed) ed = lbfast_field_download(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, h2, nh * sizeof(store_t), sizeof(store_t), 1);
+      if (!ed) ed = lbfast_field_download(A.ctx, LBFAST_FIELD_FORCES, fo, nf * sizeof(store_t), sizeof(store_t), 1);
+      for (int64_t q = 0; q < nf && !ed; ++q)
+        if (fo[q] != static_cast<store_t>(0)) ++bad_f;
+      const bool same = !ed && memcmp(g, h, nh * sizeof(store_t)) == 0 && memcmp(h2, o, nh * sizeof(store_t)) == 0 &&
+                        bad_f == 0;
+      char det[700];
+      snprintf(det, sizeof(det), "status %d (expected %d), detail names FUSED_MOMENTS: %s, moments and forces %s",
+               s, static_cast<int>(gpuErrorNotPermitted), strstr(text, "FUSED_MOMENTS") ? "yes" : "no",
+               same ? "untouched" : "CHANGED");
+      check(s == static_cast<int>(gpuErrorNotPermitted) && strstr(text, "FUSED_MOMENTS") != nullptr && same,
+            "FUSED_MOMENTS build: lbfast_moments_lb_step refused, nothing launched", det);
+      lbfast_ctx_destroy(A.ctx);
+    }
+  }
+#else
   Fields A, B;
   int e = setup(A, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc));
   if (!e) e = setup(B, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc));
@@ -322,6 +358,7 @@ int main()
     lbfast_ctx_destroy(A.ctx);
     lbfast_ctx_destroy(B.ctx);
   }
+#endif
   free(h);
   free(h2);
   free(o);

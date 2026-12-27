@@ -7,16 +7,20 @@
    INTERNAL_OBSTACLES) and the high order with MULTIHIT. Of the branches of the Fortran body only those of one
    component remain: the body force (rho = 1), the MULTIHIT forcing, the half-force update of the velocity and of the
    second-order moments, the force stored for the fused kernel. The other branches (two components, DENSRATIO,
-   INTERFACE_INCOMP, CSF, the chemical potential, REPULSIVE_FLUX, BUOYANCY_FORCING) come with their groups.
+   INTERFACE_INCOMP, CSF, the chemical potential, REPULSIVE_FLUX, BUOYANCY_FORCING) come with their groups. In a
+   FUSED_MOMENTS build the fused kernel updates the moments: the moment kernel is not compiled there and
+   lbfast_moments_lb_step refuses (gpuErrorNotPermitted, nothing launched, no field touched).
 
    The kernel works on single nodes: every value it reads or writes is at its own node (no stencil, no halo read, no
-   shared memory). At a fluid node (|isfluid| = 1; solid nodes are refused in the scope, and their forces would keep
-   their value) it updates hfields_in in place, components 2-10 (p*, component 1, is never written), and writes the
-   three components of forces. The operations, their order and parentheses and the roundings are those of the Fortran
-   body (lb_cuda_moments_body.h, one component): every value in the arithmetic type real_t (Fortran db) and exactly
-   twelve roundings to the storage type store_t (strdb): u, v, w, the six second-order moments, the three forces; the
-   update of the second-order moments uses the unrounded velocity. The ABC acceleration is read in the arithmetic type
-   (Fortran real(kind=db) ABCx(1:nx,1:ny,1:nz), not tiled).
+   shared memory). At a fluid node (|isfluid| = 1) it updates hfields_in in place, components 2-10 (p*, component 1,
+   is never written), and writes the three components of forces. The other nodes are skipped, as by the Fortran
+   body: their moments and forces keep their values (the C++ backends refuse solid nodes at start-up, fields_setup,
+   so in the scope every node is fluid; tests/backend/test_moments.cu checks the skip). The operations, their order
+   and parentheses and the roundings are those of the Fortran body (lb_cuda_moments_body.h, one component): every
+   value in the arithmetic type real_t (Fortran db) and exactly twelve roundings to the storage type store_t (strdb):
+   u, v, w, the six second-order moments, the three forces; the update of the second-order moments uses the unrounded
+   velocity. The ABC acceleration is read in the arithmetic type (Fortran real(kind=db) ABCx(1:nx,1:ny,1:nz), not
+   tiled).
 
    Tile ranges (ASYNCMPI). One kernel takes the offset (t0x,t0y,t0z) of its first tile: the block (bx,by,bz) updates
    the storage tile t = (bx,by,bz) + t0, tiles numbered from 1 along each axis (0 and n_b + 1 are the halo tiles), and
@@ -49,6 +53,9 @@ typedef lbfast_store_t store_t;
 constexpr int TILE_DIMx = GPUTILEX;
 constexpr int TILE_DIMy = GPUTILEY;
 constexpr int TILE_DIMz = GPUTILEZ;
+
+#if !defined(FUSED_MOMENTS)
+/* the kernel and its helpers: not compiled with FUSED_MOMENTS */
 constexpr int TILEVOL = TILE_DIMx * TILE_DIMy * TILE_DIMz;
 constexpr int nhfields = 10;
 constexpr int nforces = 3;
@@ -165,6 +172,7 @@ __global__ void moments_LB_kernel(const int8_t *__restrict__ isfluid, store_t *_
   forces_s[tiled(ii, jj, kk, 2, nforces, myblock)] = static_cast<store_t>(tforcey);
   forces_s[tiled(ii, jj, kk, 3, nforces, myblock)] = static_cast<store_t>(tforcez);
 }
+#endif /* !FUSED_MOMENTS */
 
 /* Test of the tile ranges: every block adds one to the counter of its storage tile (blockIdx + t0) */
 __global__ void moments_range_count_kernel(unsigned int *count, const int nxblock, const int nxyblock, const int t0x,
@@ -238,6 +246,25 @@ static int fail_rt(gpuError_t err, const char *fmt, ...)
 
 using namespace lbfast_cuda_moments;
 
+#if defined(FUSED_MOMENTS)
+/* FUSED_MOMENTS: the fused kernel updates the moments (lbfast_fused_lb_step); the moment kernel is not part of the
+   build, and the entry point refuses without touching the context */
+extern "C" int lbfast_moments_lb_step(intptr_t ctx, int field_old, int field_in, int range, double fx, double fy,
+                                      double fz)
+{
+  lbfast_backend_set_detail("");
+  (void)ctx;
+  (void)field_old;
+  (void)field_in;
+  (void)range;
+  (void)fx;
+  (void)fy;
+  (void)fz;
+  return fail(gpuErrorNotPermitted, "moment kernel: lbfast_moments_lb_step refused in a FUSED_MOMENTS build (the "
+              "fused kernel updates the moments; the moment kernel belongs to the builds without FUSED_MOMENTS, "
+              "MULTIHIT): nothing launched");
+}
+#else
 /* the address of a field of the context, refused when it is not allocated */
 static int field_ptr(intptr_t ctx, int field, void **p, const char *what)
 {
@@ -300,6 +327,7 @@ extern "C" int lbfast_moments_lb_step(intptr_t ctx, int field_old, int field_in,
   err = gpuDeviceSynchronize();
   return err == gpuSuccess ? 0 : fail_rt(err, "moment kernel: synchronization after the launches of range %d", range);
 }
+#endif /* FUSED_MOMENTS */
 
 extern "C" int lbfast_moments_range_test(int nxb, int nyb, int nzb, unsigned int *counts)
 {
