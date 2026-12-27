@@ -5,17 +5,25 @@
    - the tile ranges (V8 of MOMENTS_KERNEL_PLAN.md): for every shape of 1 to 4 interior tiles per axis (64 shapes), the
      launches of LBFAST_MOMENTS_ALL and those of LBFAST_MOMENTS_INT and LBFAST_MOMENTS_EXT together update every
      interior tile exactly once and no halo tile (lbfast_moments_range_test, the launcher of the step);
+   in a build without FUSED_MOMENTS:
    - one step on a context of 16 x 24 x 8 nodes (2, 3, 1 tiles: one tile along z, two face kernels would update it
-     twice without the guards) with random moments, every node fluid: p* unchanged; u, v, w = RN_st(RN_db(u + 0.5 F))
-     with F = fx + ABC (MULTIHIT) computed on the host; the second-order moments equal to one of the roundings the
-     source admits (without or with the contraction of the multiply-add: the host evaluates both); forces = RN_st(F);
-     the halo tiles of the moments and of forces untouched; the other buffer untouched;
+     twice without the guards) with random moments and a random isfluid: about a quarter of the nodes not fluid, with
+     several codes (0, 2, -2, 3, 4, 127, -128), the fluid ones 1 or -1 (the runs refuse solid nodes at start-up, the
+     kernel skips them as the Fortran body does); forces filled with a sentinel. At every fluid node: p* unchanged;
+     u, v, w = RN_st(RN_db(u + 0.5 F)) with F = fx + ABC (MULTIHIT) computed on the host; forces = RN_st(F); each
+     second-order moment equal to one of the evaluations the source admits (without the contraction of the
+     multiply-add, or with one of its contractions: the host evaluates them all), and the same evaluation of a
+     component at every fluid node (the kernel is one instruction sequence for every node: an evaluation that depends
+     on the position of the node, as the contraction of the unrolled copies of the high-order kernel on gfx90a, fails).
+     The ABC acceleration is large enough (|F| up to 0.5) that the evaluations differ at many nodes when the storage
+     kind is the arithmetic kind (s, d: at least 100 such nodes per component are required); in mixed precision the
+     rounding to 4 bytes hides the contraction at nearly every node (the count is reported). At every node that is not
+     fluid and in the halo tiles: the moments and forces untouched (the sentinel kept). The other buffer untouched;
    - ALL against INT followed by EXT, on two contexts with the same data: byte for byte (the update in place is not
      idempotent, so a tile updated twice would differ);
    - the ABC fields: elements of the arithmetic kind, the layout codes checked on the GPU;
    - refusals: the same buffer as old and in, an unknown range, a null context;
-   in a FUSED_MOMENTS build (the fused kernel updates the moments, the moment kernel is not compiled) only the tile
-   ranges and:
+   in a FUSED_MOMENTS build (the fused kernel updates the moments, the moment kernel is not compiled):
    - lbfast_moments_lb_step refused with gpuErrorNotPermitted (800) and a detail that names FUSED_MOMENTS, the moments
      of both buffers and forces untouched.
    One PASS/FAIL line each and a SUMMARY line; exit status 1 if any check fails. */
@@ -83,6 +91,32 @@ static int64_t tiled(int ii, int jj, int kk, int c, int ncomp, int b)
   return static_cast<int64_t>(b - 1) * T * T * T * ncomp + (ii - 1) + T * ((jj - 1) + T * ((kk - 1) + T * (c - 1)));
 }
 
+/* index of isfluid(i,j,k) in isfluid(0:nx+1,0:ny+1,0:nz+1) (nbuff = 1) */
+static int64_t isf_index(int i, int j, int k, int nx, int ny)
+{
+  return i + static_cast<int64_t>(nx + 2) * (j + static_cast<int64_t>(ny + 2) * k);
+}
+#endif
+
+static bool same_bits(store_t a, store_t b) { return memcmp(&a, &b, sizeof(a)) == 0; }
+
+/* the sentinel of forces: a value the kernel cannot write in this test (|F| < 1), as the bit pattern of
+   lbfast_field_alloc (fill 2) */
+static store_t sentinel() { return static_cast<store_t>(-123.456); }
+static int64_t sentinel_bits()
+{
+  const store_t s = sentinel();
+  if (sizeof(store_t) == 4) {
+    uint32_t w;
+    memcpy(&w, &s, 4);
+    return static_cast<int64_t>(w);
+  }
+  int64_t w;
+  memcpy(&w, &s, 8);
+  return w;
+}
+
+#if !defined(FUSED_MOMENTS)
 /* the products and sums the host evaluates in the arithmetic kind: volatile so that the host compiler neither
    contracts nor reorders them; the contracted variant through fma() of the arithmetic type */
 static real_t mul(real_t a, real_t b) { volatile real_t r = a * b; return r; }
@@ -92,7 +126,6 @@ static real_t fmar(real_t a, real_t b, real_t c)
   return sizeof(real_t) == 4 ? static_cast<real_t>(fmaf(static_cast<float>(a), static_cast<float>(b), static_cast<float>(c)))
                              : static_cast<real_t>(fma(static_cast<double>(a), static_cast<double>(b), static_cast<double>(c)));
 }
-static bool same_bits(store_t a, store_t b) { return memcmp(&a, &b, sizeof(a)) == 0; }
 #endif
 
 struct Fields {
@@ -101,7 +134,7 @@ struct Fields {
 };
 
 static int setup(Fields &F, int dev, int nx, int ny, int nz, const store_t *h, const store_t *h_other,
-                 const real_t *abc[3])
+                 const real_t *abc[3], const int8_t *isf)
 {
   F.nx = nx;
   F.ny = ny;
@@ -109,19 +142,18 @@ static int setup(Fields &F, int dev, int nx, int ny, int nz, const store_t *h, c
   lbfast_ctx_desc d = make_desc(dev, nx, ny, nz);
   F.nblocks = d.nxblock * d.nyblock * d.nzblock;
   int e = lbfast_ctx_create(&d, &F.ctx);
-  const int64_t nh = static_cast<int64_t>(T) * T * T * 10 * F.nblocks, nf = static_cast<int64_t>(T) * T * T * 3 * F.nblocks;
+  const int64_t nh = static_cast<int64_t>(T) * T * T * 10 * F.nblocks;
   const int64_t ni = static_cast<int64_t>(nx + 2) * (ny + 2) * (nz + 2), na = static_cast<int64_t>(nx) * ny * nz;
   if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_HFIELDS_FLIP, 0, 0);
   if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_HFIELDS_FLOP, 0, 0);
-  if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_ISFLUID, 2, 1); /* every node fluid */
-  if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_FORCES, 1, 0);
+  if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_ISFLUID, 0, 0);
+  if (!e) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_FORCES, 2, sentinel_bits());
   for (int a = 0; a < 3 && !e; ++a) e = lbfast_field_alloc(F.ctx, LBFAST_FIELD_ABCX + a, 0, 0);
   if (!e) e = lbfast_field_upload(F.ctx, LBFAST_FIELD_HFIELDS_FLIP, h, nh * sizeof(store_t), sizeof(store_t), 1);
   if (!e) e = lbfast_field_upload(F.ctx, LBFAST_FIELD_HFIELDS_FLOP, h_other, nh * sizeof(store_t), sizeof(store_t), 1);
+  if (!e) e = lbfast_field_upload(F.ctx, LBFAST_FIELD_ISFLUID, isf, ni, 1, 1);
   for (int a = 0; a < 3 && !e; ++a)
     e = lbfast_field_upload(F.ctx, LBFAST_FIELD_ABCX + a, abc[a], na * sizeof(real_t), sizeof(real_t), 1);
-  (void)nf;
-  (void)ni;
   return e;
 }
 
@@ -169,17 +201,18 @@ int main()
     check(bad_shapes == 0, "tile ranges: ALL and INT+EXT update every interior tile once and no halo tile", msg);
   }
 
-  /* 2-3. one step against the host, and ALL against INT + EXT */
+  /* the data: moments, the other buffer, the ABC acceleration, isfluid */
   const int nx = 16, ny = 24, nz = 8;
   lbfast_ctx_desc d0 = make_desc(dev, nx, ny, nz);
   const int nblocks = d0.nxblock * d0.nyblock * d0.nzblock;
   const int64_t nh = static_cast<int64_t>(T) * T * T * 10 * nblocks, nf = static_cast<int64_t>(T) * T * T * 3 * nblocks;
-  const int64_t na = static_cast<int64_t>(nx) * ny * nz;
+  const int64_t na = static_cast<int64_t>(nx) * ny * nz, ni = static_cast<int64_t>(nx + 2) * (ny + 2) * (nz + 2);
   store_t *h = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
   store_t *h2 = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
   store_t *o = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
   store_t *g = static_cast<store_t *>(malloc(nh * sizeof(store_t)));
   store_t *fo = static_cast<store_t *>(malloc(nf * sizeof(store_t)));
+  int8_t *isf = static_cast<int8_t *>(malloc(ni));
   real_t *abc[3];
   uint64_t seed = 12345;
   for (int64_t q = 0; q < nh; ++q) {
@@ -188,14 +221,26 @@ int main()
   }
   for (int a = 0; a < 3; ++a) {
     abc[a] = static_cast<real_t *>(malloc(na * sizeof(real_t)));
-    for (int64_t q = 0; q < na; ++q) abc[a][q] = static_cast<real_t>(1.0e-3 * rnd(&seed));
+    for (int64_t q = 0; q < na; ++q) abc[a][q] = static_cast<real_t>(0.5 * rnd(&seed));
+  }
+  /* isfluid: 1 or -1 (fluid, about three quarters), else one of the codes of the nodes that are not fluid */
+  {
+    const int8_t solid[7] = {0, 2, -2, 3, 4, 127, -128};
+    for (int64_t q = 0; q < ni; ++q) {
+      const double r = 0.5 * (rnd(&seed) + 1.0);
+      if (r < 0.6) isf[q] = 1;
+      else if (r < 0.75) isf[q] = -1;
+      else isf[q] = solid[static_cast<int>(7.0 * 0.5 * (rnd(&seed) + 1.0)) % 7];
+    }
   }
   const double fxd = 1.0e-6, fyd = -0.7e-6, fzd = 0.4e-6;
+  const store_t sv = sentinel();
+
 #if defined(FUSED_MOMENTS)
   /* 2. FUSED_MOMENTS: the entry point refuses, nothing changes */
   {
     Fields A;
-    int e = setup(A, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc));
+    int e = setup(A, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc), isf);
     check(e == 0, "a context with the moments, isfluid, forces and the ABC fields");
     if (!e) {
       const int s = lbfast_moments_lb_step(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_HFIELDS_FLIP,
@@ -208,7 +253,7 @@ int main()
       if (!ed) ed = lbfast_field_download(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, h2, nh * sizeof(store_t), sizeof(store_t), 1);
       if (!ed) ed = lbfast_field_download(A.ctx, LBFAST_FIELD_FORCES, fo, nf * sizeof(store_t), sizeof(store_t), 1);
       for (int64_t q = 0; q < nf && !ed; ++q)
-        if (fo[q] != static_cast<store_t>(0)) ++bad_f;
+        if (!same_bits(fo[q], sv)) ++bad_f;
       const bool same = !ed && memcmp(g, h, nh * sizeof(store_t)) == 0 && memcmp(h2, o, nh * sizeof(store_t)) == 0 &&
                         bad_f == 0;
       char det[700];
@@ -221,10 +266,11 @@ int main()
     }
   }
 #else
+  /* 2-3. one step against the host, and ALL against INT + EXT */
   Fields A, B;
-  int e = setup(A, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc));
-  if (!e) e = setup(B, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc));
-  check(e == 0, "two contexts with the moments, isfluid, forces and the ABC fields");
+  int e = setup(A, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc), isf);
+  if (!e) e = setup(B, dev, nx, ny, nz, h, o, const_cast<const real_t **>(abc), isf);
+  check(e == 0, "two contexts with the moments, isfluid (fluid and solid nodes), forces (a sentinel) and the ABC fields");
   if (!e) {
     int s1 = lbfast_moments_lb_step(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, LBFAST_FIELD_HFIELDS_FLIP, LBFAST_MOMENTS_ALL, fxd, fyd,
                                     fzd);
@@ -239,7 +285,12 @@ int main()
     /* the step against the host */
     int eA = lbfast_field_download(A.ctx, LBFAST_FIELD_HFIELDS_FLIP, g, nh * sizeof(store_t), sizeof(store_t), 1);
     if (!eA) eA = lbfast_field_download(A.ctx, LBFAST_FIELD_FORCES, fo, nf * sizeof(store_t), sizeof(store_t), 1);
-    int64_t bad_p = 0, bad_u = 0, bad_a2 = 0, bad_f = 0, bad_halo = 0, n_fma = 0, n_nofma = 0;
+    int64_t bad_p = 0, bad_u = 0, bad_a2 = 0, bad_f = 0, bad_halo = 0, bad_solid = 0, n_fluid = 0, n_solid = 0;
+    /* the evaluations of each second-order moment consistent with every fluid node so far (bit 0: without contraction;
+       diagonal bit 1: contracted; off-diagonal bit 1: fma(Fb, ua, Fa ub), bit 2: fma(Fa, ub, Fb ua)), and the number
+       of fluid nodes at which the evaluations do not all give the same stored value */
+    unsigned int evals[6] = {3u, 3u, 3u, 7u, 7u, 7u};
+    int64_t discr[6] = {0, 0, 0, 0, 0, 0};
     const real_t fx = static_cast<real_t>(fxd), fy = static_cast<real_t>(fyd), fz = static_cast<real_t>(fzd);
     for (int b = 1; b <= nblocks && !eA; ++b) {
       const int bx = (b - 1) % d0.nxblock, by = ((b - 1) / d0.nxblock) % d0.nyblock, bz = (b - 1) / (d0.nxblock * d0.nyblock);
@@ -251,14 +302,26 @@ int main()
               for (int c = 1; c <= 10; ++c)
                 if (!same_bits(g[tiled(ii, jj, kk, c, 10, b)], h[tiled(ii, jj, kk, c, 10, b)])) ++bad_halo;
               for (int c = 1; c <= 3; ++c)
-                if (fo[tiled(ii, jj, kk, c, 3, b)] != static_cast<store_t>(0)) ++bad_halo;
+                if (!same_bits(fo[tiled(ii, jj, kk, c, 3, b)], sv)) ++bad_halo;
               continue;
             }
             const int i = (bx - 1) * T + ii, j = (by - 1) * T + jj, k = (bz - 1) * T + kk;
+            const int fl = isf[isf_index(i, j, k, nx, ny)];
+            if (fl != 1 && fl != -1) {
+              ++n_solid;
+              for (int c = 1; c <= 10; ++c)
+                if (!same_bits(g[tiled(ii, jj, kk, c, 10, b)], h[tiled(ii, jj, kk, c, 10, b)])) ++bad_solid;
+              for (int c = 1; c <= 3; ++c)
+                if (!same_bits(fo[tiled(ii, jj, kk, c, 3, b)], sv)) ++bad_solid;
+              continue;
+            }
+            ++n_fluid;
             const int64_t oa = (i - 1) + static_cast<int64_t>(nx) * ((j - 1) + static_cast<int64_t>(ny) * (k - 1));
             real_t F[3] = {fx, fy, fz};
 #if defined(MULTIHIT)
             for (int a = 0; a < 3; ++a) F[a] = add(F[a], mul(static_cast<real_t>(1.0), abc[a][oa]));
+#else
+            (void)oa;
 #endif
             if (!same_bits(g[tiled(ii, jj, kk, 1, 10, b)], h[tiled(ii, jj, kk, 1, 10, b)])) ++bad_p;
             real_t um[3];
@@ -273,7 +336,9 @@ int main()
               const store_t v0 = static_cast<store_t>(add(p, mul(F[a], um[a])));
               const store_t v1 = static_cast<store_t>(fmar(F[a], um[a], p));
               const store_t got = g[tiled(ii, jj, kk, 5 + a, 10, b)];
-              if (same_bits(got, v0)) ++n_nofma; else if (same_bits(got, v1)) ++n_fma; else ++bad_a2;
+              const unsigned int m = (same_bits(got, v0) ? 1u : 0u) | (same_bits(got, v1) ? 2u : 0u);
+              if (!m) ++bad_a2; else evals[a] &= m;
+              if (!same_bits(v0, v1)) ++discr[a];
             }
             /* off-diagonal: pab + HALF (Fb ua + Fa ub); pairs (comp, b, a): pxy (8: y,x), pxz (9: z,x), pyz (10: z,y) */
             const int pr[3][3] = {{8, 1, 0}, {9, 2, 0}, {10, 2, 1}};
@@ -287,17 +352,47 @@ int main()
               const store_t v0 = static_cast<store_t>(add(p, mul(static_cast<real_t>(0.5), S0)));
               const store_t v1 = static_cast<store_t>(add(p, mul(static_cast<real_t>(0.5), S1)));
               const store_t v2 = static_cast<store_t>(add(p, mul(static_cast<real_t>(0.5), S2)));
-              if (same_bits(got, v0)) ++n_nofma; else if (same_bits(got, v1) || same_bits(got, v2)) ++n_fma; else ++bad_a2;
+              const unsigned int m = (same_bits(got, v0) ? 1u : 0u) | (same_bits(got, v1) ? 2u : 0u) |
+                                     (same_bits(got, v2) ? 4u : 0u);
+              if (!m) ++bad_a2; else evals[3 + q] &= m;
+              if (!(same_bits(v0, v1) && same_bits(v0, v2))) ++discr[3 + q];
             }
           }
     }
-    char m2[300];
-    snprintf(m2, sizeof(m2), "p* changed %lld, u/v/w wrong %lld, forces wrong %lld, second-order moments wrong %lld (equal to "
-             "the value without contraction %lld, to a contracted one only %lld), halo tiles changed %lld",
-             (long long)bad_p, (long long)bad_u, (long long)bad_f, (long long)bad_a2, (long long)n_nofma, (long long)n_fma,
-             (long long)bad_halo);
-    check(eA == 0 && bad_p == 0 && bad_u == 0 && bad_f == 0 && bad_a2 == 0 && bad_halo == 0,
-          "one step against the host (16 x 24 x 8 nodes, one tile along z)", m2);
+    char m2[400];
+    snprintf(m2, sizeof(m2), "%lld fluid nodes, %lld not fluid; p* changed %lld, u/v/w wrong %lld, forces wrong %lld, "
+             "second-order moments matching no evaluation %lld, nodes not fluid changed %lld, halo tiles changed %lld",
+             (long long)n_fluid, (long long)n_solid, (long long)bad_p, (long long)bad_u, (long long)bad_f,
+             (long long)bad_a2, (long long)bad_solid, (long long)bad_halo);
+    check(eA == 0 && n_fluid > 0 && n_solid > 0 && bad_p == 0 && bad_u == 0 && bad_f == 0 && bad_a2 == 0 &&
+          bad_solid == 0 && bad_halo == 0, "one step against the host (16 x 24 x 8 nodes, one tile along z)", m2);
+    /* one evaluation per component at every fluid node */
+    {
+      static const char *names[6] = {"pxx", "pyy", "pzz", "pxy", "pxz", "pyz"};
+      const bool need = sizeof(store_t) == sizeof(real_t);
+      bool uniform = bad_a2 == 0, enough = true;
+      char m3[600] = "";
+      size_t len = 0;
+      for (int c = 0; c < 6; ++c) {
+        const unsigned int m = evals[c];
+        if (!m) uniform = false;
+        if (need && discr[c] < 100) enough = false;
+        /* n: without contraction; c: contracted (diagonal); b: fma(Fb, ua, Fa ub); a: fma(Fa, ub, Fb ua) */
+        char ev[8] = "";
+        int ne = 0;
+        if (m & 1u) ev[ne++] = 'n';
+        if (m & 2u) ev[ne++] = c < 3 ? 'c' : 'b';
+        if (m & 4u) ev[ne++] = 'a';
+        ev[ne] = '\0';
+        len += snprintf(m3 + len, sizeof(m3) - len, "%s%s %s (%lld discriminating nodes)", c ? ", " : "", names[c],
+                        ne ? ev : "none", (long long)discr[c]);
+      }
+      snprintf(m3 + len, sizeof(m3) - len, "; at least 100 discriminating nodes per component %s",
+               need ? "required" : "not required (mixed precision: the 4-byte rounding hides the contraction)");
+      check(eA == 0 && uniform && enough,
+            "one evaluation of each second-order moment, the same at every fluid node (n none, c contracted, b/a the "
+            "contracted product of pab)", m3);
+    }
     /* the other buffer untouched */
     int eo = lbfast_field_download(A.ctx, LBFAST_FIELD_HFIELDS_FLOP, h2, nh * sizeof(store_t), sizeof(store_t), 1);
     check(eo == 0 && memcmp(h2, o, nh * sizeof(store_t)) == 0, "the other buffer (old) untouched");
@@ -335,13 +430,12 @@ int main()
             }
           }
     }
-    int64_t mism = 0, total = 0;
+    int64_t total = 0;
     for (int a = 0; a < 3; ++a) {
       int64_t mm = -1;
       int ec = lbfast_field_upload(A.ctx, LBFAST_FIELD_ABCX + a, abc[a], na * sizeof(real_t), sizeof(real_t), 1);
       if (!ec) ec = lbfast_field_check_codes(A.ctx, LBFAST_FIELD_ABCX + a, &mm);
       total += ec ? 1 : mm;
-      mism += mm < 0 ? 1 : mm;
     }
     char m5[100];
     snprintf(m5, sizeof(m5), "%lld mismatching elements", (long long)total);
@@ -364,6 +458,7 @@ int main()
   free(o);
   free(g);
   free(fo);
+  free(isf);
   for (int a = 0; a < 3; ++a) free(abc[a]);
   printf("SUMMARY PASS %d FAIL %d\n", npass, nfail);
   return nfail ? 1 : 0;
