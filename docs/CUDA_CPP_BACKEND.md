@@ -2300,6 +2300,17 @@ dependencies and the decisions are in the notes repository
   interior tiles are updated). The probe and the poisoning before and after
   the exchange work on both sets; the messages of the moments are those of
   `development`.
+- **`FUSED_MOMENTS` builds** (review of 2026-12-19, fixed 2026-12-27): the
+  fused kernel updates the moments, so the moment kernel and its helpers
+  are not compiled, and `lbfast_moments_lb_step` returns
+  `gpuErrorNotPermitted` (800 in both runtimes) with a detail that names
+  `FUSED_MOMENTS`, launching nothing and touching no field. The integrator
+  never called it there; the refusal closes the C entry point.
+  `lbfast_moments_range_test` (launch geometry only) stays in every build.
+- **Nodes that are not fluid** are skipped, as by the Fortran body: their
+  moments and forces keep their values. The C++ runs refuse solid nodes at
+  start-up, so in the scope every node is fluid; the unit test exercises
+  the skip.
 - **Fused kernel without `FUSED_MOMENTS`**: the second-order fused kernel
   reads the stored force at every node of the tile and of its halo, as
   `fused_LB_kernel` of CUDA Fortran without `FUSED_MOMENTS`. With
@@ -2336,7 +2347,7 @@ same; numerical where it is not.
 | V5 | laminar Beltrami flow `32^3` (4000 steps) and `64^3` (16000 steps), nu 0.1, a0 1e-6 | relative L2 error equal to CUDA Fortran to 3-4 digits (D3Q19 FP32: 2.559e-3 and 6.260e-4 against 2.559e-3 and 6.259e-4); D/P 0.9974 and 0.9994; frames bitwise in mixed precision |
 | V6 | 1x1x2, 2x1x1, 2x2x2 against 1 rank, with and without `ASYNCMPI`; boxes with 1, 2, 3 tiles per axis on 1 rank and on 2x2x2 | both buffers of the restart file, frames, planes and `.xdmf` byte for byte; `taylorgreen.dat` byte for byte except, for D3Q15 in FP32 and D3Q27 with 8-byte arithmetic, the last digit of `log(E/E0)` in some rows (the order of the FP64 energy sums, as in every backend, [Lattices](#lattices)) |
 | V7 | poisoning of both halo sets and of the forces on the GPU; halo probes of moments and forces; layout probe of the fields (ABC included) | results identical; every first-layer node written by each exchange; every probe PASS |
-| V8 | unit tests (`test_moments`, `test_fields_lifecycle`, `test_halo_lifecycle`, `test_device_api`), `cuda` and `hip-nvidia` | PASS |
+| V8 | unit tests (`test_moments`, `test_fields_lifecycle`, `test_halo_lifecycle`, `test_device_api`), `cuda` and `hip-nvidia` | PASS; `test_moments` strengthened after the review ([Review fixes](#review-fixes-2026-12-27)) |
 | V9 | restart: split 100 + 100 on 1 rank and on 2x2x2; 1 rank -> 2x2x2; odd checkpoint (time limit at 105, 96 more steps) against a run stopped by the time limit at 201, for C++ and CUDA Fortran; the same for the gfortran host and HIP for NVIDIA (D3Q19 s and d, job fin 1375381); refusals | exact; a file of the other backend refused (X4c), another `abc_ampl` refused (X16), `FUSED_MOMENTS` <-> `MULTIHIT` refused (X4); each continued as a warm start |
 | V10 | HIP for NVIDIA against `cuda_cpp` | identical but for the backend word |
 | V11 | HIT `128^3` FP32 (the deck of O9), 100000 steps, statistics from step 30000 (accLB `tests/hit_post.py`) | C++ `Re_lambda` 134 +- 23, CUDA Fortran 131 +- 34 (O9: 141 +- 18), the other quantities within one standard deviation; 1.75 GLUPS (C++) and 1.23-1.26 GLUPS (CUDA Fortran) on one A30 |
@@ -2360,6 +2371,47 @@ line of D-M6) and of
 order, s, d, m, `cuda_cpp` and HIP for NVIDIA), the device assembly for gfx90a
 of the `FUSED_MOMENTS` and high-order builds; the smoke suite and the runs of
 the C++ builds with `FUSED_MOMENTS` at 1 and 8 ranks byte for byte.
+
+### Review fixes (2026-12-27)
+
+The review of 2026-12-19 (notes repository, `cpp_moments_2026-12/REPORT.md`)
+asked for two changes before the qualification on AMD. Neither changes the
+code that a run executes.
+
+- **`lbfast_moments_lb_step` in `FUSED_MOMENTS` builds** (`cd98181`): the
+  entry point was callable there and launched the moment kernel on moments
+  that the fused kernel already updates. It is now refused ([Design](#design-1)).
+- **`test_moments` strengthened** (`99de01c`). The test of before accepted, at
+  each node separately, any evaluation of a second-order moment (with or
+  without contraction), and every node of its box was fluid: a kernel that
+  updated the solid nodes, or that contracted at some nodes only, passed. Now:
+  - `isfluid` is random over the box and its halo (16 x 24 x 8 nodes: 2311
+    fluid, 761 not; about 60 % `1`, 15 % `-1`, 25 % one of 0, 2, -2, 3, 4,
+    127, -128). The fluid nodes are checked against the host; the other
+    nodes and the halo tiles must keep their moments and their forces, which
+    are allocated with a sentinel (fill mode 2).
+  - Each component has one evaluation, the same at every fluid node. The
+    diagonal components are evaluated without contraction or as
+    `fma(F, u, p)`, the off-diagonal ones without contraction, as
+    `fma(Fb, ua, Fa ub)` or as `fma(Fa, ub, Fb ua)`. The ABC amplitude is 0.5
+    (before 1e-3), so that in FP32 and FP64 at least 100 nodes per component
+    tell the evaluations apart. In the mixed precision they round to the same
+    4-byte value, so the count is printed, not required.
+  - In a `FUSED_MOMENTS` build the test checks the refusal: status 800, a
+    detail that names `FUSED_MOMENTS`, and the moments of both buffers and
+    the forces untouched.
+
+Validation on the A30 against `c65d128`, the candidate rehearsed for the LUMI
+package (jobs rvc 1379803 and 1379805, rvg 1379804, rvx 1379845; the script
+and the logs are in the notes repository):
+
+| check | result |
+|---|---|
+| unit tests | `test_moments` PASS: `MULTIHIT` D3Q15, D3Q19, D3Q27 in s, d, m (`cuda`) and D3Q19 in s, d, m (HIP for NVIDIA). nvcc contracts the diagonal components and evaluates the off-diagonal ones as `fma(Fb, ua, Fa ub)`, the same at every node, with 449 to 612 discriminating nodes per component. The refusal PASS in `FUSED_MOMENTS` D3Q15, D3Q19, D3Q27 s, D3Q19 d and m, the high order D3Q27 s, and HIP for NVIDIA D3Q19 s. The four tests with memcheck (`MULTIHIT` and `FUSED_MOMENTS` D3Q19 s) PASS, with one process per GPU (rvx 1379845; `c65d128` the same): only the two API errors of the allocation larger than the GPU, which the test asks for. rvg 1379804 had run two processes on each GPU, and three checks of `test_fields_lifecycle`, which compare the free memory of the whole GPU, failed there because the other process moved it |
+| controls | the new test detects three mutants of the kernel: the skip of the nodes that are not fluid removed, `pxx` contracted at odd `i` only, the refusal removed. The test of `c65d128` passes the first two: those are the weaknesses the review found. Built with `--fmad=false`, the new test passes and finds every component without contraction |
+| objects | SASS of every function of the backend objects and host code of every object. `MULTIHIT` (D3Q19 s, d, m, D3Q15 s, D3Q27 s, HIP for NVIDIA D3Q19 s, the gfortran host D3Q19 s): equal to `c65d128`. `FUSED_MOMENTS` (D3Q19 s, the high order D3Q27 s, HIP for NVIDIA D3Q19 s): only `lbfast_moments_cuda.o` differs, by the absence of `moments_LB_kernel`; its other function is equal |
+| gfx90a | device assembly (ROCm 7.2.4, the flags of the make build) of `lbfast_moments_cuda.cu` and `lbfast_fused_cuda.cu`, D3Q15, D3Q19, D3Q27 in s, d, m: `MULTIHIT` equal. `FUSED_MOMENTS`: `moments_LB_kernel` absent, the other kernels equal once the local labels are numbered alike |
+| runs | `cuda_cpp` `MULTIHIT` D3Q19 s, d, m (ABC amplitude 1e-5, 200 steps; s also on 2x2x2), `FUSED_MOMENTS` s, HIP for NVIDIA `MULTIHIT` s: every output and the restart file byte for byte equal to `c65d128`. The three A30 checkpoints of the LUMI package: sha256 unchanged |
 
 ### Performance (A30, `256^3`, 500 steps, median of three rounds)
 
