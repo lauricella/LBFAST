@@ -2846,25 +2846,20 @@ contains
       qmask=ibset(qmask,16)
       ! bit 9, MULTIHIT (D-M6, 2026-12-19), in the extent qualified only: one component, second order, no internal
       ! obstacles. CUDA Fortran: split runs and changes of the process grid (O9, 2026-12-07), odd checkpoints. The
-      ! moment kernel of the C++ backends on NVIDIA GPUs (EXPERIMENTAL, branch cpp-moments; cuda_cpp with both hosts,
-      ! HIP for NVIDIA; A30, D3Q15/19/27, PRC 4, 8, 8/4): split runs, one rank -> 2x2x2, odd checkpoints. hip_cpp for
-      ! AMD, two components, the high order and internal obstacles keep the line of no restart test.
-#if (!defined(LBFAST_HIP_CPP)||defined(LBFAST_HIP_NVIDIA))&&!defined(TWOCOMPONENT)&&!defined(HIGHORDER)&&!defined(INTERNAL_OBSTACLES)
+      ! moment kernel of the C++ backends (EXPERIMENTAL): on NVIDIA GPUs (cuda_cpp with both hosts, HIP for NVIDIA; A30,
+      ! D3Q15/19/27, PRC 4, 8, 8/4) split runs, one rank -> 2x2x2, odd checkpoints; on AMD GPUs (lumi_mom, 2026-12-30)
+      ! the line of hip_cpp below states its extent. Two components, the high order and obstacles keep the q line.
+#if !defined(TWOCOMPONENT)&&!defined(HIGHORDER)&&!defined(INTERNAL_OBSTACLES)
       qmask=ibset(qmask,9)
 #endif
       do b=0,16
         if(btest(bits,b) .and. .not. btest(qmask,b))call q(trim(bitnames(b)))
       enddo
-      ! backend code 2, the C++ HIP backend. On AMD GPUs (MI250X, ROCm 6.3.4, LUMI) the one-component
-      ! Taylor-Green runs of the second-order kernel are exact in single precision (jobs 24523220, 24561926,
-      ! 24562346, 24565383) and with 8-byte arithmetic, double precision and mixed precision 8/4 with the
-      ! compute tile Tp (jobs 24569764, 24569927): split runs, odd checkpoints and changes of the process
-      ! grid within one node (1 to 8 GCDs) for D3Q15, D3Q19 and D3Q27, and changes between 1 GCD and 2x2x4
-      ! GCDs on two nodes for D3Q19 and D3Q27 only. The line states that extent for the lattice of this
-      ! build and leaves every other case to be qualified. On NVIDIA GPUs (HIP for NVIDIA, a verification
-      ! build, decision H5) the same kinds of runs on A30 GPUs within one node, in the three precisions and
-      ! with both compute tiles (the lattice rounds of 2026-12-15 and 2026-12-16, pi_V3 of 2026-12-17). A
-      ! message only: the backend code and the platform are checked by restart_check_file (X4c).
+      ! backend code 2, the C++ HIP backend. On AMD GPUs (MI250X, ROCm 6.3.4, LUMI) one-component Taylor-Green runs
+      ! of the second-order kernel are exact in single precision and with 8-byte arithmetic (tile Tp; the extents and
+      ! the jobs are in docs/RESTART.md, section 7): the lines state the extent of the lattice of this build and, with
+      ! MULTIHIT, of the moment kernel. HIP for NVIDIA (decision H5): A30 GPUs within one node. A message only: the
+      ! backend code and the platform are checked by restart_check_file (X4c).
 #if defined(LBFAST_HIP_CPP) && defined(HIGHORDER)
       ! the high-order kernel of hip_cpp (EXPERIMENTAL): the restart tests above are of the second-order kernel;
       ! the line of the high order below states its own (A30 only)
@@ -2885,6 +2880,11 @@ contains
            '8 GCDs) and between 1 GCD and 16 GCDs on two nodes (2x2x4); bitwise continuation of other runs is '// &
            'still to be qualified (docs/RESTART.md, admission limits)'
         endif
+        if(btest(bits,9).and.btest(qmask,9))write(6,'(a)')'WARNING: restart: MULTIHIT on AMD GPUs (the moment '// &
+         'kernel, EXPERIMENTAL) has restart tests only for one-component Taylor-Green runs on MI250X GPUs with ROCm 6.3.4: '// &
+         'split runs of D3Q15, D3Q19, D3Q27 (PRC 4, 8, 8/4); for D3Q19 odd checkpoints, 1 -> 2x2x2 GCDs and, in PRC 4 '// &
+         'and 8, 1 <-> 2x2x4 and 2x2x4 -> 4x2x2 GCDs on two nodes; bitwise continuation of other runs is still to be '// &
+         'qualified (docs/RESTART.md, admission limits)'
       endif
 #elif defined(LBFAST_HIP_CPP)
       if(ibits(bits,16,4)==2)then

@@ -2451,10 +2451,15 @@ kernel adds no state and no build bit (the backend code, X4c, separates the
 files of `cuda_cpp`, `hip_cpp` and CUDA Fortran). Since the restart tests of
 V9, CUDA Fortran and the C++ backends on NVIDIA no longer print the line
 "`MULTIHIT` has no restart test" (D-M6) in the extent qualified: one component
-of second order without `INTERNAL_OBSTACLES`. `hip_cpp` for AMD still prints it,
-and so does a `MULTIHIT` build with two components, the high order or internal
-obstacles (CUDA Fortran; outside the scope of the C++ backends), which no
-restart test covers.
+of second order without `INTERNAL_OBSTACLES`. Since the qualification on AMD
+(2026-12-31) `hip_cpp` for AMD prints instead a line with the extent of its
+restart tests on MI250X ([`RESTART.md`](RESTART.md), admission limits): split
+runs of D3Q15, D3Q19 and D3Q27 in s, d, m; for D3Q19 odd checkpoints and
+1 -> 2x2x2 GCDs, and in s and d the changes between 1 and 2x2x4 GCDs on two
+nodes and from 2x2x4 to 4x2x2. A message only: the rules of the restart are
+unchanged. A `MULTIHIT` build with two components, the high order or internal
+obstacles (CUDA Fortran; outside the scope of the C++ backends) still prints
+the line, as no restart test covers it.
 
 ### High order with `MULTIHIT` (next phase, not validated)
 
