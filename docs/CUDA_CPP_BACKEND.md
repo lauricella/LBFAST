@@ -2532,7 +2532,7 @@ kernel of the C++ backends:
 | precisions | FP32 (`PRC 4`), FP64 (`PRC 8`), mixed 8/4 (`PRC 8` `MIXEDPRC` `STRPRC 4`) |
 | NVIDIA | A30 (sm_80), nvcc 12.3: `cuda_cpp` with the nvfortran 24.3 and the gfortran 12.2.1 hosts, HIP for NVIDIA (a verification build); one node, up to 8 ranks |
 | AMD | MI250X GCDs (gfx90a), ROCm 6.3.4, PrgEnv-gnu 8.6.0, Cray MPICH 8.1.32 with GPU-aware MPI, LUMI-G; one node (up to 8 GCDs) for the three lattices and precisions, 16 GCDs on two nodes for D3Q19 in s and d; with contraction `MULTIHIT` and `FUSED_MOMENTS` agree to rounding, not bit for bit, in FP32 and FP64 |
-| restart | format 2 unchanged, no new build bit; exact within one build and platform where tested ([`RESTART.md`](RESTART.md) section 7); refused across backends and platforms (X4c), the warm start admitted and exact in its loading ([AMD checkpoints read on NVIDIA](#amd-checkpoints-read-on-nvidia-2026-12-31)); across the two host compilers of `cuda_cpp` admitted as before, bitwise in FP32 and mixed precision where tested but not in FP64, where each host computes its own ABC field ([Results across host compilers](#results-across-host-compilers)); bitwise in every precision with revision 2 of the ABC field (branch `abc-field-rev2`, not integrated: [The ABC field, revision 2](#the-abc-field-revision-2-2026-12-31-experimental)) |
+| restart | format 2 unchanged, no new build bit; exact within one build and platform where tested ([`RESTART.md`](RESTART.md) section 7); refused across backends and platforms (X4c), the warm start admitted and exact in its loading ([AMD checkpoints read on NVIDIA](#amd-checkpoints-read-on-nvidia-2026-12-31)); across the two host compilers of `cuda_cpp` admitted as before, bitwise in FP32 and mixed precision where tested but not in FP64, where each host computes its own ABC field ([Results across host compilers](#results-across-host-compilers)); bitwise in every precision with revision 2 of the ABC field (integrated on 2026-12-31: [The ABC field, revision 2](#the-abc-field-revision-2-2026-12-31-experimental)) |
 | not qualified | `HIGHORDER` with `MULTIHIT` (refused at build time; [the next phase](#high-order-with-multihit-next-phase-not-validated)); more than one node on NVIDIA; on AMD more than two nodes, two nodes for D3Q15, D3Q27 and the mixed precision, the HIT in FP64 and mixed precision; ROCm other than 6.3.4 and other GPUs; scaling; two components, walls, open faces, obstacles, `BOUNCE_BACK`, `SMAGORINSKI`, `STRPRC 2`, FP16 |
 
 CUDA Fortran stays the default backend, and its moment kernel is unchanged.
@@ -2557,8 +2557,8 @@ the line, as no restart test covers it.
 
 ### The ABC field, revision 2 (2026-12-31, EXPERIMENTAL)
 
-Branch `abc-field-rev2` (from `955c3c8`, not integrated: the deterministic field and its fingerprint are to be
-integrated together, never apart). Revision 1 of the ABC forcing computed the field on the host with the `sin` and
+Branch `abc-field-rev2` (from `955c3c8`), integrated into `development` on 2026-12-31 by fast-forward: the
+deterministic field and its fingerprint together, never apart. Revision 1 of the ABC forcing computed the field on the host with the `sin` and
 `cos` of each run time ([Results across host compilers](#results-across-host-compilers)): the nvfortran and the
 gfortran builds of `cuda_cpp`, and one compiler with other options, gave different fields (up to 9 distinct real64
 fields in 11 builds of nvfortran 24.3 and gfortran 12.2.1; the study `abc_restart_2026-12` of the notes repository),
@@ -2588,6 +2588,15 @@ and nothing in the restart file told them apart. Revision 2:
   the normal range (inputs near the underflow threshold), which follow the flush-to-zero setting of the build
   (nvfortran flushes by default, gfortran without `-Ofast` does not): their fingerprints differ, and X17 refuses.
   The phase is exact for lengths up to `2**31 - 1` and modes up to `2**30 - 1` (checked against the exact angle).
+  On LUMI (`lumi_abc`, 2026-12-31) GNU Fortran 14.3.0, through `ftn` and `cc` of `PrgEnv-gnu` and directly, gave the
+  27 lines of the reference. **The qualified host toolchains are these three** (gfortran 12.2.1 and nvfortran 24.3 on
+  Medooza, GNU Fortran 14.3.0 of `PrgEnv-gnu` on LUMI); the field is not claimed to be the same for every compiler.
+  Two others were tried on LUMI and are not qualified: flang-classic (`PrgEnv-amd`) removes, from `-O1` on, the
+  integer test that turns `-0` into `+0` and leaves `-0` where the others give `+0` in 16 of 18 cases (equal values,
+  another fingerprint, so X17 refuses exact restarts between its builds and the others; the generator is unchanged);
+  Cray Fortran 19 (`PrgEnv-cray`) gave the same bits and fingerprints in the 18 cases compared, but its test reported
+  false decomposition failures, as it printed the verdict `trim(merge('equal ', ...))` as `e`; the driver now writes
+  the verdict as a literal (`4c30982`; not repeated with Cray).
 - **Accuracy, as measured** (against mpmath at 40 digits; not a bound proved for every input): the tables of sin
   and cos of every length 2-1024 and of 4096 and 65536 (1.19 million values) within 0.78 ulp of 1 and 2.12 ulp of the
   value above 1e-3, 76 % correctly rounded; 0, +-1, +-1/2 and +-sqrt(2)/2 exact. The fields of the seven regular
@@ -2619,8 +2628,27 @@ and nothing in the restart file told them apart. Revision 2:
   fingerprint, which they do not call. (NVHPC and nvcc objects are not reproducible byte for byte from one compilation
   to the next, even of the same source: they carry temporary names, the compilation time and per-compilation
   symbol suffixes; hence the comparison of the code.)
-- **AMD**: built for gfx90a on Medooza (job am 1382732, ROCm 7.2.4), not run: the LUMI package `lumi_abc` of the
-  notes repository (the field of LUMI against Medooza, the restarts over MPI, at most 4 GPU-hours) is proposed.
+- **AMD** (LUMI package `lumi_abc` at `b325db7`, 2026-12-31; 135 PASS, 0 FAIL, 0.511 GPU-hours; AMD qualification
+  approved by the owner within the verified scope): MI250X, ROCm 6.3.4, `PrgEnv-gnu/8.6.0`, Cray MPICH 8.1.32. The
+  gfx90a assembly of the moment and fused kernels equal to `955c3c8` (36 of 36); the field of the host equal to
+  Medooza (27 of 27 lines); the fingerprint printed and stored equal to Medooza on both decks, D3Q15/19/27 x s, d, m,
+  on 1 GCD, 2x2x2, 1x1x8 and 2x2x4 over two nodes; split runs, process-grid changes within a node (D3Q19, s, d, m) and
+  across two nodes (D3Q19, s and d) exact in both buffers; the refusals X17, F17, F11, X4c with exit 2 on one rank;
+  warm starts from the revision-1 files of AMD and from the A30 files of revision 2 with both buffers byte for byte
+  (the A30 files refused by X4c alone, no X17: the field of LUMI is the field of the A30). Not verified: mixed
+  precision on two nodes, D3Q15 and D3Q27 on more than one GCD, refusals on several ranks (LUMI returns 255 there,
+  not 2), other boxes and long runs, GPU runs without `MULTIHIT` (their objects are those of `955c3c8`). The admission
+  line of `hip_cpp` for AMD states this extent ([`RESTART.md`](RESTART.md), admission limits).
+- **The AMD checkpoints of revision 2 on NVIDIA** (21 files of `lumi_abc` a1, manifest, provenance and 127 sha256
+  verified on Medooza; jobs ar 1382889 and 1382890, the four readers NM, GM, HM, FM at the integrated tip):
+  scalar id 61 of every file equal to the fingerprint each reader prints and to `tests/abc_field_check` (84 of 84);
+  the exact restart refused by X4c alone, with no X17, nothing changed (84 of 84); the warm start with `nsteps = 0`
+  loads both buffers byte for byte and writes the same id 61 (84 of 84); the first NVIDIA step from each file passes
+  the oracle, with NM = GM byte for byte and HM = NM, and with `abc_ampl = 0` continues the update of the moment
+  kernel exactly; from the nine step-100 files, 100 steps on NM and GM: NM = GM byte for byte, within 166.0 ulp
+  of the scale of the NVIDIA run from step 0 (criterion 1000; in mixed precision byte-identical to it and to the AMD
+  step-200 file); the oracle of every AMD file PASS on Medooza too.
+  The final regression before the integration (Medooza, at `e96d436`): jobs ar 462 PASS, fx 1382892 43 PASS, qv 1382891 203 PASS, am 1382893 4 PASS, rg2 1382894 78 PASS against `955c3c8` and rg2 1382897 58 PASS against `b325db7` (no SASS and no host code of any NVIDIA build differs from the qualified tip); 0 FAIL.
 
 ### High order with `MULTIHIT` (next phase, not validated)
 
