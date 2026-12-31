@@ -755,26 +755,26 @@ contains
    ! different configuration). Every node gets the value, solid or fluid (the kernels read the
    ! fluid ones).
    subroutine setup_abc_forcing
-      use, intrinsic :: iso_fortran_env, only: r8 => real64
-      use abc_field, only: abc_field_set
+      use, intrinsic :: iso_fortran_env, only: r8 => real64, i8 => int64
+      use abc_field, only: abc_field_set,abc_field_fingerprint,abc_fp_fold
+      use mpi_template, only: xor_world_i8arr
       implicit none
+      integer(i8) :: lanes(2)
       ! the 0-based global index of the first owned node is nx*coords(1) along x (and so on); the
-      ! inputs (kind db) are widened to real64 exactly, as in revision 1
+      ! inputs (kind db) are widened to real64 exactly, as in revision 1. abc_field_set builds three
+      ! temporary 2-D tables of the block, copies them into the arrays and frees them (no array of
+      ! the size of the domain is added). The same bits on every host compiler, option and
+      ! decomposition tested (tests/abc_field_check.sh; accuracy: abc_field_module.f90)
       call abc_field_set(ABCx,ABCy,ABCz,nx*coords(1),ny*coords(2),nz*coords(3),lx,ly,lz, &
        real(abc_ampl,r8),real(abc_a,r8),real(abc_b,r8),real(abc_c,r8),abc_mode)
-      ! (the phase of a node along an axis of length l is the integer mod(abc_mode*(g-1), l),
-      ! so the angle 2 pi j/l is exact; the field is a function of the global node, the five
-      ! inputs and the box, never of the decomposition or of the order of the loops)
-      ! abc_field_set builds three temporary 2-D tables of the block (the combinations of the y-z,
-      ! x-z and x-y phases, real64), copies them into the three arrays and frees them before it
-      ! returns: no array of the size of the domain is added, and the work is nx + ny + nz phases
-      ! and ny nz + nx nz + nx ny combinations per rank, below the cost of revision 1.
-      ! The same bits on every host compiler and option (tests/abc_field_check.sh, 2026-12-31),
-      ! so a restart on another host continues the field of the writer. The accuracy is the one
-      ! measured by those tests (abc_field_module.f90), not a bound proved for every input.
-      ! Subnormal values, possible only with inputs near the underflow threshold, depend on the
-      ! flush-to-zero setting of the host build. The restart file records the five inputs
-      ! (scalar ids 56-60), not the field.
+      ! the fingerprint of the field of the whole domain (abc_fp52, scalar id 61 of the restart file:
+      ! a restart is exact only if it equals the one of the file): the XOR over the ranks of the
+      ! lanes of the blocks, the same on every decomposition; not free of collisions (about 2**-52)
+      call abc_field_fingerprint(ABCx,ABCy,ABCz,nx*coords(1),ny*coords(2),nz*coords(3),lx,ly,lanes)
+      call xor_world_i8arr(2,lanes)
+      abc_fp52=abc_fp_fold(lanes)
+      if(myrank==0)write(6,'(a,z13.13,a)')'ABC field (forcing revision 2): fingerprint ',abc_fp52, &
+       ' (restart scalar id 61)'
    end subroutine setup_abc_forcing
 #endif
 

@@ -873,7 +873,7 @@ module vars
    real(kind=db), allocatable, dimension(:,:,:) ::ABCx,ABCy,ABCz
    real(kind=db), parameter :: ABC_UNSET=-huge(ONE)
    real(kind=db) :: abc_ampl=ABC_UNSET,abc_a=ONE,abc_b=ONE,abc_c=ONE
-   integer :: abc_mode=1
+   integer :: abc_mode=1; integer(int64) :: abc_fp52=-1   ! abc_fp52: fingerprint (setup_abc_forcing)
 #endif
 #ifdef MONOD
 	real(kind=db) :: mu_max=ZERO,Ks=ZERO

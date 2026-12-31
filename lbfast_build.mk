@@ -6,8 +6,9 @@
 # optionally continued with a trailing backslash, comments only on lines of
 # their own, and no make functions or references to other variables.
 
-# C helpers, built in every configuration.
-LBFAST_C_SOURCES = get_mem.c get_ram.c
+# C helpers, built in every configuration (abc_fingerprint.c: the fingerprint
+# of the ABC field, called by MULTIHIT builds only).
+LBFAST_C_SOURCES = get_mem.c get_ram.c abc_fingerprint.c
 
 # NVML power monitoring, built only with -D_NVML (make nvfortran-nvml*,
 # cmake -DLBFAST_NVML=ON).

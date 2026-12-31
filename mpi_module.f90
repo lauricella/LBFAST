@@ -7287,5 +7287,29 @@ contains
   return
   
  end subroutine print_version_code
+#ifdef MULTIHIT
+
+   ! The bitwise XOR of an integer(int64) array over all ranks: the fingerprint of the ABC field of MULTIHIT
+   ! (abc_field_module.f90). MPI_BXOR on MPI_INTEGER8, a Fortran integer type for which MPI defines the logical and
+   ! bitwise reductions; its size is checked (8 bytes). XOR is exact and associative, so the result does not depend
+   ! on the order of the ranks or on the decomposition. Serial builds: the argument unchanged.
+   subroutine xor_world_i8arr(narr,argument)
+
+      implicit none
+
+      integer, intent(in) :: narr
+      integer(int64), dimension(narr), intent(inout) :: argument
+#ifdef MPI
+      integer(int64), dimension(narr) :: ibuffer
+      integer :: ierr,isz
+
+      call MPI_TYPE_SIZE(MPI_INTEGER8,isz,ierr)
+      if(isz/=8)call doerror(6,'ERROR: xor_world_i8arr: MPI_INTEGER8 is not 8 bytes')
+      call MPI_ALLREDUCE(argument,ibuffer,narr,MPI_INTEGER8,MPI_BXOR,MPI_COMM_WORLD,ierr)
+      argument(1:narr)=ibuffer(1:narr)
+#endif
+
+   end subroutine xor_world_i8arr
+#endif
  
 end module mpi_template

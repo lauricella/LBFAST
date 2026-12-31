@@ -36,14 +36,29 @@
 module abc_field
 #ifdef MULTIHIT
    use, intrinsic :: iso_fortran_env, only: r8 => real64, r4 => real32, i8 => int64
+   use, intrinsic :: iso_c_binding, only: c_ptr, c_int, c_int64_t, c_loc
    implicit none
    private
-   public :: abc_field_set, abc_sincos
+   public :: abc_field_set, abc_sincos, abc_field_fingerprint, abc_fp_fold
 
    ! ABCx, ABCy, ABCz of a block of the domain, in the kind of the arrays (real64 or real32)
    interface abc_field_set
       module procedure abc_field_set_r8, abc_field_set_r4
    end interface abc_field_set
+
+   ! the two 64-bit lanes of the fingerprint of the three arrays of a block (abc_fingerprint.c)
+   interface abc_field_fingerprint
+      module procedure abc_field_fingerprint_r8, abc_field_fingerprint_r4
+   end interface abc_field_fingerprint
+
+   interface
+      subroutine lbfast_abc_fp_block(a,elem,comp,nx,ny,nz,ox,oy,oz,lx,ly,acc) bind(C,name='lbfast_abc_fp_block')
+         import :: c_ptr, c_int, c_int64_t
+         type(c_ptr), value :: a
+         integer(c_int), value :: elem,comp,nx,ny,nz,ox,oy,oz,lx,ly
+         integer(c_int64_t), intent(inout) :: acc(2)
+      end subroutine lbfast_abc_fp_block
+   end interface
 
    ! bits of (-1)**k (pi/4)**n/n!, n = 2k+1 (SINB) and n = 2k (COSB), rounded to nearest (mpmath, 60 digits)
    integer(i8), parameter :: SINB(0:9) = [ &
@@ -253,5 +268,37 @@ contains
       enddo
       deallocate(tx,ty,tz)
    end subroutine abc_field_set_r4
+
+   ! The fingerprint of the field (scalar id 61 of the restart file, docs/RESTART.md). lanes: the two 64-bit lanes of
+   ! the block whose first node is the global node (ox+1, oy+1, oz+1) of an lx x ly box (abc_fingerprint.c: the XOR of
+   ! a hash of every node, component and value bits); the lanes of the domain are the XOR of the lanes of the ranks
+   ! (xor_world_i8arr), so they do not depend on the decomposition. Not free of collisions (about 2**-52 for the
+   ! folded value and differences not chosen to collide).
+   subroutine abc_field_fingerprint_r8(ax,ay,az,ox,oy,oz,lx,ly,lanes)
+      real(r8), intent(in), target, contiguous :: ax(:,:,:),ay(:,:,:),az(:,:,:)
+      integer, intent(in) :: ox,oy,oz,lx,ly
+      integer(i8), intent(out) :: lanes(2)
+      lanes=0_i8
+      call lbfast_abc_fp_block(c_loc(ax),8,1,size(ax,1),size(ax,2),size(ax,3),ox,oy,oz,lx,ly,lanes)
+      call lbfast_abc_fp_block(c_loc(ay),8,2,size(ay,1),size(ay,2),size(ay,3),ox,oy,oz,lx,ly,lanes)
+      call lbfast_abc_fp_block(c_loc(az),8,3,size(az,1),size(az,2),size(az,3),ox,oy,oz,lx,ly,lanes)
+   end subroutine abc_field_fingerprint_r8
+
+   subroutine abc_field_fingerprint_r4(ax,ay,az,ox,oy,oz,lx,ly,lanes)
+      real(r4), intent(in), target, contiguous :: ax(:,:,:),ay(:,:,:),az(:,:,:)
+      integer, intent(in) :: ox,oy,oz,lx,ly
+      integer(i8), intent(out) :: lanes(2)
+      lanes=0_i8
+      call lbfast_abc_fp_block(c_loc(ax),4,1,size(ax,1),size(ax,2),size(ax,3),ox,oy,oz,lx,ly,lanes)
+      call lbfast_abc_fp_block(c_loc(ay),4,2,size(ay,1),size(ay,2),size(ay,3),ox,oy,oz,lx,ly,lanes)
+      call lbfast_abc_fp_block(c_loc(az),4,3,size(az,1),size(az,2),size(az,3),ox,oy,oz,lx,ly,lanes)
+   end subroutine abc_field_fingerprint_r4
+
+   ! the 52-bit fingerprint of the domain from its two lanes: an integer in [0, 2**52), stored exactly as a real64
+   function abc_fp_fold(lanes) result(f)
+      integer(i8), intent(in) :: lanes(2)
+      integer(i8) :: f
+      f=ishft(ieor(lanes(1),ishftc(lanes(2),32)),-12)
+   end function abc_fp_fold
 #endif
 end module abc_field
