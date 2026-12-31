@@ -10,6 +10,8 @@
 #
 #   FC=gfortran CC=gcc FFLAGS="-O3" CFLAGS="-O3" tests/abc_field_check.sh OUTDIR [REF]
 #
+# FPP is the preprocessing option of the Fortran compiler (default -cpp; -eZ for the Cray compiler crayftn).
+#
 # Exit status 0 when every compared line matches (and every decomposition reproduces the field), 1 otherwise.
 # The cases marked ftz (amplitudes near the underflow threshold) give subnormal values whose bits depend on the
 # flush-to-zero setting of the build (nvfortran flushes by default, gfortran with -Ofast); they are printed and not
@@ -21,6 +23,7 @@ FC=${FC:-gfortran}
 CC=${CC:-gcc}
 FFLAGS=${FFLAGS:--O3}
 CFLAGS=${CFLAGS:--O3}
+FPP=${FPP:--cpp}
 T=$(cd "$(dirname "$0")" && pwd)
 S=$(cd "$T/.." && pwd)
 mkdir -p "$OUT/build" || exit 1
@@ -28,10 +31,10 @@ B=$OUT/build
 cp "$S/abc_field_module.f90" "$S/abc_fingerprint.c" "$T/abc_field_check.f90" "$B/" || exit 1
 echo '#define MULTIHIT' > "$B/defines.h"
 ( cd "$B" && $CC $CFLAGS -c abc_fingerprint.c -o abc_fingerprint.o && \
-  $FC $FFLAGS -cpp -I. -c abc_field_module.f90 -o abc_field_module.o && \
-  $FC $FFLAGS -cpp -I. -c abc_field_check.f90 -o abc_field_check.o && \
+  $FC $FFLAGS $FPP -I. -c abc_field_module.f90 -o abc_field_module.o && \
+  $FC $FFLAGS $FPP -I. -c abc_field_check.f90 -o abc_field_check.o && \
   $FC $FFLAGS abc_field_check.o abc_field_module.o abc_fingerprint.o -o abc_field_check ) > "$OUT/build.log" 2>&1 || {
-  echo "BUILD FAILED ($FC $FFLAGS, $CC $CFLAGS)"; tail -20 "$OUT/build.log"; exit 1; }
+  echo "BUILD FAILED ($FC $FFLAGS $FPP, $CC $CFLAGS)"; tail -20 "$OUT/build.log"; exit 1; }
 X=$B/abc_field_check
 
 # name, kinds, lx ly lz, abc_mode, abc_ampl, abc_a abc_b abc_c, decompositions. c1 the deck of the restart tests,
