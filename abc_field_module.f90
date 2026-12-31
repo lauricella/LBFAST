@@ -1,10 +1,10 @@
 #include "defines.h"
 ! abc_field: the ABC acceleration of MULTIHIT, revision 2 of the forcing (2026-12-31, docs/RESTART.md), computed
-! without the math library of the host compiler, so that every compiler, option, run time and decomposition gives
-! the same bits. Revision 1 (O9 up to 955c3c8) called the host sin and cos: nvfortran and gfortran, and one compiler
-! with other options, gave different fields (up to 9 distinct real64 fields in 11 builds, study of 2026-12-31 in the
-! notes repository, abc_restart_2026-12). An empty module without MULTIHIT.
-!
+! without the math library of the host compiler. Revision 1 (O9 up to 955c3c8) called the host sin and cos: nvfortran
+! and gfortran, and one compiler with other options, gave different fields (up to 9 distinct real64 fields in 11
+! builds, study of 2026-12-31 in the notes repository, abc_restart_2026-12). An empty module without MULTIHIT.
+! The same bits on every run time and decomposition tried, with the QUALIFIED host toolchains only: gfortran 12.2.1 and
+! nvfortran 24.3 (Medooza; 11 builds, -O0 to -Ofast, with and without FMA) and GNU Fortran 14.3.0 of PrgEnv-gnu (LUMI).
 ! The field of setup_abc_forcing (init_conditions_module.f90), on a triperiodic box,
 !    a_x = a0 [ca sin(k z) + cc cos(k y)],  a_y = a0 [cb sin(k x) + ca cos(k z)],  a_z = a0 [cc sin(k y) + cb cos(k x)],
 ! k = 2 pi abc_mode, x = (gi-1)/lx (global index), is evaluated as follows; every step uses integer operations or
@@ -19,10 +19,10 @@
 !  4. sin((pi/4) x) and cos((pi/4) x), 0 <= x <= 1, by their Taylor polynomials in x (10 and 11 terms; the first
 !     omitted terms are below 1.3e-22), coefficients (pi/4)**n/n! rounded to nearest and given by their bits (no
 !     decimal conversion by the compiler), evaluated by Horner in x**2 with every product and every sum stored in a
-!     volatile variable: no compiler can contract them into fused multiply-adds or reorder them;
+!     volatile variable: the qualified compilers neither contract them into fused multiply-adds nor reorder them;
 !  5. the combination a0*(c1*t1 + c2*t2) in the order of revision 1, also through volatile variables;
-!  6. -0 is replaced by +0, decided and set on the integer bits (an option without signed zeros, such as -Ofast,
-!     drops a floating-point test v == 0);
+!  6. -0 is replaced by +0 on the integer bits (-Ofast drops a floating-point test v == 0; flang-classic of PrgEnv-amd,
+!     not qualified, drops this integer test too from -O1 on and leaves -0: equal values, another fingerprint, X17);
 !  7. the real64 value is rounded once to the kind of the arrays.
 ! The accuracy is what the tests measured, not a bound proved for every input (job fx of abc_rev2_2026-12 in the
 ! notes repository, against mpmath): sin and cos of every length 2-1024 and of 4096 and 65536 within 0.78 ulp of 1;

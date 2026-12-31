@@ -744,8 +744,8 @@ contains
    ! with k = 2 pi abc_mode and x = (gi-1)/lx, y = (gj-1)/ly, z = (gk-1)/lz from the global
    ! indices, so that the field does not depend on the decomposition. Revision 2 of the forcing
    ! (2026-12-31, docs/RESTART.md): abc_field_module.f90 evaluates it from integer phases with
-   ! IEEE additions and multiplications in a fixed order, without the host sin and cos, so that
-   ! every host compiler, option and decomposition gives the same bits; real64, in the order of
+   ! IEEE additions and multiplications in a fixed order, without the host sin and cos: the same
+   ! bits with the qualified host toolchains and every decomposition tried; real64, in the order of
    ! accLB, rounded once to the kind of the arrays. Revision 1 (O9, up to 955c3c8) called the
    ! host sin and cos, whose last bits depend on the compiler, its options and its run time.
    ! Divergence free; on a cubic box (one wavenumber 2 pi abc_mode/l on the three axes) a
@@ -763,8 +763,8 @@ contains
       ! the 0-based global index of the first owned node is nx*coords(1) along x (and so on); the
       ! inputs (kind db) are widened to real64 exactly, as in revision 1. abc_field_set builds three
       ! temporary 2-D tables of the block, copies them into the arrays and frees them (no array of
-      ! the size of the domain is added). The same bits on every host compiler, option and
-      ! decomposition tested (tests/abc_field_check.sh; accuracy: abc_field_module.f90)
+      ! the size of the domain is added). The same bits with the qualified host toolchains, options
+      ! and decompositions tested (tests/abc_field_check.sh; toolchains, accuracy: abc_field_module.f90)
       call abc_field_set(ABCx,ABCy,ABCz,nx*coords(1),ny*coords(2),nz*coords(3),lx,ly,lz, &
        real(abc_ampl,r8),real(abc_a,r8),real(abc_b,r8),real(abc_c,r8),abc_mode)
       ! the fingerprint of the field of the whole domain (abc_fp52, scalar id 61 of the restart file:
