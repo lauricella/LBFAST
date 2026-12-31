@@ -44,7 +44,7 @@ The default build still uses CUDA Fortran and is unchanged.
 |---|---|
 | Lattice | `LATTICE 15`, `19` or `27`, with the second-order kernel ([Lattices](#lattices)); EXPERIMENTAL since 2026-12-19: `LATTICE 27` with `HIGHORDER`, the high-order D3Q27 kernel, qualified within the scope of [High order](#high-order-experimental) |
 | Precision | `PRC 4` without `MIXEDPRC` (storage and arithmetic in single precision; qualified, the default); EXPERIMENTAL since 2026-12-17: `PRC 8` (double precision) and `PRC 8` `MIXEDPRC` `STRPRC 4` (8-byte arithmetic, 4-byte storage), qualified within the scope of [Precisions and compute geometries](#precisions-and-compute-geometries-experimental) |
-| Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`); EXPERIMENTAL (branch `cpp-moments`): `MULTIHIT` with the moment kernel, second order only ([Moment kernel](#moment-kernel-experimental-branch-cpp-moments)) |
+| Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`); EXPERIMENTAL since 2026-12-31: `MULTIHIT` with the moment kernel, second order only, qualified within the scope of [Moment kernel](#moment-kernel-experimental) |
 | Other macros | no `BOUNCE_BACK`, no `SMAGORINSKI` |
 | Tiles | `GPUTILEX = GPUTILEY = GPUTILEZ = 8` |
 | Domain | fully periodic (`pbc_x = pbc_y = pbc_z = 1`), no solid node (`isfluid = 0`) |
@@ -1566,7 +1566,25 @@ the same SASS), and so are the scalars the launcher receives (`omega`, `fx`,
   they are set to `u_a u_b` of the velocity read (one rounded product per
   moment), the same in both builds.
 - **Restart.** Continuing from the same checkpoint, the two builds compute the
-  same state bit for bit ([Restart across host compilers](#restart-across-host-compilers)).
+  same state bit for bit ([Restart across host compilers](#restart-across-host-compilers)),
+  except with the ABC forcing of `MULTIHIT` in FP64 (next item).
+- **The ABC forcing of `MULTIHIT`.** `setup_abc_forcing` computes the field on
+  the host at every start, restarts included (the field is not in the restart
+  file). It works in real64 with the `sin` and `cos` of each run time
+  (`__fd_sincos` of NVHPC, `sincos` of glibc for gfortran) and rounds the
+  result once to the arithmetic kind. For the `64^3` deck of the tests
+  (amplitude 1e-5, mode 1), 191,424 of the 786,432 values differ by at most 4
+  ulp of the amplitude. Rounded to real32, only 9,216 values differ, all below
+  7e-21 in magnitude, where the two terms cancel. In FP64 the two builds
+  therefore differ from the first step, even when they continue the same
+  checkpoint: by 4.5-12.2 ulp of the field scale after one step and by 83-126
+  after 100 steps, in D3Q15, D3Q19 and D3Q27. With `abc_ampl = 0` they are
+  byte-identical. In FP32 and mixed precision the continuations of the 18 AMD
+  checkpoints (with a body force) were byte-identical after 1 and 100 steps.
+  The restart rules do not see the difference, because the trailer does not
+  record the host compiler. A bitwise continuation in FP64 uses the host
+  compiler of the writer (job cl 1382417 of the notes repository; found on
+  2026-12-31).
 - **Diagnostics and output.** On the same fields the host reductions give the
   same results; the order of the MPI reductions changes the last digits with
   the decomposition in the same way with both compilers. The standard output
@@ -1587,7 +1605,9 @@ A restart file of the C++ build can be continued by the build of the other
 host compiler. Two things are distinguished, and they are not reproduced to the
 same degree:
 
-- **The dynamic state is bit-identical.** A checkpoint written by one host
+- **The dynamic state is bit-identical** (except with the ABC forcing of
+  `MULTIHIT` in FP64: [Results across host compilers](#results-across-host-compilers)).
+  A checkpoint written by one host
   compiler and continued by the other gives, in both directions, the moment
   arrays of both buffers, the mask and the trailer of the uninterrupted run of
   the writer bit for bit. The GPU computes the state with the same backend
@@ -2240,16 +2260,19 @@ high-order D3Q27 kernel of the C++ backends:
 
 CUDA Fortran stays the default backend, and its high-order kernel is unchanged.
 
-## Moment kernel (EXPERIMENTAL, branch `cpp-moments`)
+## Moment kernel (EXPERIMENTAL)
 
 The moment kernel `moments_LB_kernel` of CUDA Fortran
 (`lb_cuda_moments_module.f90`) ported to the C++ backends, so that one-component
 runs with the ABC forcing of `MULTIHIT` (forced homogeneous turbulence, O9) run
-with `cuda_cpp` and `hip_cpp`. The branch `cpp-moments` (from `development`
-`20676e9`) is experimental and not integrated. The plan, the inventory of the
-dependencies and the decisions are in the notes repository
-(`cpp_lds_precision_2026-12/MOMENTS_KERNEL_PLAN.md`); the validation jobs are in
-`cpp_moments_2026-12/REPORT.md` there.
+with `cuda_cpp` and `hip_cpp`. Developed on the branch `cpp-moments` (from
+`development` `20676e9`), verified on NVIDIA A30 GPUs, qualified on AMD MI250X
+GPUs (2026-12-30) and integrated into `development` on 2026-12-31 as an
+experimental feature ([Integration and qualified scope](#integration-into-development-and-qualified-scope-2026-12-31)).
+The plan, the inventory of the dependencies and the decisions are in the notes
+repository (`cpp_lds_precision_2026-12/MOMENTS_KERNEL_PLAN.md`); the validation
+jobs are in `cpp_moments_2026-12/REPORT.md` there, the LUMI package in
+`cpp_moments_2026-12/lumi_mom/`.
 
 ### Scope
 
@@ -2258,7 +2281,7 @@ dependencies and the decisions are in the notes repository
 | Flow | one component without internal obstacles and without `FUSED_MOMENTS`, that is `MULTIHIT` (`defines.h` switches `FUSED_MOMENTS` off); two components, `DENSRATIO`, `INTERNAL_OBSTACLES`, walls and open faces stay refused at build time or at start-up |
 | Lattice | D3Q15, D3Q19, D3Q27 with the second-order kernel; `HIGHORDER` with `MULTIHIT` is refused at build time (`lbfast_backend_check.h`; [the next phase](#high-order-with-multihit-next-phase-not-validated)) |
 | Precision | `PRC 4`; `PRC 8`; `PRC 8` `MIXEDPRC` `STRPRC 4` (the scope of [Precisions](#precisions-and-compute-geometries-experimental)) |
-| Builds | `cuda_cpp` with the nvfortran and gfortran hosts, HIP for NVIDIA, make and CMake; `hip_cpp` for AMD compiled for gfx90a (resources below), not run on AMD |
+| Builds | `cuda_cpp` with the nvfortran and gfortran hosts, HIP for NVIDIA, make and CMake; `hip_cpp` for AMD (gfx90a), qualified on MI250X GPUs ([Verification on AMD](#verification-on-amd-mi250x-lumi-g-2026-12-30)) |
 | Decks | the benchmark builds (`DOBENCHMARK`, Taylor-Green with a body force and the ABC forcing) and the builds without `DOBENCHMARK` (`lreadinit`, the laminar Beltrami flow and the HIT of O9) |
 | MPI | every decomposition, with and without `ASYNCMPI` |
 
@@ -2436,13 +2459,84 @@ duplicated and nothing is transferred per step. On two GPUs (1x1x2, one
 round) the sendrecv and wait of the forces take 0.18 ms per step (C++)
 against 0.48 ms (CUDA Fortran). No optimization changes the algorithm.
 
-### AMD (gfx90a, compile only)
+### Verification on AMD (MI250X, LUMI-G, 2026-12-30)
 
-With the flags of the make build and ROCm 7.2.4 (Medooza): `moments_LB_kernel`
-24, 40 and 34 VGPRs in s, d and m, no scratch, occupancy 8, every lattice; the
-fused kernels without `FUSED_MOMENTS` (S and Tp) 30 to 52 VGPRs, no scratch.
-The qualification on MI250X is a proposed LUMI package of the notes
-repository (`cpp_moments_2026-12/lumi_mom/`), not run.
+LUMI package `lumi_mom` of the notes repository (MI250X GCDs, ROCm 6.3.4,
+PrgEnv-gnu 8.6.0, Cray MPICH 8.1.32; jobs q1 24790895, d1 24791632, q4
+24793021, q2 24793120, q3 24793212; 1.321 GPU-hours): `0d379d8` built from its
+SHA on LUMI, with `development` `20676e9` as the reference. The owner approved
+the qualification on 2026-12-30, with the criterion V1 amended for AMD (below).
+
+| | result |
+|---|---|
+| code compiled (login node, before any job) | `STATIC PASS`, 22 of 22: the device assembly of the fused kernels with `FUSED_MOMENTS` and of the high order equal to `20676e9` in 12 of 12 builds (D3Q15, D3Q19, D3Q27, the high order; s, d, m); no scratch in `moments_LB_kernel` (24, 36 and 34 VGPRs in s, d and m) and in the fused kernels without `FUSED_MOMENTS`, every lattice and precision |
+| unit tests | 4 of 4 in s, d and m (`test_moments` with its 64 tile shapes); in a `FUSED_MOMENTS` build the refusal of `lbfast_moments_lb_step` |
+| oracle | the independent oracle PASS for D3Q15, D3Q19, D3Q27 in s, d, m: worst ratio to the bound 0.103-0.149 in s and d, 0.9966-0.9987 in mixed precision (as on the A30); on 16 GCDs 0.147 (s) and 0.149 (d) |
+| V1 | `MULTIHIT` with `abc_ampl = 0` against `FUSED_MOMENTS`, 200 steps: identical in mixed precision; in FP32 and FP64 different at rounding level (at most 152 and 168 ulp of the scale, in `pxy`). hipcc contracts the off-diagonal force term of the collision (`(u Fy + v Fx)/2` and the like) in a different order in the two builds, and in FP32 also the `pxy` update; read in the code that ran, nothing else differs. Without contraction (`-ffp-contract=off`, diagnostic job d1) the two are identical in FP32 and FP64, newest buffer and outputs, and the other buffer is the exact update; both contracted results are within the oracle bound (0.143 `FUSED_MOMENTS`, 0.153 and 0.137 `MULTIHIT`). On AMD V1 is therefore bitwise without contraction only: the criterion as amended by the owner |
+| decompositions and halos | V4 other(106) = update(newest(105)) exact in s, d, m; 1x1x2, 2x1x1, 2x2x2, 1x1x8 byte-identical to 1 GCD, with and without `ASYNCMPI`, boxes of 1, 2, 3 tiles per axis; D3Q15 and D3Q27 2x2x2 = 1 GCD; poisoning of both halo sets and the probes of moments and forces |
+| restart | split runs 100 + 100 exact for D3Q15, D3Q19, D3Q27 in s, d, m; D3Q19: 1 GCD -> 2x2x2 and an odd checkpoint (105 + 96) exact in both buffers; a file of `cuda_cpp` (A30) refused (X4c) and admitted as a warm start; another `abc_ampl` refused (X16) |
+| laminar flow | Beltrami `32^3`, 4000 steps: relative L2 error and D/P equal to the A30 (2.559e-3 and 0.99744 in s, 2.564e-3 and 0.99744 in d) |
+| qualified kernels unchanged | `FUSED_MOMENTS` D3Q19 and the high order D3Q27, s, d, m, 1 GCD and 2x2x2: every file equal to `20676e9` byte for byte, the restart file included (12 of 12) |
+| HIT `128^3` (FP32, 100000 steps) | 2x2x2 = 1 GCD, 21 frames byte-identical; statistics of frames 6-20 within the A30 bands: `Re_lambda` 133.1 (A30 133.6 +- 23.4), K 2.511e-4, dissipation 2.513e-8, skewness -0.400; largest divergence 1.20e-3 (criterion 2e-3) |
+| two nodes, 16 GCDs (D3Q19 s and d) | GPU-aware MPI oracle PASS; 2x2x4, 4x2x2, 1x2x8 byte-identical to 1 GCD, both buffers and every file; restarts 1 GCD -> 2x2x4, 2x2x4 -> 1 GCD, 2x2x4 -> 4x2x2 exact; poisoning and probes |
+| performance (`256^3`, one GCD, measured only) | `MULTIHIT` 2.77, 1.53, 2.12 GLUPS in s, d, m and 2.34 for D3Q27 s (A30: 2.30, 1.35, 1.92, 2.05); a step of `MULTIHIT` takes 1.55, 1.56, 1.32 times one of `FUSED_MOMENTS`; the moment kernel 1.62 ms per step in D3Q19 s, 28 % of the kernel time |
+
+With ROCm 7.2.4 (Medooza, compile only) `moments_LB_kernel` has 24, 40 and 34
+VGPRs in s, d and m and no scratch. The 18 checkpoints of q1 are kept on LUMI
+and on Medooza and were read on NVIDIA (next section).
+
+### AMD checkpoints read on NVIDIA (2026-12-31)
+
+The 18 checkpoints of `lumi_mom` (job q1 24790895: `hip_cpp` on MI250X, `MULTIHIT`,
+D3Q15, D3Q19 and D3Q27 in s, d and m, steps 100 and 200, Taylor-Green `64^3`
+with a body force and `abc_ampl = 1e-5`, both buffers) were retrieved from LUMI
+with their manifest: `sha256sum -c` 109 of 109, the manifest written again from
+the files equal to the original, and every trailer and provenance record as
+expected. On an A30 the tip read them with four `MULTIHIT` readers per lattice
+and precision: `cuda_cpp` with the nvfortran host (NM) and with the gfortran
+host (GM), HIP for NVIDIA (HM) and CUDA Fortran (FM). The jobs are cl 1382389,
+1382390 and 1382417 of the notes repository (`cpp_moments_2026-12/`, section
+14). Over the 18 files there are 396 verdict lines PASS and 9 FAIL; the FAIL
+lines are those of the gfortran host in FP64, explained in the last row.
+
+| | result |
+|---|---|
+| files | the trailer of each: the lattice and precision of its name, `64^3`, step 100 or 200, 20 arrays (both buffers), build word `0x20200` (backend code 2, platform bit 0, `MULTIHIT`); the independent oracle PASS on each (worst ratio to the bound 0.141 in s, 0.151 in d, 0.9991 in m) |
+| exact restart | refused by the four readers of every file (72 of 72): exit status 2, one X4c line (`file hip_cpp on AMD`), `RESTART ERROR`, no new file |
+| warm start, `nsteps = 0` | the 20 arrays of both buffers byte-identical to the AMD file, the scalars equal, only the build word differs; each reader writes its own (`cuda_cpp` `0x10200`, HIP for NVIDIA `0x120200`, CUDA Fortran `0x200`) (72 of 72) |
+| both buffers, first NVIDIA step | with `abc_ampl = 0` (X16, a warm start), NM, HM and FM: the other buffer of step N+1 is exactly the moment kernel's update of the newest buffer N of the AMD file (`tools/mpair.py upd`: at each node one of the roundings the source admits), and the control (the newest buffer N+1) fails (54 of 54); with the ABC of the file, step N+1 (a time-limit exit, an odd checkpoint) of each of the four readers passes the oracle; HIP for NVIDIA = `cuda_cpp` but the build word; CUDA Fortran within 10.5 ulp of the scale of `cuda_cpp` (identical in mixed precision) |
+| evolution | 100 steps from each step-100 file, four readers: finite, step 200, the oracle of the last step PASS. Against A30 references run from step 0 with the same deck (criterion 1000 ulp of the scale): the AMD steps 100 and 200 within 170 ulp of the scale; the NVIDIA continuations within 177 (`cuda_cpp`) and 133 (CUDA Fortran). In mixed precision the newest buffer of the AMD files and of the `cuda_cpp` continuations is identical to the A30 references. The NVIDIA continuation against the AMD step 200 is within 139 ulp in FP32 and FP64 and identical in mixed precision |
+| the gfortran host | NM = GM byte for byte in FP32 and mixed precision, **not in FP64** (the 9 FAIL lines). The ABC field is computed on the host at start-up with the real64 `sin` and `cos` of each run time ([Results across host compilers](#results-across-host-compilers)). With `abc_ampl = 0`, NM = GM byte for byte (9 of 9 runs); with the ABC of the file the two differ by 4.5-12.2 ulp of the scale after one step and 83-126 after 100 steps. Each passes the oracle |
+
+An AMD checkpoint therefore continues on NVIDIA only as a declared warm start, which loads its state unchanged, both
+buffers included.
+
+### Integration into `development` and qualified scope (2026-12-31)
+
+`cpp-moments` was integrated into `development` by fast-forward (`20676e9` is
+its ancestor): the moment kernel and its fields, halos and tests (`7d6d37e` and
+earlier), the restart admission line of `MULTIHIT` (`c65d128`), the two fixes of
+the review (`cd98181`, `99de01c`), the line of the extent of the restart tests
+on AMD (`2c6b58d`) and the documentation. The cumulative regression of the tip
+against `20676e9` on the A30 GPUs of Medooza passed (job rg 1382391: 100 PASS,
+0 FAIL; the SASS and host code of CUDA Fortran, the smoke suite of the default
+backend, the runs of the C++ `FUSED_MOMENTS` and high-order kernels byte for
+byte). The numerical code is that of `0d379d8`, the revision qualified on AMD:
+the SASS and host code of every object of 14 NVIDIA builds and the gfx90a
+device assembly of 18 configurations are equal, and the Fortran host code of
+the AMD builds is equal except for the new line (job cl 1382389). The qualified scope of the moment
+kernel of the C++ backends:
+
+| | scope |
+|---|---|
+| model | one component with `MULTIHIT` (the ABC forcing; `moments_LB_kernel`, then the fused kernel without `FUSED_MOMENTS`), the second-order kernel of D3Q15, D3Q19 and D3Q27, fully periodic, no solid node, 8x8x8 storage tiles; Taylor-Green with a body force and the ABC forcing, the laminar Beltrami flow and the HIT `128^3` of O9; the formulation of CUDA Fortran, bit for bit with it without fused multiply-add on the A30 |
+| precisions | FP32 (`PRC 4`), FP64 (`PRC 8`), mixed 8/4 (`PRC 8` `MIXEDPRC` `STRPRC 4`) |
+| NVIDIA | A30 (sm_80), nvcc 12.3: `cuda_cpp` with the nvfortran 24.3 and the gfortran 12.2.1 hosts, HIP for NVIDIA (a verification build); one node, up to 8 ranks |
+| AMD | MI250X GCDs (gfx90a), ROCm 6.3.4, PrgEnv-gnu 8.6.0, Cray MPICH 8.1.32 with GPU-aware MPI, LUMI-G; one node (up to 8 GCDs) for the three lattices and precisions, 16 GCDs on two nodes for D3Q19 in s and d; with contraction `MULTIHIT` and `FUSED_MOMENTS` agree to rounding, not bit for bit, in FP32 and FP64 |
+| restart | format 2 unchanged, no new build bit; exact within one build and platform where tested ([`RESTART.md`](RESTART.md) section 7); refused across backends and platforms (X4c), the warm start admitted and exact in its loading ([AMD checkpoints read on NVIDIA](#amd-checkpoints-read-on-nvidia-2026-12-31)); across the two host compilers of `cuda_cpp` admitted as before, bitwise in FP32 and mixed precision where tested but not in FP64, where each host computes its own ABC field ([Results across host compilers](#results-across-host-compilers)) |
+| not qualified | `HIGHORDER` with `MULTIHIT` (refused at build time; [the next phase](#high-order-with-multihit-next-phase-not-validated)); more than one node on NVIDIA; on AMD more than two nodes, two nodes for D3Q15, D3Q27 and the mixed precision, the HIT in FP64 and mixed precision; ROCm other than 6.3.4 and other GPUs; scaling; two components, walls, open faces, obstacles, `BOUNCE_BACK`, `SMAGORINSKI`, `STRPRC 2`, FP16 |
+
+CUDA Fortran stays the default backend, and its moment kernel is unchanged.
 
 ### Restart
 
