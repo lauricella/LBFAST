@@ -93,7 +93,9 @@ changing a recorded item reads the files of the earlier version as exact and con
 its own arithmetic: the format is compatible, but the continuation is not the trajectory of the
 earlier version bit for bit. The link-difference Laplacian of the phase field
 ([`FUSED_KERNELS.md`](FUSED_KERNELS.md)) is such a change for every two-component run. The
-split runs of section 7 compare continuations within one version.
+split runs of section 7 compare continuations within one version. One change of this kind is recorded: revision
+2 of the ABC forcing of `MULTIHIT` (2026-12-31) changes the field at rounding level, and its files carry the
+fingerprint of the field (scalar id 61), so a file of revision 1 is not continued as exact (X17, below).
 
 **State and diagnostics across host compilers.** A continuation has two parts, and they do not
 have to agree. The first is the dynamic state: the moments of both buffers, `phi`, the mask and
@@ -104,7 +106,7 @@ With `LBFAST_BACKEND=cuda_cpp`, the Fortran host code can be compiled by nvfortr
 and linked with the same backend objects ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), "Build
 without CUDA Fortran"). The GPU arithmetic is then the same. A file written by one build is
 continued by the other with the dynamic state bit-identical to the uninterrupted run of the
-writer, in both directions (section 7); with `MULTIHIT` in FP64 it is not (the contract below).
+writer, in both directions (section 7), with `MULTIHIT` since revision 2 of its ABC forcing (the contract below).
 
 The benchmark references that a restart recomputes (section 1) are not in the file. The
 continuing build computes them on the host from the analytic initial condition, with its own math
@@ -118,19 +120,30 @@ depends on the layout.
 
 The contract is therefore:
 
-- the dynamic state continues bit for bit across host compilers, except with the ABC forcing of
-  `MULTIHIT` in FP64. The ABC field is not in the file: each build computes it at start-up on the
-  host, in real64 with its own `sin` and `cos`, and the two run times round some values
-  differently. In FP64 such a continuation differs from the writer's at rounding level from the
-  first step. In the tests with FP32 and mixed precision it was bit for bit
-  ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), "Results across host compilers"; found on
-  2026-12-31). No check or message sees this, because the file does not record the host compiler;
+- the dynamic state continues bit for bit across host compilers, `MULTIHIT` included. The ABC field of
+  `MULTIHIT` is not in the file: each build computes it at start-up on the host. Since revision 2 of the
+  forcing (2026-12-31, `abc_field_module.f90`) it is computed without the math library of the host
+  compiler, from integer phases and IEEE additions and multiplications in a fixed order, and every host
+  compiler and option tested gives the same bits (nvfortran 24.3 and gfortran 12.2.1 from `-O0` to
+  `-Ofast`, with and without fused multiply-add; `tests/abc_field_check.sh`). The file records the
+  fingerprint of the field (scalar id 61), and a continuation whose field differs from the writer's is
+  not exact (X17). Two limits: values of the field below the normal range (inputs near the underflow
+  threshold) depend on the flush-to-zero setting of the host build (nvfortran flushes by default,
+  gfortran does not), and their fingerprints differ, so X17 refuses such a continuation; and a
+  fingerprint is not free of collisions (two different fields share the 52-bit value with a
+  probability of about 2**-52 for differences not chosen to collide). Revision 1 (up to `955c3c8`)
+  computed the field with the `sin` and `cos` of each run time, which round some values differently:
+  in FP64 a continuation across the two host compilers differed from the writer's at rounding level
+  from the first step, and no check saw it ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), "Results
+  across host compilers"). Its files have no fingerprint: revision 2 refuses them as exact (X17) and
+  continues them as declared warm starts;
 - the normalized Taylor-Green diagnostic is reproduced bit for bit only when the continuing build
   computes the initial condition with the same host math library as the writer, in practice the
   same compiler and run time. Otherwise it is reproduced to the relative difference of `Ekin0`.
 
 The file records neither the compiler nor `Ekin0`, so no check or message tells the two cases
-apart. This was a deliberate choice, and the format is unchanged.
+apart for the diagnostic. This was a deliberate choice. For the ABC field, the one quantity computed on the
+host that enters the dynamics after a restart, the file records its fingerprint instead (scalar id 61).
 
 What the file holds, and why the rest is not needed:
 
@@ -245,6 +258,7 @@ variable):
 | 51-53 | `A_rep`, `cosOppT`, `q_th` | `REPULSIVE_FLUX` |
 | 54-55 | `mu_max`, `Ks` | `MONOD` |
 | 56-60 | `abc_ampl`, `abc_a`, `abc_b`, `abc_c`, `abc_mode` (the ABC forcing, recomputed from them at every start) | `MULTIHIT` (since O9, 2026-12: an addition to format 2, written only by `MULTIHIT` builds; an earlier reader refuses such a file with F11, and a `MULTIHIT` file without them is refused with X16, or continued with `lrestart_exact = .false.`) |
+| 61 | the fingerprint of the ABC field of the writer: a 52-bit integer, stored exactly as a real64 (the two 64-bit lanes of `abc_fingerprint.c`, the XOR over the nodes of a hash of the global node, the component and the bits of the value, folded by `abc_fp_fold` of `abc_field_module.f90`; the same on every decomposition) | `MULTIHIT`, since revision 2 of the forcing (2026-12-31): an addition to format 2 (the version stays 2; no build bit). Known to `MULTIHIT` builds only: an earlier reader, and a build without `MULTIHIT`, refuse a file that has it with F11, so they cannot continue it, not even as a warm start (accepted by the owner, 2026-12-31) |
 
 Before O9 the forcing arrays of `MULTIHIT` were allocated but never set: a run of such a build
 applied whatever the memory held (zero on fresh pages, other values under `MALLOC_PERTURB_`), so
@@ -284,11 +298,11 @@ the solid mask with its own solid nodes. Format refusals (always fatal) print
 | F8 | `negative step or frame counter (STEP IFRAME IFRAME2D)` |
 | F9 | `array id ID is unknown or repeated` |
 | F10 | `required array id ID is missing` |
-| F11 | `scalar id ID is unknown or repeated` |
+| F11 | `scalar id ID is unknown or repeated` (among them id 61 for a build without `MULTIHIT` and for a reader before revision 2 of the ABC forcing) |
 | F12 | `the file has no phase field (array id 301) but the build is two-component` |
 | F13 | `the file has a phase field (array id 301) but the build is one-component` |
 | F15 | `unrecognised layout, size S bytes (a v2 file ends with LBRS; v1.1.2 sizes for this build: S1 S2 S3)` |
-| F17 | `scalar id ID has an invalid value V` (non-finite; id 1 negative; id 5 not an integer in `[0, N]`) |
+| F17 | `scalar id ID has an invalid value V` (non-finite; id 1 negative; id 5 not an integer in `[0, N]`; id 61, in a `MULTIHIT` build, not an integer in `[0, 2**52)`) |
 
 An I/O error (F16) prints `RESTART ERROR: FILE: OPERATION failed: MESSAGE (rank R)` from the rank
 that met it, with the Fortran `iomsg`, the `MPI_Error_string` text or the libc return value.
@@ -316,6 +330,7 @@ failing check prints `RESTART NOT EXACT: ` and:
 | X14 | `smago_c2: file A, this build B` or `smago_c2 (scalar id 4) is not in the file` (only in a `SMAGORINSKI` build; without `SMAGORINSKI` id 4 is neither written nor required, and a `SMAGORINSKI` file differs in the build bits, X4) |
 | X15 | `v1.1.2 layout LN: no identity, no step counter and no previous-step state` |
 | X16 | `physical parameter NAME: file A, this run B` or `physical parameter NAME is not in the file` |
+| X17 | (`MULTIHIT` builds, revision 2 of the ABC forcing) `ABC field: fingerprint of the file F, this run R; the ABC field of this run is not the field the file was written with (docs/RESTART.md)`, or `ABC field fingerprint (scalar id 61) is not in the file: a MULTIHIT file of forcing revision 1 (written up to 955c3c8), whose ABC field depends on the host compiler; this run computes revision 2 (docs/RESTART.md)`. Checked only when the five inputs of the field (ids 56-60) are in the file and equal to those of the run; otherwise X16 names the input. F and R in hexadecimal, as printed at start-up (`ABC field (forcing revision 2): fingerprint R`) |
 
 If any check failed, the run stops with `RESTART ERROR: output/restart.raw: the continuation
 would not be exact; set lrestart_exact=.false. to continue anyway`, unless `lrestart_exact =
@@ -405,7 +420,9 @@ until 2026-12-17 the lattice line named single precision only, a build of `hip_c
   with ROCm 6.3.4: split runs of D3Q15, D3Q19, D3Q27 (PRC 4, 8, 8/4); for D3Q19 odd checkpoints, 1 -> 2x2x2 GCDs and,
   in PRC 4 and 8, 1 <-> 2x2x4 and 2x2x4 -> 4x2x2 GCDs on two nodes; bitwise continuation of other runs is still to be
   qualified (docs/RESTART.md, admission limits)`. The rules of the restart are unchanged: the line is a message, and
-  the backend code and the platform still separate the files (X4c);
+  the backend code and the platform still separate the files (X4c). The extent was established with revision 1 of the
+  ABC forcing; revision 2 changes no GPU code (the gfx90a device assembly is unchanged), and its runs on MI250X are the
+  object of the LUMI package `lumi_abc` of the notes repository (proposed on 2026-12-31, not run);
 - **HIP for NVIDIA** (a build of `hip_cpp` for NVIDIA, a verification build): `WARNING: restart: HIP for
   NVIDIA (backend code 2, a verification build) has restart tests only for one-component Taylor-Green runs
   of D3QL on A30 GPUs within one node, in single precision and with 8-byte arithmetic (PRC 8, with and
@@ -550,6 +567,7 @@ correction interval).
 | `MULTIHIT` (one component, `32^3`, ABC forcing; jobs o9_J1 1372173, o9_J2 1372178, 2026-12) | another `abc_ampl` refused (X16, exit 2); a `MULTIHIT` file of an earlier build refused (X16, the five parameters not in the file) and continued with `lrestart_exact = .false.`; a file of this build refused by an earlier reader (F11, scalar id 56) | split 250 + 250 byte-identical to 500 steps; 2x2x1 and 1x1x2 byte-identical to 1 rank; the field is recomputed from the recorded inputs at every start |
 | `MULTIHIT` with the moment kernel of the C++ backends (EXPERIMENTAL, branch `cpp-moments`, 2026-12-19; no new build bit or array: the backend code separates the files, X4c): Taylor-Green `64^3` with a body force and the ABC forcing (`abc_ampl = 1e-5`), D3Q15, D3Q19, D3Q27, single precision, double precision and mixed precision 8/4, A30 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Moment kernel; jobs mv 1375303-1375305, fin 1375381) | a file of the other backend refused (X4c), another `abc_ampl` refused (X16), a `FUSED_MOMENTS` file read by a `MULTIHIT` build and the reverse refused (X4); exit 2, each continued with `lrestart_exact = .false.` | split runs 100 + 100 on one rank and on 2x2x2 byte-identical to the uninterrupted ones; one rank -> 2x2x2 equal to the uninterrupted 2x2x2 run in both buffers; an odd checkpoint (time limit at step 105, 96 more steps) equal in both buffers to the run stopped by the time limit at step 201, for `cuda_cpp` and for CUDA Fortran; `cuda_cpp` with the gfortran host and HIP for NVIDIA in single and double precision (D3Q19) |
 | `MULTIHIT` with the moment kernel on AMD GPUs (EXPERIMENTAL; `hip_cpp`, MI250X, ROCm 6.3.4, LUMI package `lumi_mom` at `cpp-moments` `0d379d8`, jobs q1 24790895 and q2 24793120, 2026-12-30): Taylor-Green `64^3` with a body force and the ABC forcing (`abc_ampl = 1e-5`) | a file of `cuda_cpp` (A30) refused (X4c) and continued with `lrestart_exact = .false.`; another `abc_ampl` refused (X16); exit 2 on one rank | split runs 100 + 100 on one GCD byte-identical to the uninterrupted ones for D3Q15, D3Q19, D3Q27 in single, double and mixed precision 8/4; D3Q19 in the three precisions: one GCD -> 2x2x2 and an odd checkpoint (time limit at step 105, 96 more steps) equal in both buffers to the runs without restart; D3Q19 in single and double precision on two nodes: 1 GCD -> 2x2x4, 2x2x4 -> 1 GCD and 2x2x4 -> 4x2x2 exact in both buffers. The 18 checkpoints of these runs read on NVIDIA (2026-12-31, A30; `cuda_cpp` with the nvfortran and gfortran hosts, HIP for NVIDIA, CUDA Fortran): the exact restart refused (X4c, 72 of 72), the warm start loads both buffers byte for byte (72 of 72), the first NVIDIA step continues the update of the moment kernel exactly, the evolution within the A30 references ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), "AMD checkpoints read on NVIDIA (2026-12-31)") |
+| `MULTIHIT`, revision 2 of the ABC forcing (EXPERIMENTAL, branch `abc-field-rev2` from `955c3c8`, 2026-12-31; scalar id 61, X17; A30, `cuda_cpp` with the nvfortran and gfortran hosts, HIP for NVIDIA, CUDA Fortran; D3Q15, D3Q19, D3Q27 in single, double and mixed precision 8/4; jobs qv 1382720 and 1382731, ck 1382721, hl 1382717 of the notes repository) | a file of `955c3c8` (no id 61) refused by X17 "not in the file" alone, exit 2, nothing changed, and continued as a warm start with both buffers byte for byte; the 18 AMD and 3 A30 checkpoints of revision 1 refused likewise (X17, and X4c where the backend differs) and continued as warm starts; a fingerprint changed by one bit refused (X17); invalid fingerprints (-1, `2**52`, 0.5, NaN, Inf, 1e300) refused by F17, also with `lrestart_exact = .false.`; id 61 removed refused (X17); another `abc_ampl` refused by X16 alone; a file of `cuda_cpp` read by CUDA Fortran or HIP for NVIDIA refused by X4c alone; a file with id 61 refused by the `MULTIHIT` reader of `955c3c8` and by a `FUSED_MOMENTS` build (F11, also as a warm start) | the fingerprint printed by every reader equal to `tests/abc_field_check` for both decks and on 1, 1x1x2, 2x1x1, 2x2x2, 4x2x1, 1x1x8 ranks; restarts across the two host compilers, both directions, exact and byte-identical to the uninterrupted run of the writer (restart file with both buffers, frames, planes) for two ABC decks, 36 of 36; NM 2x2x2 -> GM 1 rank and GM 1 rank -> NM 2x2x2 and the odd checkpoint across the hosts, both buffers; split runs on one host every file; `FUSED_MOMENTS` files of the branch and of `955c3c8` continued by each other exactly; the warm starts from revision-1 files continue with NM = GM byte for byte; the laminar Beltrami flow and the HIT `128^3` with NM = GM in every frame |
 | integration of 2026-12-07 (O8, O10, PHASE_BUDGET, O9; jobs r4_C 1372217, r4_D 1372218, r4_E 1372219) | - | split runs byte-identical to the uninterrupted ones: two components and one component, FP64 and FP32, the generic start, Taylor-Green `FUSED_MOMENTS` FP32, `lreadinit` without `radius` continued without `radius`, open faces with obstacles and `lreadinit` (`obcw`, the planes of `openbc = 1` included) on 1 rank and 2x2x1, `MULTIHIT` on 1 rank; two nodes, 8 ranks: the generic two-component start `64^3` (2x2x2) and `obcw` (2x2x2) split 100 + 100 byte-identical to 200 steps; checkpoints of `25b694a` (generic two components, Taylor-Green FP32) continued by the integrated build byte-identical to their continuation by `25b694a` |
 | GPU backend of the fused kernel (build bit 16): Taylor-Green `64^3` D3Q19 single precision, 104 + 96 steps, 1 rank and 1x1x2 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Restart) | - | split runs within each backend: restart file and `taylorgreen.dat` byte-identical; a switch of the backend refused in both directions (X4c), run directory unchanged, continued with one `RESTART NOT EXACT` line and the warning with `lrestart_exact = .false.`; files of `ce12305` continued exactly by the default build, byte-identical (jobs 1371587, 1371589) |
 | halo exchange of the moments in the C++ backend (no build bit: the same bits as the OpenACC exchange): Taylor-Green `64^3` D3Q19 single precision, 104 + 96 steps, 1 rank, 1x1x2 and 2x2x1 ([`CUDA_CPP_BACKEND.md`](CUDA_CPP_BACKEND.md), Restart) | - | split runs with the backend path, a file of the backend path continued by the OpenACC path of the same build, files of `0ad8a02` (`cuda_cpp`) continued by `e13c673` and the reverse: exact, restart file and `taylorgreen.dat` byte-identical to the uninterrupted runs; `cuda_fortran` <-> `cuda_cpp` still refused (X4c) (jobs 1371624 on `82140ec`, 1371645 on `e13c673`, 1371674 on `a7b176b`) |

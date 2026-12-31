@@ -1567,24 +1567,23 @@ the same SASS), and so are the scalars the launcher receives (`omega`, `fx`,
   moment), the same in both builds.
 - **Restart.** Continuing from the same checkpoint, the two builds compute the
   same state bit for bit ([Restart across host compilers](#restart-across-host-compilers)),
-  except with the ABC forcing of `MULTIHIT` in FP64 (next item).
+  with `MULTIHIT` since revision 2 of its ABC forcing (next item).
 - **The ABC forcing of `MULTIHIT`.** `setup_abc_forcing` computes the field on
   the host at every start, restarts included (the field is not in the restart
-  file). It works in real64 with the `sin` and `cos` of each run time
-  (`__fd_sincos` of NVHPC, `sincos` of glibc for gfortran) and rounds the
-  result once to the arithmetic kind. For the `64^3` deck of the tests
-  (amplitude 1e-5, mode 1), 191,424 of the 786,432 values differ by at most 4
-  ulp of the amplitude. Rounded to real32, only 9,216 values differ, all below
-  7e-21 in magnitude, where the two terms cancel. In FP64 the two builds
-  therefore differ from the first step, even when they continue the same
-  checkpoint: by 4.5-12.2 ulp of the field scale after one step and by 83-126
-  after 100 steps, in D3Q15, D3Q19 and D3Q27. With `abc_ampl = 0` they are
-  byte-identical. In FP32 and mixed precision the continuations of the 18 AMD
-  checkpoints (with a body force) were byte-identical after 1 and 100 steps.
-  The restart rules do not see the difference, because the trailer does not
-  record the host compiler. A bitwise continuation in FP64 uses the host
-  compiler of the writer (job cl 1382417 of the notes repository; found on
-  2026-12-31).
+  file), and rounds it once to the arithmetic kind. Revision 1 (up to
+  `955c3c8`) worked in real64 with the `sin` and `cos` of each run time
+  (`__fd_sincos` of NVHPC, `sincos` of glibc for gfortran). For the `64^3`
+  deck of the tests (amplitude 1e-5, mode 1), 191,424 of the 786,432 values
+  differed by at most 4 ulp of the amplitude; in real32 only 9,216, all at the
+  zeros of the field. In FP64 the two builds therefore differed from the first
+  step, even when they continued the same checkpoint (4.5-12.2 ulp of the field
+  scale after one step, 83-126 after 100 steps, D3Q15, D3Q19, D3Q27; job cl
+  1382417 of the notes repository), and the restart rules did not see it.
+  **Revision 2** (2026-12-31, [The ABC field, revision 2](#the-abc-field-revision-2-2026-12-31-experimental))
+  computes the field without the math library of the host compiler and records
+  its fingerprint in the restart file (scalar id 61, X17). The two builds now
+  compute the same field and continue the same checkpoint bit for bit in every
+  precision, the 18 AMD checkpoints of revision 1 included.
 - **Diagnostics and output.** On the same fields the host reductions give the
   same results; the order of the MPI reductions changes the last digits with
   the decomposition in the same way with both compilers. The standard output
@@ -1605,8 +1604,8 @@ A restart file of the C++ build can be continued by the build of the other
 host compiler. Two things are distinguished, and they are not reproduced to the
 same degree:
 
-- **The dynamic state is bit-identical** (except with the ABC forcing of
-  `MULTIHIT` in FP64: [Results across host compilers](#results-across-host-compilers)).
+- **The dynamic state is bit-identical** (with `MULTIHIT` since revision 2 of
+  its ABC forcing: [Results across host compilers](#results-across-host-compilers)).
   A checkpoint written by one host
   compiler and continued by the other gives, in both directions, the moment
   arrays of both buffers, the mask and the trailer of the uninterrupted run of
@@ -2506,7 +2505,7 @@ lines are those of the gfortran host in FP64, explained in the last row.
 | warm start, `nsteps = 0` | the 20 arrays of both buffers byte-identical to the AMD file, the scalars equal, only the build word differs; each reader writes its own (`cuda_cpp` `0x10200`, HIP for NVIDIA `0x120200`, CUDA Fortran `0x200`) (72 of 72) |
 | both buffers, first NVIDIA step | with `abc_ampl = 0` (X16, a warm start), NM, HM and FM: the other buffer of step N+1 is exactly the moment kernel's update of the newest buffer N of the AMD file (`tools/mpair.py upd`: at each node one of the roundings the source admits), and the control (the newest buffer N+1) fails (54 of 54); with the ABC of the file, step N+1 (a time-limit exit, an odd checkpoint) of each of the four readers passes the oracle; HIP for NVIDIA = `cuda_cpp` but the build word; CUDA Fortran within 10.5 ulp of the scale of `cuda_cpp` (identical in mixed precision) |
 | evolution | 100 steps from each step-100 file, four readers: finite, step 200, the oracle of the last step PASS. Against A30 references run from step 0 with the same deck (criterion 1000 ulp of the scale): the AMD steps 100 and 200 within 170 ulp of the scale; the NVIDIA continuations within 177 (`cuda_cpp`) and 133 (CUDA Fortran). In mixed precision the newest buffer of the AMD files and of the `cuda_cpp` continuations is identical to the A30 references. The NVIDIA continuation against the AMD step 200 is within 139 ulp in FP32 and FP64 and identical in mixed precision |
-| the gfortran host | NM = GM byte for byte in FP32 and mixed precision, **not in FP64** (the 9 FAIL lines). The ABC field is computed on the host at start-up with the real64 `sin` and `cos` of each run time ([Results across host compilers](#results-across-host-compilers)). With `abc_ampl = 0`, NM = GM byte for byte (9 of 9 runs); with the ABC of the file the two differ by 4.5-12.2 ulp of the scale after one step and 83-126 after 100 steps. Each passes the oracle |
+| the gfortran host | NM = GM byte for byte in FP32 and mixed precision, **not in FP64** (the 9 FAIL lines). The ABC field is computed on the host at start-up with the real64 `sin` and `cos` of each run time ([Results across host compilers](#results-across-host-compilers)). With `abc_ampl = 0`, NM = GM byte for byte (9 of 9 runs); with the ABC of the file the two differ by 4.5-12.2 ulp of the scale after one step and 83-126 after 100 steps. Each passes the oracle. With revision 2 of the ABC field (2026-12-31) the same 18 files continue with NM = GM byte for byte in every precision ([The ABC field, revision 2](#the-abc-field-revision-2-2026-12-31-experimental)) |
 
 An AMD checkpoint therefore continues on NVIDIA only as a declared warm start, which loads its state unchanged, both
 buffers included.
@@ -2533,7 +2532,7 @@ kernel of the C++ backends:
 | precisions | FP32 (`PRC 4`), FP64 (`PRC 8`), mixed 8/4 (`PRC 8` `MIXEDPRC` `STRPRC 4`) |
 | NVIDIA | A30 (sm_80), nvcc 12.3: `cuda_cpp` with the nvfortran 24.3 and the gfortran 12.2.1 hosts, HIP for NVIDIA (a verification build); one node, up to 8 ranks |
 | AMD | MI250X GCDs (gfx90a), ROCm 6.3.4, PrgEnv-gnu 8.6.0, Cray MPICH 8.1.32 with GPU-aware MPI, LUMI-G; one node (up to 8 GCDs) for the three lattices and precisions, 16 GCDs on two nodes for D3Q19 in s and d; with contraction `MULTIHIT` and `FUSED_MOMENTS` agree to rounding, not bit for bit, in FP32 and FP64 |
-| restart | format 2 unchanged, no new build bit; exact within one build and platform where tested ([`RESTART.md`](RESTART.md) section 7); refused across backends and platforms (X4c), the warm start admitted and exact in its loading ([AMD checkpoints read on NVIDIA](#amd-checkpoints-read-on-nvidia-2026-12-31)); across the two host compilers of `cuda_cpp` admitted as before, bitwise in FP32 and mixed precision where tested but not in FP64, where each host computes its own ABC field ([Results across host compilers](#results-across-host-compilers)) |
+| restart | format 2 unchanged, no new build bit; exact within one build and platform where tested ([`RESTART.md`](RESTART.md) section 7); refused across backends and platforms (X4c), the warm start admitted and exact in its loading ([AMD checkpoints read on NVIDIA](#amd-checkpoints-read-on-nvidia-2026-12-31)); across the two host compilers of `cuda_cpp` admitted as before, bitwise in FP32 and mixed precision where tested but not in FP64, where each host computes its own ABC field ([Results across host compilers](#results-across-host-compilers)); bitwise in every precision with revision 2 of the ABC field (branch `abc-field-rev2`, not integrated: [The ABC field, revision 2](#the-abc-field-revision-2-2026-12-31-experimental)) |
 | not qualified | `HIGHORDER` with `MULTIHIT` (refused at build time; [the next phase](#high-order-with-multihit-next-phase-not-validated)); more than one node on NVIDIA; on AMD more than two nodes, two nodes for D3Q15, D3Q27 and the mixed precision, the HIT in FP64 and mixed precision; ROCm other than 6.3.4 and other GPUs; scaling; two components, walls, open faces, obstacles, `BOUNCE_BACK`, `SMAGORINSKI`, `STRPRC 2`, FP16 |
 
 CUDA Fortran stays the default backend, and its moment kernel is unchanged.
@@ -2554,6 +2553,73 @@ nodes and from 2x2x4 to 4x2x2. A message only: the rules of the restart are
 unchanged. A `MULTIHIT` build with two components, the high order or internal
 obstacles (CUDA Fortran; outside the scope of the C++ backends) still prints
 the line, as no restart test covers it.
+
+### The ABC field, revision 2 (2026-12-31, EXPERIMENTAL)
+
+Branch `abc-field-rev2` (from `955c3c8`, not integrated: the deterministic field and its fingerprint are to be
+integrated together, never apart). Revision 1 of the ABC forcing computed the field on the host with the `sin` and
+`cos` of each run time ([Results across host compilers](#results-across-host-compilers)): the nvfortran and the
+gfortran builds of `cuda_cpp`, and one compiler with other options, gave different fields (up to 9 distinct real64
+fields in 11 builds of nvfortran 24.3 and gfortran 12.2.1; the study `abc_restart_2026-12` of the notes repository),
+and nothing in the restart file told them apart. Revision 2:
+
+- **The field** (`abc_field_module.f90`, called by `setup_abc_forcing`): the phase of a node along an axis of length
+  `l` is the integer `mod(abc_mode (g-1), l)` (int64), so the angle `2 pi j/l` is exact; an octant reduction in
+  integers, `x = fl(r/l)` by integer long division, the Taylor polynomials of `sin((pi/4) x)` and `cos((pi/4) x)`
+  with coefficients given by their bits, evaluated by Horner with every product and sum stored in a volatile
+  variable (no contraction into fused multiply-adds, no reordering, whatever the options), the combination
+  `a0 (c1 t1 + c2 t2)` in the order of revision 1, `-0` replaced by `+0` on the bits, one rounding to the kind of the
+  arrays. Three temporary 2-D tables of the block, freed before the return; no array of the size of the domain.
+- **The fingerprint** (`abc_fingerprint.c`): two 64-bit lanes, each the XOR over the nodes of a hash of the global
+  node, the component and the bits of the value (unsigned arithmetic, defined in C); the lanes of the domain are the
+  XOR of those of the ranks (`MPI_BXOR` on `MPI_INTEGER8`, its size checked), so the fingerprint does not depend on
+  the decomposition. Folded to 52 bits, printed at start-up (`ABC field (forcing revision 2): fingerprint ...`) and
+  written as scalar id 61 of the restart file; a restart is exact only when it equals the reader's (X17,
+  [`RESTART.md`](RESTART.md) sections 3 and 4). Not free of collisions (about `2**-52` for differences not chosen to
+  collide).
+- **The field on the host** (`tests/abc_field_check.sh` and `tests/abc_field_check.ref`; jobs fx 1382713 and
+  1382714): the same bytes in 11 builds (nvfortran and nvc 24.3 at `-O3`, `-O3 -Mnofma`, `-O0`, `-O3 -Kieee`,
+  `-fast`, `-O3 -tp=px`; gfortran and gcc 12.2.1 at `-O3`, `-O0`, `-O3 -march=native`, `-Ofast -march=native`, and
+  `-O3` with the FMA variants of glibc disabled) for 11 cases in real64 and real32: the deck of the restart tests,
+  unequal and signed coefficients, a high mode on a non-cubic box, the largest mode, prime sides, zero coefficients,
+  no forcing, overflow to Inf; every decomposition tried reproduces the one-rank field and fingerprint; no fused
+  multiply-add in the object code of the module and no call to the math library. The exceptions are values below
+  the normal range (inputs near the underflow threshold), which follow the flush-to-zero setting of the build
+  (nvfortran flushes by default, gfortran without `-Ofast` does not): their fingerprints differ, and X17 refuses.
+  The phase is exact for lengths up to `2**31 - 1` and modes up to `2**30 - 1` (checked against the exact angle).
+- **Accuracy, as measured** (against mpmath at 40 digits; not a bound proved for every input): the tables of sin
+  and cos of every length 2-1024 and of 4096 and 65536 (1.19 million values) within 0.78 ulp of 1 and 2.12 ulp of the
+  value above 1e-3, 76 % correctly rounded; 0, +-1, +-1/2 and +-sqrt(2)/2 exact. The fields of the seven regular
+  cases within 2 ulp of the amplitude (4 ulp, that is 1.6 ulp of `a0 max|c|`, with a coefficient 2.5), every zero of
+  the field exactly zero (revision 1 left residues up to 2.9e-15 of the amplitude, and up to 28.5 ulp of error); in
+  real32 100 % correctly rounded, the single rounding of the real64 field. Cost: 2.1-2.6 ns per node for the field
+  and 8-15 ns per node for the fingerprint, once per start (a `256^3` block: 0.04 s and 0.14-0.25 s).
+- **NVIDIA** (A30; job bd 1382712 built 54 executables): every reader (NM, GM, HM, FM; D3Q15, D3Q19, D3Q27; s, d, m)
+  prints the fingerprint of `tests/abc_field_check`, on 1, 1x1x2, 2x1x1, 2x2x2, 4x2x1 and 1x1x8 ranks too (job qv
+  1382720, section B); restarts across the two host compilers, both directions, admitted as exact and byte-identical
+  to the uninterrupted run of the writer in the restart file (both buffers) and every frame and plane, for two ABC
+  decks (coefficients 1, and 1, 0.7, 0.3 with mode 3), 36 of 36 (section C; `taylorgreen.dat` differs by the host
+  `Ekin0`, as before); across hosts and decompositions (2x2x2 <-> 1 rank) and the odd checkpoint, both buffers
+  (section D, job qv 1382731, which repeated D and E with three checks of run 1382720 corrected: they compared the frame counters, counted the start-up line as X17, gave a `FUSED_MOMENTS` reader a deck with the `abc_*` inputs); the refusals of [`RESTART.md`](RESTART.md) section 7; the oracle 36 of 36 (worst ratio 0.9987
+  in mixed precision, as before) and the moments pair; the 18 AMD checkpoints and the 3 A30 checkpoints of revision
+  1 refused as exact by every reader with X17 (and X4c where the backend differs), continued as warm starts with
+  both buffers byte for byte and scalar id 61 written, NM = GM byte for byte after the first step and after 100
+  steps in every precision (the 9 FP64 differences of revision 1 are gone), within 1000 ulp of the scale of the run
+  of revision 2 from step 0 (job ck 1382721: 351 PASS, 0 FAIL; the largest distance 176.5 ulp of the scale); the laminar Beltrami flow (`32^3`, `64^3`; s, d, m) and the HIT `128^3`
+  (100000 steps; s, d) with NM = GM byte for byte in every frame, the laminar errors equal to those of revision 1 to
+  the digits printed, the HIT of revision 2 equal to revision 1 byte for byte in FP32 and, in FP64, statistics within
+  the spread (Re_lambda 132.9 +- 17.5 against 136.5 +- 16.7 for revision 1 and 128.1 +- 16.6 for CUDA Fortran; job hl
+  1382717).
+- **Unchanged** (job rg2 1382725: 78 PASS, 0 FAIL; job am 1382732): the SASS of every kernel and object, the host code of every build
+  without `MULTIHIT` (with `MULTIHIT` the host code changes only in `init_conditions_module.o`, `mpi_module.o` and
+  `print_module.o`), the smoke suite, the C++ `FUSED_MOMENTS` and high-order runs byte for byte, the gfx90a device
+  code of the moment, fused, halo and field kernels, make = CMake for a `MULTIHIT` build. Builds without `MULTIHIT`
+  compile the same code (SASS and host code) as `955c3c8` plus two objects: an empty module and the C function of the
+  fingerprint, which they do not call. (NVHPC and nvcc objects are not reproducible byte for byte from one compilation
+  to the next, even of the same source: they carry temporary names, the compilation time and per-compilation
+  symbol suffixes; hence the comparison of the code.)
+- **AMD**: built for gfx90a on Medooza (job am 1382732, ROCm 7.2.4), not run: the LUMI package `lumi_abc` of the
+  notes repository (the field of LUMI against Medooza, the restarts over MPI, at most 4 GPU-hours) is proposed.
 
 ### High order with `MULTIHIT` (next phase, not validated)
 

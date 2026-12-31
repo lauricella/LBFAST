@@ -24,9 +24,9 @@
 !  6. -0 is replaced by +0, decided and set on the integer bits (an option without signed zeros, such as -Ofast,
 !     drops a floating-point test v == 0);
 !  7. the real64 value is rounded once to the kind of the arrays.
-! The accuracy is what the tests measured, not a bound proved for every input (abc_restart_2026-12): on the tables
-! of the tested axes the error of sin and cos was at most a few units in the last place of 1, and the field error
-! at most 2 ulp of the amplitude in the tested configurations; revision 1 reached 28.5 ulp there. Subnormal results,
+! The accuracy is what the tests measured, not a bound proved for every input (job fx of abc_rev2_2026-12 in the
+! notes repository, against mpmath): sin and cos of every length 2-1024 and of 4096 and 65536 within 0.78 ulp of 1;
+! the fields of the tested cases within 2 ulp of a0 max|c| (revision 1 reached 28.5 ulp of a0). Subnormal results,
 ! possible only with amplitudes or coefficients near the underflow threshold, depend on the flush-to-zero setting of
 ! the host build; the fingerprint of the field (abc_field_fingerprint, scalar id 61 of the restart file) tells
 ! such builds apart.
