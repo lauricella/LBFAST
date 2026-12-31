@@ -22,9 +22,10 @@ LBFAST_NVML_F_SOURCES = nvml_interface_module.f90
 # fields owned by its context), backend_driver_module.f90 (tile setup, step of
 # the fused kernel and interface probe) and backend_halo_module.f90 (halo
 # exchange of the moments through it) are empty modules unless
-# LBFAST_BACKEND=cuda_cpp.
+# LBFAST_BACKEND=cuda_cpp. abc_field_module.f90 (the ABC field of MULTIHIT,
+# computed without the host math library) is an empty module without MULTIHIT.
 LBFAST_F_SOURCES = vars_module.f90 backend_interface_module.f90 \
-	mpi_module.f90 profiling_m.f90 \
+	mpi_module.f90 profiling_m.f90 abc_field_module.f90 \
 	lb_cuda_vars_module.f90 lb_cuda_auxfields_module.f90 \
 	lb_cuda_repulsive_module.f90 lb_cuda_moments_module.f90 \
 	lb_cuda_fused_module.f90 lb_cuda_update_phi_module.f90 \

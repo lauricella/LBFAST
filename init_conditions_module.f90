@@ -742,39 +742,39 @@ contains
    !    a_y = abc_ampl [abc_b sin(k x) + abc_a cos(k z)]
    !    a_z = abc_ampl [abc_c sin(k y) + abc_b cos(k x)]
    ! with k = 2 pi abc_mode and x = (gi-1)/lx, y = (gj-1)/ly, z = (gk-1)/lz from the global
-   ! indices, so that the field does not depend on the decomposition; evaluated in real64, in the
-   ! order of accLB, and rounded once to the kind of the arrays. Divergence free; on a cubic box
-   ! (one wavenumber 2 pi abc_mode/l on the three axes) a Beltrami field, curl a = (2 pi abc_mode/l)
-   ! a, which injects helicity. The moment kernels add rho a to the force of every fluid node
-   ! (lb_cuda_moments_module.f90): an acceleration, the same for both components of a
-   ! two-component flow (accLB weights it by phi^2 rho instead, a different configuration). Every
-   ! node gets the value, solid or fluid (the kernels read the fluid ones).
+   ! indices, so that the field does not depend on the decomposition. Revision 2 of the forcing
+   ! (2026-12-31, docs/RESTART.md): abc_field_module.f90 evaluates it from integer phases with
+   ! IEEE additions and multiplications in a fixed order, without the host sin and cos, so that
+   ! every host compiler, option and decomposition gives the same bits; real64, in the order of
+   ! accLB, rounded once to the kind of the arrays. Revision 1 (O9, up to 955c3c8) called the
+   ! host sin and cos, whose last bits depend on the compiler, its options and its run time.
+   ! Divergence free; on a cubic box (one wavenumber 2 pi abc_mode/l on the three axes) a
+   ! Beltrami field, curl a = (2 pi abc_mode/l) a, which injects helicity. The moment kernels add
+   ! rho a to the force of every fluid node (lb_cuda_moments_module.f90): an acceleration, the
+   ! same for both components of a two-component flow (accLB weights it by phi^2 rho instead, a
+   ! different configuration). Every node gets the value, solid or fluid (the kernels read the
+   ! fluid ones).
    subroutine setup_abc_forcing
       use, intrinsic :: iso_fortran_env, only: r8 => real64
+      use abc_field, only: abc_field_set
       implicit none
-      real(r8), parameter :: twopi=6.28318530717958647692528676655900577_r8
-      real(r8) :: kzero,a0,ca,cb,cc,hx,hy,hz
-      integer :: ii,jj,kk,gii,gjj,gkk
-      a0=real(abc_ampl,r8)
-      ca=real(abc_a,r8)
-      cb=real(abc_b,r8)
-      cc=real(abc_c,r8)
-      kzero=twopi*real(abc_mode,r8)
-      do kk=1,nz
-         gkk=nz*coords(3)+kk
-         hz=real(gkk-1,r8)/real(lz,r8)
-         do jj=1,ny
-            gjj=ny*coords(2)+jj
-            hy=real(gjj-1,r8)/real(ly,r8)
-            do ii=1,nx
-               gii=nx*coords(1)+ii
-               hx=real(gii-1,r8)/real(lx,r8)
-               ABCx(ii,jj,kk)=real(a0*(ca*sin(kzero*hz)+cc*cos(kzero*hy)),kind=db)
-               ABCy(ii,jj,kk)=real(a0*(cb*sin(kzero*hx)+ca*cos(kzero*hz)),kind=db)
-               ABCz(ii,jj,kk)=real(a0*(cc*sin(kzero*hy)+cb*cos(kzero*hx)),kind=db)
-            enddo
-         enddo
-      enddo
+      ! the 0-based global index of the first owned node is nx*coords(1) along x (and so on); the
+      ! inputs (kind db) are widened to real64 exactly, as in revision 1
+      call abc_field_set(ABCx,ABCy,ABCz,nx*coords(1),ny*coords(2),nz*coords(3),lx,ly,lz, &
+       real(abc_ampl,r8),real(abc_a,r8),real(abc_b,r8),real(abc_c,r8),abc_mode)
+      ! (the phase of a node along an axis of length l is the integer mod(abc_mode*(g-1), l),
+      ! so the angle 2 pi j/l is exact; the field is a function of the global node, the five
+      ! inputs and the box, never of the decomposition or of the order of the loops)
+      ! abc_field_set builds three temporary 2-D tables of the block (the combinations of the y-z,
+      ! x-z and x-y phases, real64), copies them into the three arrays and frees them before it
+      ! returns: no array of the size of the domain is added, and the work is nx + ny + nz phases
+      ! and ny nz + nx nz + nx ny combinations per rank, below the cost of revision 1.
+      ! The same bits on every host compiler and option (tests/abc_field_check.sh, 2026-12-31),
+      ! so a restart on another host continues the field of the writer. The accuracy is the one
+      ! measured by those tests (abc_field_module.f90), not a bound proved for every input.
+      ! Subnormal values, possible only with inputs near the underflow threshold, depend on the
+      ! flush-to-zero setting of the host build. The restart file records the five inputs
+      ! (scalar ids 56-60), not the field.
    end subroutine setup_abc_forcing
 #endif
 
