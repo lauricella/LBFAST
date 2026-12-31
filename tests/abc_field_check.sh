@@ -74,6 +74,9 @@ while read -r name kinds lx ly lz mo am a b c decs; do
     fp=$(echo "$o" | awk '/^FIELD/{print $2}'); nf=$(echo "$o" | awk '/^FIELD/{print $6}'); nz=$(echo "$o" | awk '/^FIELD/{print $8}')
     nd=$(echo "$o" | grep -c '^DECOMP'); ok=$(echo "$o" | grep '^DECOMP' | grep -c ' differ 0 fp equal')
     [ "$ok" = "$nd" ] || { fail=1; echo "$o" | grep '^DECOMP' | grep -v ' differ 0 fp equal' | sed "s/^/DECOMPOSITION FAIL $name k$k: /"; }
+    # a verdict other than the two words is a fault of the output (Cray Fortran 19 printed 'fp e' before the driver
+    # wrote the verdict as a literal), not of the field: still a failure, named as such
+    echo "$o" | grep '^DECOMP' | grep -v -E ' fp (equal|DIFFER)$' | sed "s/^/DECOMPOSITION LINE UNREADABLE $name k$k: /"
     echo "CASE $name k$k sha256=$(sha256sum < $f | cut -c1-16) fp=$fp nonfinite=$nf zeros=$nz decompositions=$ok/$nd" >> "$res"
   done
 done <<< "$CASES"

@@ -156,8 +156,13 @@ contains
                enddo
             enddo
          enddo
-         write(6,'(a,i0,a,i0,a,i0,a,3(1x,i0),a,i0,a,a)')'DECOMP ',px,'x',py,'x',pz,' block',nx,ny,nz,' differ ',nd, &
-          ' fp ',trim(merge('equal ','DIFFER',all(acc==l1)))
+         ! the verdict as a literal constant: Cray Fortran 19 printed trim(merge('equal ','DIFFER',...)) as 'e'
+         ! (LUMI, lumi_abc, 2026-12-31), which the script read as a failed decomposition
+         if(all(acc==l1))then
+            write(6,'(a,i0,a,i0,a,i0,a,3(1x,i0),a,i0,a)')'DECOMP ',px,'x',py,'x',pz,' block',nx,ny,nz,' differ ',nd,' fp equal'
+         else
+            write(6,'(a,i0,a,i0,a,i0,a,3(1x,i0),a,i0,a)')'DECOMP ',px,'x',py,'x',pz,' block',nx,ny,nz,' differ ',nd,' fp DIFFER'
+         endif
       enddo
    end subroutine do_field
 
