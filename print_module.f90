@@ -1278,35 +1278,35 @@ contains
 
    !---------------------------------------------------------------------------------------------
    ! Restart file output/restart.raw, format version 2 (docs/RESTART.md).
-   !
-   ! Layout: [0, D0) data region, NARR global arrays of lx*ly*lz reals of RB = max(strdb,4)
-   ! bytes, Fortran order, interior nodes (solid included, no halo); array a at byte
-   ! (a-1)*N*RB, N = lx*ly*lz. [D0, D) the solid mask: mask_kind 1 = one bit per node (bit
-   ! mod(gi-1,8), least significant first, of byte (gi-1)/8 of the line (gj,gk); lines of
-   ! ceil(lx/8) bytes in global order), mask_kind 2 = one byte per node (written when the local
-   ! size nx is not a multiple of 8, so that no byte is shared by two ranks). [D, S) the trailer
-   ! of T bytes, int32 words: the fixed part (104 bytes: iframe, iframe2D, step, version, T, RB,
-   ! lx, ly, lz, NARR, NSCAL, build bits, lattice, strdb, db, periodicity bits, openbc and the
-   ! six open-face types, llagrange, lagrange_every, mask_kind), the array directory (NARR ids,
-   ! padded to an even number of words), NSCAL scalar records (int32 id, int32 0, real64 value)
-   ! and the tail (T, magic 'LBRS').
-   !
-   ! Array ids: 100*role + component; role 1 newest hfields, 2 other hfields, 3 newest phi,
-   ! 4 other phi. The writer saves the newest buffers and the parts of the other buffers that
-   ! the next steps read: the previous-step velocity (202-204) without FUSED_MOMENTS and with
-   ! DENSRATIO, the other phi buffer (401) with TWOCOMPONENT and INTERNAL_OBSTACLES (the
-   ! obstacle ghosts of phi have memory); lrestart_full writes both buffers whole.
-   ! Scalar ids: 1 phase-mass target, 2 BCPHIFLUX inflow, 3 wettab_r (TWOCOMPONENT and
-   ! INTERNAL_OBSTACLES); 4 smago_c2 (SMAGORINSKI); 5 number of solid interior nodes; 11-34
-   ! open-boundary values (INTERNAL_OBSTACLES, openbc = 1); 41-60 the physical parameters
-   ! read in the time step (visc1, fx, fy, fz; visc2, tau_diff, sigma, width; rho_r, rho_b;
-   ! A_rep, cosOppT, q_th; mu_max, Ks; abc_ampl, abc_a, abc_b, abc_c, abc_mode).
-   !
-   ! Sequence: restart_validate (before anything in the run directory is created or changed:
-   ! format checks F1-F17, exactness checks X1-X16, refusal unless lrestart_exact=.false.),
-   ! then, after the benchmark references, restart_load; write_restart at the end of the run
-   ! (temporary file renamed to restart.raw). v1.1.2 files (three layouts, no trailer) are read
-   ! only as a declared migration with lrestart_exact=.false.
+   ! Layout: [0, D0) data region, NARR global arrays of lx*ly*lz reals of RB = max(strdb,4) bytes, Fortran order,
+   ! interior nodes (solid included, no halo); array a at byte (a-1)*N*RB, N = lx*ly*lz. [D0, D) the solid mask:
+   ! mask_kind 1 = one bit per node (bit mod(gi-1,8), least significant first, of byte (gi-1)/8 of the line (gj,gk);
+   ! lines of ceil(lx/8) bytes in global order), mask_kind 2 = one byte per node (written when the local size nx is
+   ! not a multiple of 8, so that no byte is shared by two ranks). [D, S) the trailer of T bytes, int32 words: the
+   ! fixed part (104 bytes: iframe, iframe2D, step, version, T, RB, lx, ly, lz, NARR, NSCAL, build bits, lattice,
+   ! strdb, db, periodicity bits, openbc and the six open-face types, llagrange, lagrange_every, mask_kind), the
+   ! array directory (NARR ids, padded to an even number of words), NSCAL scalar records (int32 id, int32 0, real64
+   ! value) and the tail (T, magic 'LBRS'). Array ids: 100*role + component; role 1 newest hfields, 2 other hfields,
+   ! 3 newest phi, 4 other phi. The writer saves the newest buffers and the parts of the other buffers that the next
+   ! steps read: the previous-step velocity (202-204) without FUSED_MOMENTS and with DENSRATIO, the other phi buffer
+   ! (401) with TWOCOMPONENT and INTERNAL_OBSTACLES (the obstacle ghosts of phi have memory); lrestart_full writes
+   ! both buffers whole. Scalar ids: 1 phase-mass target, 2 BCPHIFLUX inflow, 3 wettab_r (TWOCOMPONENT and
+   ! INTERNAL_OBSTACLES); 4 smago_c2 (SMAGORINSKI); 5 number of solid interior nodes; 11-34 open-boundary values
+   ! (INTERNAL_OBSTACLES, openbc = 1); 41-60 the physical parameters read in the time step (visc1, fx, fy, fz; visc2,
+   ! tau_diff, sigma, width; rho_r, rho_b; A_rep, cosOppT, q_th; mu_max, Ks; abc_ampl, abc_a, abc_b, abc_c, abc_mode);
+   ! 61 the fingerprint of the ABC field (MULTIHIT, forcing revision 2; known to MULTIHIT builds only, through the
+   ! macros below, which leave the other builds as they were). Sequence: restart_validate (before anything in the run
+   ! directory is created or changed: format checks F1-F17, exactness checks X1-X17, refusal unless lrestart_exact =
+   ! .false.), then restart_load; write_restart at the end of the run. v1.1.2 files: a declared migration only.
+#ifdef MULTIHIT
+#define RST_LAST_SCALAR 61
+#define RST_ABC_F17 ;call rst_abc_f17(sids(a),svals(a),found)
+#define RST_ABC_X17 ;call rst_abc_x17(nscal,sids,svals,line);if(len_trim(line)>0)call notexact(trim(line))
+#else
+#define RST_LAST_SCALAR 60
+#define RST_ABC_F17
+#define RST_ABC_X17
+#endif
    !---------------------------------------------------------------------------------------------
 
    ! dir_out = 'output' plus the path delimiter (the rule of init_output); no file-system access.
@@ -1679,12 +1679,12 @@ contains
       call add(55,real(Ks,real64))
 #endif
 #ifdef MULTIHIT
-      ! the ABC forcing (setup_abc_forcing), set from these inputs at every start
+      ! the ABC forcing (setup_abc_forcing), set from these inputs at every start; 61 its fingerprint
       call add(56,real(abc_ampl,real64))
       call add(57,real(abc_a,real64))
       call add(58,real(abc_b,real64))
       call add(59,real(abc_c,real64))
-      call add(60,real(abc_mode,real64))
+      call add(60,real(abc_mode,real64));call add(61,real(abc_fp52,real64))
 #endif
 
    contains
@@ -2084,8 +2084,8 @@ contains
    ! restart_validate: checks output/restart.raw before anything in the run directory is created
    ! or changed. Rank 0 reads the size and the trailer with Fortran stream I/O and runs the
    ! format checks (F1-F17, always fatal) and the exactness checks X1-X12, X13 (count), X15,
-   ! X16, printing every failing line; it broadcasts the status and the trailer, which every
-   ! rank parses into the module state of the reader; then the collective comparison of the
+   ! X16, X17 (MULTIHIT), printing every failing line; it broadcasts the status and the trailer, which
+   ! every rank parses into the module state of the reader; then the collective comparison of the
    ! packed solid mask with this run's solid nodes (X13). If any X check failed, the run stops
    ! (F14) unless lrestart_exact=.false. (warning W2: a declared warm start). Finally rank 0
    ! prints a warning for every build option and setting without a restart test (Q lines).
@@ -2361,7 +2361,7 @@ contains
       do a=1,nscal
         ident=w32(base+4*(a-1)+1)
         found=(ident>=1 .and. ident<=5) .or. (ident>=11 .and. ident<=34) .or. &
-         (ident>=41 .and. ident<=60)
+         (ident>=41 .and. ident<=RST_LAST_SCALAR)
         do b=1,a-1
           if(sids(b)==ident)found=.false.
         enddo
@@ -2386,7 +2386,7 @@ contains
 #endif
       do a=1,nscal
         found=ieee_is_finite(svals(a))
-        if((sids(a)==1 .or. sids(a)==4) .and. svals(a)<0.0_real64)found=.false.
+        if((sids(a)==1 .or. sids(a)==4) .and. svals(a)<0.0_real64)found=.false. RST_ABC_F17
         if(sids(a)==5)then
           if(found)then
             if(svals(a)<0.0_real64 .or. svals(a)>real(n,real64) .or. &
@@ -2579,7 +2579,7 @@ contains
           call notexact('physical parameter '//restart_phys_name(ident)//': file '// &
            rst_r2s(svals(k))//', this run '//rst_r2s(esvals(a)))
         endif
-      enddo
+      enddo RST_ABC_X17
       nw=size(w32)
       allocate(words(nw))
       words=int(w32)
@@ -4585,5 +4585,51 @@ contains
         r = trim(s)
       end if
 end function strip_null
+
+#ifdef MULTIHIT
+
+   ! Scalar id 61 (MULTIHIT, forcing revision 2; docs/RESTART.md): the fingerprint of the ABC field of the writer, an
+   ! integer in [0, 2**52) stored exactly as a real64. F17 when it is not, as for the other scalar ids (a format error,
+   ! always fatal).
+   subroutine rst_abc_f17(ident,val,ok)
+      integer, intent(in) :: ident
+      real(real64), intent(in) :: val
+      logical, intent(inout) :: ok
+      if(ident/=61 .or. .not. ok)return
+      ok=val>=0.0_real64 .and. val<4503599627370496.0_real64 .and. val==aint(val)
+   end subroutine rst_abc_f17
+
+   ! X17 (MULTIHIT): the ABC field of this run against the field the file was written with, through their fingerprints
+   ! (scalar id 61). Checked only when the five inputs of the field (ids 56-60) are in the file and equal to those of
+   ! this run; otherwise X16 names the input that differs. line is blank when the check passes. A fingerprint is not
+   ! free of collisions: equal values mean equal fields up to a probability of about 2**-52 for differences that are
+   ! not chosen to collide.
+   subroutine rst_abc_x17(nscal,sids,svals,line)
+      integer, intent(in) :: nscal
+      integer, dimension(:), intent(in) :: sids
+      real(real64), dimension(:), intent(in) :: svals
+      character(len=*), intent(out) :: line
+      real(real64), dimension(56:60) :: inp
+      integer :: id,k,q
+      line=''
+      inp=(/real(abc_ampl,real64),real(abc_a,real64),real(abc_b,real64),real(abc_c,real64),real(abc_mode,real64)/)
+      do id=56,61
+        k=0
+        do q=1,nscal
+          if(sids(q)==id)k=q
+        enddo
+        if(id==61)exit
+        if(k==0)return
+        if(transfer(svals(k),0_int64)/=transfer(inp(id),0_int64))return
+      enddo
+      if(k==0)then
+        line='ABC field fingerprint (scalar id 61) is not in the file: a MULTIHIT file of forcing revision 1 (written '// &
+         'up to 955c3c8), whose ABC field depends on the host compiler; this run computes revision 2 (docs/RESTART.md)'
+      elseif(nint(svals(k),int64)/=abc_fp52)then
+        write(line,'(a,z13.13,a,z13.13,a)')'ABC field: fingerprint of the file ',nint(svals(k),int64),', this run ', &
+         abc_fp52,'; the ABC field of this run is not the field the file was written with (docs/RESTART.md)'
+      endif
+   end subroutine rst_abc_x17
+#endif
 
 endmodule
