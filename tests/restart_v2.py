@@ -61,9 +61,12 @@ FIELD = dict(FIXED)
 H_ORDER = [1, 2, 3, 4, 5, 8, 9, 6, 10, 7]   # v1.1.2 order: p* u v w pxx pxy pxz pyy pyz pzz
 KNOWN_IDS = set([100 + c for c in range(1, 11)] + [200 + c for c in range(1, 11)] + [301, 401])
 # scalar ids: 1 global_phi_sum_ini, 2 global_phi_change, 3 wettab_r, 4 smago_c2 (reserved),
-# 5 number of solid interior nodes, 11-34 open-boundary values, 41-55 physical parameters;
-# 6 (geometry hash) is retired and therefore unknown
-SCALAR_IDS = set([1, 2, 3, 4, 5] + list(range(11, 35)) + list(range(41, 61)))
+# 5 number of solid interior nodes, 11-34 open-boundary values, 41-60 physical parameters
+# (56-60 the inputs of the ABC forcing of MULTIHIT), 61 the fingerprint of the ABC field (MULTIHIT,
+# forcing revision 2: an integer in [0, 2**52); known to MULTIHIT builds only, the others refuse it
+# with F11); 6 (geometry hash) is retired and therefore unknown
+SCALAR_IDS = set([1, 2, 3, 4, 5] + list(range(11, 35)) + list(range(41, 62)))
+ABC_FP_ID = 61
 PHYS_NAMES = {41: "visc1", 42: "fx", 43: "fy", 44: "fz", 45: "visc2", 46: "tau_diff",
               47: "sigma", 48: "width", 49: "rho_r", 50: "rho_b", 51: "A_rep",
               52: "cosOppT", 53: "q_th", 54: "mu_max", 55: "Ks"}
@@ -138,12 +141,15 @@ def unpack_mask(data, lx, ly, lz, kind):
 
 
 def scalar_value_valid(ident, value, n):
-    """F17: every value finite; ids 1 and 4 not negative; id 5 an integer in [0, N]."""
+    """F17: every value finite; ids 1 and 4 not negative; id 5 an integer in [0, N]; id 61 (the
+    fingerprint of the ABC field) an integer in [0, 2**52)."""
     if not math.isfinite(value):
         return False
     if ident in (1, 4) and value < 0:
         return False
     if ident == 5 and not (value == int(value) and 0 <= value <= n):
+        return False
+    if ident == ABC_FP_ID and not (value == int(value) and 0 <= value < 2 ** 52):
         return False
     return True
 

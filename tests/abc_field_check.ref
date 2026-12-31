@@ -1,0 +1,30 @@
+# tests/abc_field_check.ref: the CASE and NODE lines of tests/abc_field_check.sh, written on Medooza (2026-12-31) by
+# gfortran 12.2.1 -O3 with gcc and by nvfortran 24.3 -O3 with nvc, which agree on every line; the ftz cases
+# (subnormal values, decided by the flush-to-zero setting of the build) are not compared and not listed.
+CASE c1 k8 sha256=7e48ba2761d68525 fp=D8AEB5042BAE2 nonfinite=0 zeros=24192 decompositions=5/5
+CASE c1 k4 sha256=0d6780239e15e59b fp=F8A7F4BD35FF2 nonfinite=0 zeros=24192 decompositions=5/5
+CASE c2 k8 sha256=334c3e1a7dc6e1be fp=C34C62A22E7CB nonfinite=0 zeros=7776 decompositions=5/5
+CASE c2 k4 sha256=3970ba86e2e978b8 fp=020BCEC6D7EEF nonfinite=0 zeros=7776 decompositions=5/5
+CASE c3 k8 sha256=43bd6cd9e2bf1b0e fp=C9173E220BA52 nonfinite=0 zeros=30448 decompositions=4/4
+CASE c3 k4 sha256=558c7f1ffd3d04f3 fp=A6BA324066AEF nonfinite=0 zeros=30448 decompositions=4/4
+CASE hm k8 sha256=c611aa7c4791cf2f fp=440E3108F7440 nonfinite=0 zeros=43520 decompositions=3/3
+CASE hm k4 sha256=31a5340a687792f5 fp=4D3B2FAAAA5CF nonfinite=0 zeros=43520 decompositions=3/3
+CASE ny k8 sha256=5cb02217dcdaa76b fp=4DD32CC8D31B0 nonfinite=0 zeros=57344 decompositions=2/2
+CASE ny k4 sha256=dd416a1984584a08 fp=FC2ADD45EB943 nonfinite=0 zeros=57344 decompositions=2/2
+CASE pr k8 sha256=626107f13af66d4d fp=C4ED5958348F1 nonfinite=0 zeros=0 decompositions=3/3
+CASE pr k4 sha256=0f1d5253dda1cd8d fp=91B80E69AC7D8 nonfinite=0 zeros=0 decompositions=3/3
+CASE cz k8 sha256=dd1c87f7cbadfd39 fp=D3BC93EFB6BE9 nonfinite=0 zeros=19200 decompositions=2/2
+CASE cz k4 sha256=04f433e2a405d53c fp=9EA1F7A206AC6 nonfinite=0 zeros=19200 decompositions=2/2
+CASE z0 k8 sha256=3a3ed164e42500a1 fp=2F287E4D30D3E nonfinite=0 zeros=12288 decompositions=1/1
+CASE z0 k4 sha256=2aae7dc846aaf25f fp=2F287E4D30D3E nonfinite=0 zeros=12288 decompositions=1/1
+CASE ov k8 sha256=f7e5543620cbae2a fp=C7618331B84E5 nonfinite=7168 zeros=608 decompositions=1/1
+CASE ov k4 sha256=5f0164e457f7014c fp=A4941169F38B3 nonfinite=5728 zeros=608 decompositions=1/1
+NODE 2147483647 1073741823 2147483647 sin cos BE1921FB5476710F BFF0000000000000
+NODE 2147483646 1073741823 1073741824 sin cos 0000000000000000 BFF0000000000000
+NODE 2147483647 1 2 sin cos 3E2921FB5476710F 3FF0000000000000
+NODE 1000003 500001 999999 sin cos BEF0788FC72AE11F BFEFFFFFFFEF0B54
+NODE 4096 2048 4096 sin cos 0000000000000000 BFF0000000000000
+NODE 4096 1 1025 sin cos 3FF0000000000000 0000000000000000
+NODE 12 1 3 sin cos 3FEBB67AE8584CAA 3FE0000000000000
+NODE 8 1 2 sin cos 3FE6A09E667F3BCD 3FE6A09E667F3BCD
+NODE 8 1 4 sin cos 3FE6A09E667F3BCD BFE6A09E667F3BCD
