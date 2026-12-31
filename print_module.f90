@@ -2847,7 +2847,7 @@ contains
       ! bit 9, MULTIHIT (D-M6, 2026-12-19), in the extent qualified only: one component, second order, no internal
       ! obstacles. CUDA Fortran: split runs and changes of the process grid (O9, 2026-12-07), odd checkpoints. The
       ! moment kernel of the C++ backends (EXPERIMENTAL): on NVIDIA GPUs (cuda_cpp with both hosts, HIP for NVIDIA; A30,
-      ! D3Q15/19/27, PRC 4, 8, 8/4) split runs, one rank -> 2x2x2, odd checkpoints; on AMD GPUs (lumi_mom, 2026-12-30)
+      ! D3Q15/19/27, PRC 4, 8, 8/4) split runs, one rank -> 2x2x2, odd checkpoints; on AMD GPUs (lumi_mom, lumi_abc)
       ! the line of hip_cpp below states its extent. Two components, the high order and obstacles keep the q line.
 #if !defined(TWOCOMPONENT)&&!defined(HIGHORDER)&&!defined(INTERNAL_OBSTACLES)
       qmask=ibset(qmask,9)
@@ -2881,10 +2881,10 @@ contains
            'still to be qualified (docs/RESTART.md, admission limits)'
         endif
         if(btest(bits,9).and.btest(qmask,9))write(6,'(a)')'WARNING: restart: MULTIHIT on AMD GPUs (the moment '// &
-         'kernel, EXPERIMENTAL) has restart tests only for one-component Taylor-Green runs on MI250X GPUs with ROCm 6.3.4: '// &
-         'split runs of D3Q15, D3Q19, D3Q27 (PRC 4, 8, 8/4); for D3Q19 odd checkpoints, 1 -> 2x2x2 GCDs and, in PRC 4 '// &
-         'and 8, 1 <-> 2x2x4 and 2x2x4 -> 4x2x2 GCDs on two nodes; bitwise continuation of other runs is still to be '// &
-         'qualified (docs/RESTART.md, admission limits)'
+         'kernel, EXPERIMENTAL) has restart tests only for one-component Taylor-Green 64^3 runs on MI250X GPUs, ROCm '// &
+         '6.3.4, GNU host: split runs of D3Q15, D3Q19, D3Q27 (PRC 4, 8, 8/4); for D3Q19 odd checkpoints, 1 <-> 2x2x2 and '// &
+         '2x2x2 -> 1x1x8 GCDs and, in PRC 4 and 8 only, 1 <-> 2x2x4 and 2x2x4 -> 4x2x2 GCDs on two nodes; bitwise '// &
+         'continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)'
       endif
 #elif defined(LBFAST_HIP_CPP)
       if(ibits(bits,16,4)==2)then

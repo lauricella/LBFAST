@@ -415,14 +415,14 @@ until 2026-12-17 the lattice line named single precision only, a build of `hip_c
   one node (1 to 8 GCDs); bitwise continuation of other runs, across nodes included, is still to be
   qualified (docs/RESTART.md, admission limits)`;
 - **the moment kernel on AMD GPUs** (a `MULTIHIT` build of `hip_cpp` for AMD, one component of second order, after
-  the line of the backend), with the extent of the LUMI package `lumi_mom` (section 7): `WARNING: restart: MULTIHIT on
-  AMD GPUs (the moment kernel, EXPERIMENTAL) has restart tests only for one-component Taylor-Green runs on MI250X GPUs
-  with ROCm 6.3.4: split runs of D3Q15, D3Q19, D3Q27 (PRC 4, 8, 8/4); for D3Q19 odd checkpoints, 1 -> 2x2x2 GCDs and,
-  in PRC 4 and 8, 1 <-> 2x2x4 and 2x2x4 -> 4x2x2 GCDs on two nodes; bitwise continuation of other runs is still to be
-  qualified (docs/RESTART.md, admission limits)`. The rules of the restart are unchanged: the line is a message, and
-  the backend code and the platform still separate the files (X4c). The extent was established with revision 1 of the
-  ABC forcing; revision 2 changes no GPU code (the gfx90a device assembly is unchanged), and its runs on MI250X are the
-  object of the LUMI package `lumi_abc` of the notes repository (proposed on 2026-12-31, not run);
+  the line of the backend), with the extent verified on MI250X by the LUMI packages `lumi_mom` (revision 1 of the ABC
+  forcing, 2026-12-30) and `lumi_abc` (revision 2, 2026-12-31; section 7): `WARNING: restart: MULTIHIT on AMD GPUs
+  (the moment kernel, EXPERIMENTAL) has restart tests only for one-component Taylor-Green 64^3 runs on MI250X GPUs,
+  ROCm 6.3.4, GNU host: split runs of D3Q15, D3Q19, D3Q27 (PRC 4, 8, 8/4); for D3Q19 odd checkpoints, 1 <-> 2x2x2
+  and 2x2x2 -> 1x1x8 GCDs and, in PRC 4 and 8 only, 1 <-> 2x2x4 and 2x2x4 -> 4x2x2 GCDs on two nodes; bitwise
+  continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)`. The rules of the restart
+  are unchanged: the line is a message, and the backend code and the platform still separate the files (X4c). GNU host:
+  the host compiler of the qualified builds (`PrgEnv-gnu`); mixed precision has not run on two nodes;
 - **HIP for NVIDIA** (a build of `hip_cpp` for NVIDIA, a verification build): `WARNING: restart: HIP for
   NVIDIA (backend code 2, a verification build) has restart tests only for one-component Taylor-Green runs
   of D3QL on A30 GPUs within one node, in single precision and with 8-byte arithmetic (PRC 8, with and
