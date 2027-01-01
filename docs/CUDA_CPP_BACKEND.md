@@ -44,7 +44,7 @@ The default build still uses CUDA Fortran and is unchanged.
 |---|---|
 | Lattice | `LATTICE 15`, `19` or `27`, with the second-order kernel ([Lattices](#lattices)); EXPERIMENTAL since 2026-12-19: `LATTICE 27` with `HIGHORDER`, the high-order D3Q27 kernel, qualified within the scope of [High order](#high-order-experimental) |
 | Precision | `PRC 4` without `MIXEDPRC` (storage and arithmetic in single precision; qualified, the default); EXPERIMENTAL since 2026-12-17: `PRC 8` (double precision) and `PRC 8` `MIXEDPRC` `STRPRC 4` (8-byte arithmetic, 4-byte storage), qualified within the scope of [Precisions and compute geometries](#precisions-and-compute-geometries-experimental) |
-| Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`); EXPERIMENTAL since 2026-12-31: `MULTIHIT` with the moment kernel, second order only, qualified within the scope of [Moment kernel](#moment-kernel-experimental) |
+| Flow | one component without internal obstacles, that is with `FUSED_MOMENTS` (`noTWOCOMPONENT`, `noDENSRATIO`, `noCSF`, `noINTERNAL_OBSTACLES`, no `MULTIHIT`); EXPERIMENTAL since 2026-12-31: `MULTIHIT` with the moment kernel, second order only, qualified within the scope of [Moment kernel](#moment-kernel-experimental); with the high order on the branch `cpp-highorder-multihit` (EXPERIMENTAL, since 2027-01-01, verified on NVIDIA A30 GPUs, not yet on AMD: [High order with `MULTIHIT`](#high-order-with-multihit-experimental-branch-cpp-highorder-multihit)) |
 | Other macros | no `BOUNCE_BACK`, no `SMAGORINSKI` |
 | Tiles | `GPUTILEX = GPUTILEY = GPUTILEZ = 8` |
 | Domain | fully periodic (`pbc_x = pbc_y = pbc_z = 1`), no solid node (`isfluid = 0`) |
@@ -2278,7 +2278,7 @@ jobs are in `cpp_moments_2026-12/REPORT.md` there, the LUMI package in
 | Item | Moment kernel of the C++ backends |
 |---|---|
 | Flow | one component without internal obstacles and without `FUSED_MOMENTS`, that is `MULTIHIT` (`defines.h` switches `FUSED_MOMENTS` off); two components, `DENSRATIO`, `INTERNAL_OBSTACLES`, walls and open faces stay refused at build time or at start-up |
-| Lattice | D3Q15, D3Q19, D3Q27 with the second-order kernel; `HIGHORDER` with `MULTIHIT` is refused at build time (`lbfast_backend_check.h`; [the next phase](#high-order-with-multihit-next-phase-not-validated)) |
+| Lattice | D3Q15, D3Q19, D3Q27 with the second-order kernel; `HIGHORDER` with `MULTIHIT` refused at build time in `development` (`lbfast_backend_check.h`), admitted on the branch `cpp-highorder-multihit` ([High order with `MULTIHIT`](#high-order-with-multihit-experimental-branch-cpp-highorder-multihit)) |
 | Precision | `PRC 4`; `PRC 8`; `PRC 8` `MIXEDPRC` `STRPRC 4` (the scope of [Precisions](#precisions-and-compute-geometries-experimental)) |
 | Builds | `cuda_cpp` with the nvfortran and gfortran hosts, HIP for NVIDIA, make and CMake; `hip_cpp` for AMD (gfx90a), qualified on MI250X GPUs ([Verification on AMD](#verification-on-amd-mi250x-lumi-g-2026-12-30)) |
 | Decks | the benchmark builds (`DOBENCHMARK`, Taylor-Green with a body force and the ABC forcing) and the builds without `DOBENCHMARK` (`lreadinit`, the laminar Beltrami flow and the HIT of O9) |
@@ -2533,7 +2533,7 @@ kernel of the C++ backends:
 | NVIDIA | A30 (sm_80), nvcc 12.3: `cuda_cpp` with the nvfortran 24.3 and the gfortran 12.2.1 hosts, HIP for NVIDIA (a verification build); one node, up to 8 ranks |
 | AMD | MI250X GCDs (gfx90a), ROCm 6.3.4, PrgEnv-gnu 8.6.0, Cray MPICH 8.1.32 with GPU-aware MPI, LUMI-G; one node (up to 8 GCDs) for the three lattices and precisions, 16 GCDs on two nodes for D3Q19 in s and d; with contraction `MULTIHIT` and `FUSED_MOMENTS` agree to rounding, not bit for bit, in FP32 and FP64 |
 | restart | format 2 unchanged, no new build bit; exact within one build and platform where tested ([`RESTART.md`](RESTART.md) section 7); refused across backends and platforms (X4c), the warm start admitted and exact in its loading ([AMD checkpoints read on NVIDIA](#amd-checkpoints-read-on-nvidia-2026-12-31)); across the two host compilers of `cuda_cpp` admitted as before, bitwise in FP32 and mixed precision where tested but not in FP64, where each host computes its own ABC field ([Results across host compilers](#results-across-host-compilers)); bitwise in every precision with revision 2 of the ABC field (integrated on 2026-12-31: [The ABC field, revision 2](#the-abc-field-revision-2-2026-12-31-experimental)) |
-| not qualified | `HIGHORDER` with `MULTIHIT` (refused at build time; [the next phase](#high-order-with-multihit-next-phase-not-validated)); more than one node on NVIDIA; on AMD more than two nodes, two nodes for D3Q15, D3Q27 and the mixed precision, the HIT in FP64 and mixed precision; ROCm other than 6.3.4 and other GPUs; scaling; two components, walls, open faces, obstacles, `BOUNCE_BACK`, `SMAGORINSKI`, `STRPRC 2`, FP16 |
+| not qualified | `HIGHORDER` with `MULTIHIT` (refused at build time in `development`; verified on NVIDIA on the branch `cpp-highorder-multihit`, [High order with `MULTIHIT`](#high-order-with-multihit-experimental-branch-cpp-highorder-multihit)); more than one node on NVIDIA; on AMD more than two nodes, two nodes for D3Q15, D3Q27 and the mixed precision, the HIT in FP64 and mixed precision; ROCm other than 6.3.4 and other GPUs; scaling; two components, walls, open faces, obstacles, `BOUNCE_BACK`, `SMAGORINSKI`, `STRPRC 2`, FP16 |
 
 CUDA Fortran stays the default backend, and its moment kernel is unchanged.
 
@@ -2551,9 +2551,11 @@ a line with the extent of its restart tests on MI250X with a GNU host
 D3Q27 in s, d, m; for D3Q19 odd checkpoints, 1 <-> 2x2x2 and 2x2x2 -> 1x1x8
 GCDs, and in s and d only the changes between 1 and 2x2x4 GCDs on two nodes and
 from 2x2x4 to 4x2x2. A message only: the rules of the restart are
-unchanged. A `MULTIHIT` build with two components, the high order or internal
-obstacles (CUDA Fortran; outside the scope of the C++ backends) still prints
-the line, as no restart test covers it.
+unchanged. A `MULTIHIT` build with two components or internal obstacles (CUDA
+Fortran; outside the scope of the C++ backends) still prints the line, as no
+restart test covers it; with the high order see [High order with
+`MULTIHIT`](#high-order-with-multihit-experimental-branch-cpp-highorder-multihit) (until 2027-01-01 every `MULTIHIT` build with
+the high order printed it).
 
 ### The ABC field, revision 2 (2026-12-31, EXPERIMENTAL)
 
@@ -2650,23 +2652,83 @@ and nothing in the restart file told them apart. Revision 2:
   step-200 file); the oracle of every AMD file PASS on Medooza too.
   The final regression before the integration (Medooza, at `e96d436`): jobs ar 462 PASS, fx 1382892 43 PASS, qv 1382891 203 PASS, am 1382893 4 PASS, rg2 1382894 78 PASS against `955c3c8` and rg2 1382897 58 PASS against `b325db7` (no SASS and no host code of any NVIDIA build differs from the qualified tip); 0 FAIL.
 
-### High order with `MULTIHIT` (next phase, not validated)
+### High order with `MULTIHIT` (EXPERIMENTAL, branch `cpp-highorder-multihit`)
 
-The combination is refused at build time. What it needs:
+Since 2027-01-01, on the experimental branch `cpp-highorder-multihit` (from `development` `788596c`, not integrated),
+`backends/lbfast_backend_check.h` admits `HIGHORDER` with `MULTIHIT` in `cuda_cpp` and `hip_cpp`. The combination is
+verified on NVIDIA A30 GPUs against the CUDA Fortran reference, which was qualified on the A30 first (notes repository,
+`highorder_multihit_2026-12/REPORT.md` sections 1-4). On AMD GPUs the build is admitted so that the LUMI package
+`lumi_homh` can qualify it; until then nothing has run on AMD, and the restart line of `hip_cpp` for AMD says that the
+combination has no restart test.
 
-- the CUDA Fortran reference: `fused_LB_kernel_h` has a branch without
-  `FUSED_MOMENTS` (it reads the stored force at every node), but no run of
-  `HIGHORDER` with `MULTIHIT` has been qualified on CUDA Fortran;
-- the C++ high-order kernel has the same branch (`node_phase1`), compiled
-  only behind the refusal and not validated: no oracle reads it yet;
-- the high-order oracle (`tests/highorder_step_oracle.py`) needs the mode of
-  `MULTIHIT` (input moments already updated, the force `RN_st(fx + ABC)` at
-  every node of the tile and of its halo);
-- the forces halo already covers the 26 directions (the high-order kernel
-  reads the force at every halo node of a tile, corners included);
-- the restart lines of bits 9, 11 and 24 together, and the AMD resources of
-  the high-order kernel without `FUSED_MOMENTS` (the shared-memory layouts
-  are unchanged).
+**What runs.** At every half step the moment kernel (`backends/cuda/lbfast_moments_cuda.cu`, the one of the second
+order, unchanged) adds the total force `F = (fx, fy, fz) + ABC(x)` to the velocity and to the second-order moments of
+the input buffer in place and stores `RN_st(F)`; the forces halo is exchanged; then the high-order kernel takes the
+branch of `node_phase1` without `FUSED_MOMENTS` (written with the port of the high order and compiled so far only behind
+the refusal): the stored force at every node of the tile and of its halo, and the updated moments read as they are, as
+`fused_LB_kernel_h` of CUDA Fortran without `FUSED_MOMENTS`. No formula was added: the 17 coefficients of orders three to
+six and their gather stages come from `gen_fused2_stages.py` as before (they read only `u` and `(1 - omega) Pi_neq`:
+the forcing is of second order), and one source serves CUDA and HIP. The other buffer holds the moments of the previous
+step after the update (before it with `FUSED_MOMENTS`), as in CUDA Fortran; the newest buffer has the same meaning.
+
+| | scope (NVIDIA, verified; AMD, admitted and not qualified) |
+|---|---|
+| model | one component with `MULTIHIT`, D3Q27 `HIGHORDER`, fully periodic, no solid node, 8x8x8 storage tiles; Taylor-Green with a body force and the ABC forcing (revision 2), the laminar Beltrami flow and the HIT `128^3` |
+| precisions | FP32, FP64, mixed 8/4 |
+| layouts | S19 (the default on NVIDIA), T19, Sg, Tg (`LBFAST_FUSED_TILE`, `LBFAST_FUSED_HO_SLOTS`); on AMD Tg is the default in every precision |
+| NVIDIA | A30 (sm_80), nvcc 12.3: `cuda_cpp` with the nvfortran 24.3 and the gfortran 12.2.1 hosts, make and CMake, HIP for NVIDIA (nvcc 12.9, HIP 7.2.4 headers); one node, up to 8 ranks |
+| AMD | `hip_cpp` for gfx90a: builds with ROCm 7.2.4 on Medooza (compile and link only); qualification on MI250X by `lumi_homh` (prepared, not run) |
+| restart | format 2, scalar id 61 and build bit 24 unchanged; see Restart below |
+
+**Verification on the A30 (2027-01-01, jobs pb, v1, v2, v3, vf, rg of `highorder_multihit_port_2027-01` in the notes
+repository).** The criteria of the plan (`highorder_multihit_2026-12/PLAN.md` there), no tolerance changed:
+
+| check | result |
+|---|---|
+| V1 C++ = CUDA Fortran without fused multiply-add | `cuda_cpp` and HIP for NVIDIA in the four layouts against CUDA Fortran: every array of both buffers byte for byte after 2, 10 and 200 steps, ABC decks a, b and zero amplitude, s d m (216 comparisons); frames and planes identical |
+| V2 with fused multiply-add | 200 steps against CUDA Fortran: 51.0-77.3 ulp of the scale of each field in FP32 and FP64 (criterion 1000), byte for byte in mixed 8/4; the gfortran host and HIP for NVIDIA alike |
+| V3 the oracle | `tests/highorder_step_oracle.py` in the mode of `MULTIHIT` (exact field of `tests/abc_field_check`, and the formula): PASS on every file (2 and 10 steps, decks a b z, four layouts, both hosts, HIP for NVIDIA; random fields small and large), worst ratio to the bound 0.043 (FP32), 0.039 (FP64), 0.9995 (mixed 8/4: the final rounding to the 4-byte storage alone, 0.99 for CUDA Fortran too); the three controls of `MULTIHIT` detected; the `FUSED_MOMENTS` mode of the oracle unchanged, byte for byte |
+| V4 `abc_ampl = 0` against `FUSED_MOMENTS` | the newest buffer, frames, planes, `.dat` and probes byte for byte, with and without fused multiply-add, 1 rank and 1x1x2, s d m; the other buffer equal to the update of the other buffer of `FUSED_MOMENTS` |
+| V5 layouts | S19 = T19 = Sg = Tg with fused multiply-add, every file of 200 steps, `cuda_cpp` and HIP for NVIDIA, s d m |
+| V6 uniform flow, conservation | every moment of both buffers uniform at every node (`VELUNIFORMV` with `MULTIHIT`, with and without force, four layouts, both C++ builds); `p*` and the momentum against the sum of the force over 200 steps within the tolerances of the first phase |
+| V7 decompositions | 1x1x2, 2x1x1, 2x2x1, 2x2x2, 4x2x1, 1x1x8 = 1 rank (restart, frames, planes); `ASYNCMPI` off = on; the tile ranges of the moment kernel with 1, 2, 3 tiles per axis; HIP for NVIDIA 2x2x2 = 1 rank |
+| V8 restarts | split runs (1 rank, 2x2x2), odd checkpoint, 1 rank -> 2x2x2 -> 1x1x8, every ordered pair of layouts tested (S19 <-> Tg, T19 <-> Sg), across the hosts, HIP for NVIDIA: exact; refusals X16, X17 (one bit, id 61 removed), X4d (build bit 24), X4c (CUDA Fortran <-> C++), `FUSED_MOMENTS` <-> `MULTIHIT`, second order <-> high order, FP32 -> FP64, each with its warm start |
+| V9 the ABC field, the hosts | fingerprint and scalar id 61 = `tests/abc_field_check` on every decomposition; from the same checkpoint the nvfortran and gfortran hosts give the same restart arrays and frames (in FP32 `taylorgreen.dat` differs after a restart, by the reference energy the host recomputes: the same in every FP32 configuration of the C++ backends) |
+| V10 Beltrami, HIT | laminar Beltrami at `64^3`: L2 6.40e-4 / 6.46e-4 / 6.62e-4 (s d m), ratio 32/64 4.0 / 3.97 / 3.88, D/P 0.99936-0.99934; against CUDA Fortran +1.6e-4 relative in FP32, equal to the digits printed in FP64 and mixed; HIT `128^3`: 21 finite frames, statistics within the combined spread of CUDA Fortran (s d m) and of the second order (s d) |
+| V11 sanitizers | memcheck (no invalid access, no leak; only the four records of UCX in `MPI_Init`), racecheck 0 hazards, synccheck 0 errors: `cuda_cpp` s d, HIP for NVIDIA s |
+| V12 regression | against `development` `788596c` (objects of both revisions built in one directory): the SASS and the host code of every configuration identical (CUDA Fortran: the default `defines.h`, four D3Q19 configurations and the high order with `FUSED_MOMENTS`, s d m; `cuda_cpp` D3Q15/19/27 and the high order, HIP for NVIDIA, the gfortran host; `MULTIHIT` at second order), except `print_module.o` of CUDA Fortran `HIGHORDER` + `MULTIHIT` (the restart message); runs of 200 steps identical; the three A30 checkpoints of the ABC field revision 2 reproduced byte for byte; the gfx90a assembly of the moment and fused kernels identical in 21 configurations; the smoke suite of the default backend identical; the CUDA Fortran high order at 0 ulp of the references of `lumi_ho`; make = CMake for the combination; the smoke suite with `--backend cuda_cpp` (defaults, PRC 4, LATTICE 19 with `HIGHORDER`) and `hip_cpp` for NVIDIA: 0 FAIL |
+| static | 51 builds; ptxas: no spill and no stack in any instance; the refusals outside the scope (LATTICE 19, STRPRC 2, `BOUNCE_BACK`, obstacles, two components) for `cuda_cpp` and `hip_cpp`; unit tests 4 of 4 with `HIGHORDER` + `MULTIHIT` (cuda, hip-nvidia; s d m; built for hip-amd) |
+
+**Resources.** Registers per thread (ptxas, nvcc 12.3; `FUSED_MOMENTS` -> `MULTIHIT`): S19 54 -> 54 / 94 -> 94 /
+94 -> 94 (s d m), T19 56 / 96 / 96 unchanged, Sg 64 / 122 / 122 unchanged, Tg 80 -> 80 / 134 -> 136 / 134 -> 134; the
+moment kernel 28 / 38 / 32; no spill. gfx90a (ROCm 7.2.4, VGPRs `FUSED_MOMENTS` -> `MULTIHIT`): S19 94 -> 85 / 134 ->
+132 / 134 -> 138, T19 67 -> 61 / 109 -> 106 / 109 -> 105, Sg 117 -> 110 / 158 / 160, Tg 105 -> 104 / 150 -> 148 / 150
+-> 148; no scratch, no VGPR spill, no AGPR. The shared memory (LDS) of the launch is unchanged: the force is read from
+global memory in phase 1 and enters only the ten second-order coefficients (S19 76,000 / 152,000 B, Tg 24,000 / 48,000
+B for 4- / 8-byte arithmetic). These are the values the plan predicted from a compile-only probe, now measured on the
+builds of the branch.
+
+**Cost and memory** (Taylor-Green `256^3`, one A30, 400 steps, two repetitions). Time per step of `MULTIHIT` against
+`FUSED_MOMENTS` in `cuda_cpp`: +14.5 % (FP32), +20.3 % (FP64), +11.0 % (mixed 8/4); against CUDA Fortran with
+`MULTIHIT`, `cuda_cpp` is 1.8-2.6 % faster in FP32, 0.4-0.6 % in FP64, 1.3-1.4 % in mixed. Per step (Nsight Systems,
+median): the high-order kernel 11.33 / 24.09 / 22.65 ms (with `FUSED_MOMENTS` 11.83 / 23.67 / 22.70 ms: faster without
+the update in FP32, slower by 0.4 ms in FP64, where the three loads of the force weigh more), the moment kernel 2.10 /
+4.05 / 2.29 ms, the forces halo 0.15-0.19 ms. Device memory at start grows by exactly 12 / 24 / 24 bytes per node
+(the three arrays of the ABC field in the arithmetic kind): 2.228 -> 2.416 GiB (FP32), 3.953 -> 4.328 GiB (FP64), 2.228
+-> 2.603 GiB (mixed), below CUDA Fortran (2.539, 4.451, 2.726 GiB).
+
+**Restart.** The files record bits 9, 11 and 24 and the scalars 56-61; no new bit (bit 24 keeps its meaning: the
+numerical revision of 2026-12-18 of the C++ high-order kernel, whose code did not change). On NVIDIA (`cuda_cpp` with
+either host, HIP for NVIDIA) a restart prints, before the line of the high order, `WARNING: restart: MULTIHIT with the
+high-order D3Q27 kernel in the C++ backends on NVIDIA GPUs (EXPERIMENTAL) has restart tests only for one-component
+Taylor-Green runs with the ABC forcing on A30 GPUs within one node, in single precision and with 8-byte arithmetic ...:
+split runs, odd checkpoints, changes of the process grid, of the host compiler and of the layout of the shared buffer`
+([`RESTART.md`](RESTART.md), admission limits). On AMD (`hip_cpp`) the line `MULTIHIT has no restart test` stays until
+`lumi_homh`. CUDA Fortran with `HIGHORDER` + `MULTIHIT` no longer prints that line since the same date, in the extent
+its first phase qualified (one component, no obstacles; A30, one node, PRC 4, 8, 8/4).
+
+**Not qualified.** AMD GPUs (pending `lumi_homh`); more than one node; other GPUs and toolchains; two components,
+obstacles, walls, open faces, `BOUNCE_BACK`, `SMAGORINSKI`, `STRPRC 2`, FP16 (refused at build time as before).
 
 ## Limitations
 

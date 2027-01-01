@@ -387,8 +387,11 @@ runs, 1 to 4 ranks on one node and 8 ranks on two nodes, and since 2026-12-15 D3
 split runs, since 2026-12-16 with 8-byte arithmetic, section 7; the backend has no state of its own), bit 9
 (`MULTIHIT`, since 2026-12-19, EXPERIMENTAL, branch `cpp-moments` integrated on 2026-12-31, in the extent qualified: one component of
 second order without `INTERNAL_OBSTACLES`, CUDA Fortran and the C++ backends on NVIDIA GPUs, section 7; since 2026-12-31
-a build of `hip_cpp` for AMD prints instead the line of its extent on MI250X, below; a `MULTIHIT` build with two
-components, the high order or internal obstacles still prints the line), and
+a build of `hip_cpp` for AMD prints instead the line of its extent on MI250X, below; since 2027-01-01, on the branch
+`cpp-highorder-multihit` (EXPERIMENTAL), also with the high order, one component without internal obstacles: CUDA Fortran
+in the extent of the qualification of its reference (A30, one node, PRC 4, 8, 8/4: split runs, odd checkpoints, 1 rank ->
+2x2x2 -> 1x1x8), the C++ backends on NVIDIA GPUs with the line of their extent, below; a `MULTIHIT` build with two
+components or internal obstacles, and one of `hip_cpp` for AMD with the high order, still print the line), and
 for `STRPRC 2`, a build without `ASYNCMPI` and `openbc = 1`. Four lines state a qualified extent instead
 of its absence (since 2026-12, after the AMD qualifications of the lattices, of the precisions and of the moment
 kernel; until 2026-12-31 a `MULTIHIT` build of `hip_cpp` for AMD printed `MULTIHIT has no restart test: ...`; until
@@ -447,6 +450,16 @@ runs on A30 GPUs within one node, in single precision and with 8-byte arithmetic
 STRPRC 4): split runs, odd checkpoints and changes of the process grid, of the compute tile and of the layout of the
 shared buffer (LBFAST_FUSED_HO_SLOTS); bitwise continuation of other runs is still to be qualified (docs/RESTART.md,
 admission limits)`. Until 2026-12-18 one line served both platforms and named the A30 only.
+
+With `MULTIHIT` (the moment kernel; EXPERIMENTAL, branch `cpp-highorder-multihit`, since 2027-01-01) a `HIGHORDER` build of
+`cuda_cpp` or of HIP for NVIDIA prints before that line: `WARNING: restart: MULTIHIT with the high-order D3Q27 kernel in the
+C++ backends on NVIDIA GPUs (EXPERIMENTAL) has restart tests only for one-component Taylor-Green runs with the ABC forcing on
+A30 GPUs within one node, in single precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): split
+runs, odd checkpoints, changes of the process grid, of the host compiler and of the layout of the shared buffer; bitwise
+continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)` (the validation V8 of the branch,
+notes repository `highorder_multihit_2026-12/REPORT.md`). A `HIGHORDER` build of `hip_cpp` for AMD with `MULTIHIT` prints
+`MULTIHIT has no restart test: ...` besides its line of the high order, until the LUMI package `lumi_homh` qualifies it.
+The files record bits 9, 11 and 24 and the scalars 56-61; no new bit.
 
 `HIGHORDER` is build bit 11 of the trailer, so a file of the second-order kernel and one of the high order are not
 continued exactly into each other (X4). The layout of the shared buffer of the high-order kernel

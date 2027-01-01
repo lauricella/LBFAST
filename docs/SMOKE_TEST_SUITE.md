@@ -206,7 +206,13 @@ nvfortran and gfortran are recognized), every `#error` of the log must carry an 
 no other compiler error may appear; a message only echoed, or a build that also fails elsewhere, is
 not a refusal (`tests/test_suite_config.py` checks these rules on real compiler logs). The lattices
 the C++ backends admit are read from the `#error` text of `backends/lbfast_backend_check.h` of the
-revision under test (D3Q19 only, or D3Q15, D3Q19 and D3Q27).
+revision under test (D3Q19 only, or D3Q15, D3Q19 and D3Q27). The precisions (PRC 4; PRC 8; PRC 8 with
+STRPRC 4), the high order (D3Q27 only) and one component without obstacles (with `FUSED_MOMENTS` or
+`MULTIHIT`, either order) are stated in `tests/suite_config.py` itself, and `tests/test_suite_config.py`
+preprocesses the guard for every configuration of the options and requires the two to agree: every
+`#error` where a refusal is expected, none elsewhere. Until 2027-01 the module still expected the C++
+backends to refuse `HIGHORDER` and PRC 8, admitted since 2026-12-19 and 2026-12-17, so the suites run
+with `--backend cuda_cpp` or `hip_cpp` reported FAIL for supported configurations.
 
 Each case ends as `PASS`, `FAIL`, `REFUSED` (an expected refusal, checked) or `NOT RUN` (not executed,
 with the reason: outside the scope of a check, a grid the decomposition cannot cut into tiles, a
