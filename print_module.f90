@@ -2847,9 +2847,9 @@ contains
       ! bit 9, MULTIHIT (D-M6, 2026-12-19), in the extent qualified only: one component, no internal obstacles.
       ! CUDA Fortran: second order, split runs, changes of the process grid (O9, 2026-12-07), odd checkpoints; high
       ! order (HM2, 2027-01-01; A30, one node, PRC 4, 8, 8/4): split runs, odd checkpoints, 1 -> 2x2x2 -> 1x1x8. The
-      ! C++ moment kernel (EXPERIMENTAL), second order: NVIDIA (A30, D3Q15/19/27, PRC 4, 8, 8/4) split runs, 1 ->
-      ! 2x2x2, odd checkpoints; AMD (lumi_mom, lumi_abc): the line of hip_cpp below. The rest keeps the q line.
-#if !defined(TWOCOMPONENT)&&!defined(INTERNAL_OBSTACLES)&&(!defined(HIGHORDER)||(defined(MULTIHIT)&&!defined(LBFAST_CPP_BACKEND)))
+      ! C++ moment kernel (EXPERIMENTAL): NVIDIA (A30, D3Q15/19/27, PRC 4, 8, 8/4) split runs, 1 -> 2x2x2, odd
+      ! checkpoints, with the high order the line below; AMD: the lines of hip_cpp, with the high order the q line.
+#if !defined(TWOCOMPONENT)&&!defined(INTERNAL_OBSTACLES)&&(!defined(HIGHORDER)||(defined(MULTIHIT)&&(!defined(LBFAST_HIP_CPP)||defined(LBFAST_HIP_NVIDIA))))
       qmask=ibset(qmask,9)
 #endif
       do b=0,16
@@ -2918,17 +2918,17 @@ contains
          'qualified (docs/RESTART.md, admission limits)'
       endif
 #endif
-      ! EXPERIMENTAL (branch cpp-highorder): the high-order D3Q27 kernel in the C++ backends (HIGHORDER, bit
-      ! 11, is qualified for CUDA Fortran), numerical revision of 2026-12-18 (build bit 24). Restart tests of
-      ! that revision, one-component Taylor-Green runs in single precision and with 8-byte arithmetic (PRC 8,
-      ! with and without MIXEDPRC STRPRC 4). On A30 GPUs within one node (cuda_cpp with the nvfortran and the
-      ! gfortran hosts, HIP for NVIDIA; jobs r2_V3 1374354, 1374358, 1374362 of the notes repository): split
-      ! runs, odd checkpoints, changes of the process grid, and every ordered pair of the layouts S19, T19, Sg,
-      ! Tg (the compute tile and LBFAST_FUSED_HO_SLOTS). On MI250X GPUs with ROCm 6.3.4 (LUMI package lumi_ho2,
-      ! jobs 24607713, 24607938): split runs, odd checkpoints, changes of the process grid within one node
-      ! (1 to 8 GCDs) and to, from and within 16 GCDs on two nodes, with Tg (with 8-byte arithmetic the only
-      ! layout that fits) and in single precision T19, and every ordered pair of T19, Tg, Sg in single
-      ! precision. A message only: the revision is checked by restart_check_file (bit 24).
+      ! EXPERIMENTAL: the high-order D3Q27 kernel of the C++ backends, numerical revision of 2026-12-18 (bit 24,
+      ! checked by restart_check_file): restart tests of one-component Taylor-Green runs, PRC 4, 8, 8/4, on A30 GPUs
+      ! (r2_V3 1374354, 1374358, 1374362) and on MI250X, ROCm 6.3.4 (lumi_ho2 24607713, 24607938). With MULTIHIT
+      ! (2027-01): on NVIDIA the first line (highorder_multihit_port_2027-01), on AMD the q line until lumi_homh.
+#if defined(HIGHORDER)&&defined(MULTIHIT)&&defined(LBFAST_CPP_BACKEND)&&!(defined(LBFAST_HIP_CPP)&&!defined(LBFAST_HIP_NVIDIA))
+      write(6,'(a)')'WARNING: restart: MULTIHIT with the high-order D3Q27 kernel in the C++ backends on NVIDIA GPUs '// &
+       '(EXPERIMENTAL) has restart tests only for one-component Taylor-Green runs with the ABC forcing on A30 GPUs '// &
+       'within one node, in single precision and with 8-byte arithmetic (PRC 8, with and without MIXEDPRC STRPRC 4): '// &
+       'split runs, odd checkpoints, changes of the process grid, of the host compiler and of the layout of the '// &
+       'shared buffer; bitwise continuation of other runs is still to be qualified (docs/RESTART.md, admission limits)'
+#endif
 #if defined(HIGHORDER) && defined(LBFAST_HIP_CPP) && !defined(LBFAST_HIP_NVIDIA)
       write(6,'(a)')'WARNING: restart: the high-order D3Q27 kernel in the C++ HIP backend on AMD GPUs '// &
        '(EXPERIMENTAL; numerical revision of 2026-12-18, build bit 24) has restart tests only for one-component '// &
