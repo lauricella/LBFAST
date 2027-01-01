@@ -122,10 +122,25 @@ def cpp_lattices(root):
 # The texts the refusals must print (prefixes or fragments of the #error lines and messages)
 CPP_LATTICE = "supports only LATTICE"
 HIGHORDER_LATTICE = "HIGHORDER: if the macro HIGHORDER is defined you MUST USE -DLATTICE=27"
-CPP_HIGHORDER = "does not support HIGHORDER"
+CPP_HIGHORDER_LATTICE = "supports HIGHORDER only with LATTICE 27"
 CPP_PRECISION = "supports only single precision (PRC 4, noMIXEDPRC)"
 CPP_COMPONENTS = "supports only one-component flows without internal obstacles"
 CPP_SOLID = "supports no solid node (isfluid = 0)"
+
+# The scope the C++ backends admit (backends/lbfast_backend_check.h), stated here on its own so that a
+# change of the guard shows as a disagreement (tests/test_suite_config.py preprocesses the guard for
+# every configuration of these options and compares):
+# - the precisions, (PRC, STRPRC): single precision (qualified) and, EXPERIMENTAL since 2026-12-17
+#   (49b351b), double precision and mixed precision with 8-byte arithmetic and 4-byte storage; not
+#   PRC 4 with MIXEDPRC, not STRPRC 2;
+CPP_PRECISIONS = (("4", "4"), ("8", "8"), ("8", "4"))
+# - HIGHORDER (the high-order D3Q27 kernel): EXPERIMENTAL since 2026-12-19 (20676e9), D3Q27 only, and
+#   with MULTIHIT (the moment kernel) EXPERIMENTAL on the branch cpp-highorder-multihit (2027-01);
+# - one component without internal obstacles (FUSED_MOMENTS, and MULTIHIT with either order); no
+#   solid node in a build without obstacles (a start-up refusal).
+# Until 2027-01 this module still expected the C++ backends to refuse HIGHORDER and every precision but
+# PRC 4 (the scope before 20676e9 and 49b351b), so the suites run with --backend cuda_cpp or hip_cpp
+# reported FAIL for supported configurations.
 
 
 def expected_refusal(config, components, obstacles=False, solid_nodes=False, lattices=None):
@@ -133,26 +148,30 @@ def expected_refusal(config, components, obstacles=False, solid_nodes=False, lat
 
     components: 1 or 2; obstacles: the case builds with INTERNAL_OBSTACLES; solid_nodes: the case
     has solid nodes (walls) in a build without obstacles; lattices: the lattices the C++ backends of
-    this revision admit (cpp_lattices). Returns (stage, fragments): stage "build" (no executable,
-    one of the fragments in an #error line of the build log) or "run" (nonzero status, one of the
-    fragments in the run log)."""
-    if config["highorder"] and config["lattice"] != "27":
-        return ("build", [HIGHORDER_LATTICE])
+    this revision admit (cpp_lattices). A case with MULTIHIT (none in the suites so far) has the
+    refusals of its traits, as the guard admits MULTIHIT with one component, either order. Returns
+    (stage, fragments): stage "build" (no executable, one of the fragments in an #error line of the
+    build log, and every #error line of the log one of them) or "run" (nonzero status, one of the
+    fragments in the run log). With a C++ backend every refusal of the guard that applies is listed,
+    since the preprocessor reports every #error of a file."""
     backend = config["backend"]
+    build = []
+    if config["highorder"] and config["lattice"] != "27":
+        build.append(HIGHORDER_LATTICE)
+        if backend in CPP_BACKENDS:
+            build.append(CPP_HIGHORDER_LATTICE)
     if backend in CPP_BACKENDS:
-        build = []
         if lattices is not None and config["lattice"] not in lattices:
             build.append(CPP_LATTICE)
-        if config["highorder"]:
-            build.append(CPP_HIGHORDER)
-        if config["prc"] != "4" or config["mixedprc"]:
+        strprc = config.get("strprc", None if config.get("mixedprc") else config["prc"])
+        if (config["prc"], strprc) not in CPP_PRECISIONS:
             build.append(CPP_PRECISION)
         if components == 2 or obstacles:
             build.append(CPP_COMPONENTS)
-        if build:
-            return ("build", build)
-        if solid_nodes:
-            return ("run", [CPP_SOLID])
+    if build:
+        return ("build", build)
+    if backend in CPP_BACKENDS and solid_nodes:
+        return ("run", [CPP_SOLID])
     return None
 
 
