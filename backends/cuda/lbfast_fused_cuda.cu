@@ -222,9 +222,9 @@ __device__ __forceinline__ void node_phase1(const int8_t *__restrict__ isfluid, 
     forcez = static_cast<real_t>(forces_s[tiled(ii, jj, kk, 3, nforces, myblock)]) * invrhophi_loc;
   }
 #else
-  /* without FUSED_MOMENTS (the moment kernel, lbfast_moments_cuda.cu): the force it stored at every node of the tile
-     and of its halo (the forces halo exchanged), as fused_LB_kernel_h of CUDA Fortran without FUSED_MOMENTS; the high
-     order with MULTIHIT is refused by lbfast_backend_check.h (not validated) */
+  /* without FUSED_MOMENTS (MULTIHIT, the moment kernel, lbfast_moments_cuda.cu): the force it stored at every node of
+     the tile and of its halo (the forces halo exchanged), as fused_LB_kernel_h of CUDA Fortran without FUSED_MOMENTS;
+     the moments it updated in place are read below as they are (EXPERIMENTAL, branch cpp-highorder-multihit) */
   (void)fx;
   (void)fy;
   (void)fz;

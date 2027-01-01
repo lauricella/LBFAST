@@ -8,7 +8,7 @@
    the second-order kernel, and D3Q27 with the high-order kernel; single precision (PRC 4 without MIXEDPRC)
    and, EXPERIMENTAL, 8-byte arithmetic (PRC 8 without MIXEDPRC, and PRC 8 with MIXEDPRC and STRPRC 4);
    single-component flow without internal obstacles (FUSED_MOMENTS; EXPERIMENTAL, branch cpp-moments: MULTIHIT with
-   the moment kernel, not with HIGHORDER), no BOUNCE_BACK and no SMAGORINSKI,
+   the moment kernel; with HIGHORDER, branch cpp-highorder-multihit), no BOUNCE_BACK and no SMAGORINSKI,
    8 x 8 x 8 tiles. Any other configuration stops the build with one of the messages below. This file is
    included after defines.h by the sources of backends/cuda/ and by backend_driver_module.f90, so the
    message appears whichever is compiled first. The two backends share the sources and the scope; the
@@ -31,13 +31,13 @@
 #endif
 /* one component without internal obstacles: FUSED_MOMENTS (qualified) and, EXPERIMENTAL (branch cpp-moments), MULTIHIT
    (the ABC forcing, FUSED_MOMENTS switched off by defines.h) with the moment kernel of backends/cuda/lbfast_moments_cuda.cu;
-   not with the high-order kernel (the branch without FUSED_MOMENTS of the high-order kernel is not validated) */
+   with the second-order kernel and, EXPERIMENTAL (branch cpp-highorder-multihit), with the high-order kernel */
 #if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || (!defined(FUSED_MOMENTS) && !defined(MULTIHIT))
 #error "LBFAST_BACKEND=cuda_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS, and experimentally MULTIHIT) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
-#if defined(MULTIHIT) && defined(HIGHORDER)
-#error "LBFAST_BACKEND=cuda_cpp does not support HIGHORDER with MULTIHIT so far (the high-order kernel without FUSED_MOMENTS is not validated); build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
-#endif
+/* HIGHORDER with MULTIHIT: refused here until 2027-01; now admitted (EXPERIMENTAL): the branch without FUSED_MOMENTS of
+   node_phase1 (backends/cuda/lbfast_fused_cuda.cu) reads the force the moment kernel stores at every node, as
+   fused_LB_kernel_h of CUDA Fortran; its verification: docs/CUDA_CPP_BACKEND.md, High order with MULTIHIT */
 #if defined(BOUNCE_BACK) || defined(SMAGORINSKI)
 #error "LBFAST_BACKEND=cuda_cpp does not support BOUNCE_BACK or SMAGORINSKI so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
@@ -65,13 +65,13 @@
 #endif
 /* one component without internal obstacles: FUSED_MOMENTS (qualified) and, EXPERIMENTAL (branch cpp-moments), MULTIHIT
    (the ABC forcing, FUSED_MOMENTS switched off by defines.h) with the moment kernel of backends/cuda/lbfast_moments_cuda.cu;
-   not with the high-order kernel (the branch without FUSED_MOMENTS of the high-order kernel is not validated) */
+   with the second-order kernel and, EXPERIMENTAL (branch cpp-highorder-multihit), with the high-order kernel */
 #if defined(TWOCOMPONENT) || defined(DENSRATIO) || defined(INTERNAL_OBSTACLES) || (!defined(FUSED_MOMENTS) && !defined(MULTIHIT))
 #error "LBFAST_BACKEND=hip_cpp supports only one-component flows without internal obstacles (FUSED_MOMENTS, and experimentally MULTIHIT) so far; use LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
-#if defined(MULTIHIT) && defined(HIGHORDER)
-#error "LBFAST_BACKEND=hip_cpp does not support HIGHORDER with MULTIHIT so far (the high-order kernel without FUSED_MOMENTS is not validated); build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
-#endif
+/* HIGHORDER with MULTIHIT: admitted on NVIDIA and, to be qualified there (the LUMI package lumi_homh; until then the
+   restart line of print_module.f90 says it has no restart test), on AMD GPUs; EXPERIMENTAL, as for cuda_cpp above (the
+   same sources); refused here until 2027-01 */
 #if defined(BOUNCE_BACK) || defined(SMAGORINSKI)
 #error "LBFAST_BACKEND=hip_cpp does not support BOUNCE_BACK or SMAGORINSKI so far; build this configuration with LBFAST_BACKEND=cuda_fortran (the default)."
 #endif
