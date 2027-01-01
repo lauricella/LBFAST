@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Independent reference of one time step of the high-order D3Q27 fused kernel, checked on a restart file.
 
-  highorder_step_oracle.py FILE [--controls] [--json OUT]
+  highorder_step_oracle.py FILE [--controls] [--json OUT] [--abc-field FIELD]
 
 Scope: D3Q27 with HIGHORDER, one component with FUSED_MOMENTS, a fully periodic box without solid nodes: the
 configurations of fused_LB_kernel_h of CUDA Fortran and of the high-order kernel of the C++ backends
 (EXPERIMENTAL, branch cpp-highorder), in single precision (PRC 4), double precision (PRC 8) and with 8-byte
-arithmetic and 4-byte storage (PRC 8, MIXEDPRC, STRPRC 4).
+arithmetic and 4-byte storage (PRC 8, MIXEDPRC, STRPRC 4). Also HIGHORDER with MULTIHIT: one component with MULTIHIT,
+without FUSED_MOMENTS (build bit 9 set, bit 4 clear; branch cpp-highorder-multihit, 2027-01): see below.
 
 FILE is an output/restart.raw (format 2, tests/restart_v2.py) written with lrestart_full = .true.: it holds the
 moments after the last step N (arrays 101-110) and after step N-1 (arrays 201-210). From the second the script
@@ -23,6 +24,18 @@ generated formulas; the step is collision to explicit populations, streaming by 
 the streamed populations, not the gather stages of gen_fused2_stages.py (which pair the directions, subtract the
 value of the node and use the elements of Minv_mrt). Only the trailer of the file and the scalars visc1, fx, fy,
 fz (ids 41-44) are taken from the run.
+
+Moment kernel (MULTIHIT, no FUSED_MOMENTS; moments_LB_kernel then fused_LB_kernel_h): as in tests/fused_step_oracle.py,
+the other buffer (201-210) holds the moments of step N-1 already updated by the moment kernel (u' and a2', rounded to
+the storage kind), so the update is not applied again, and the collision uses the force the moment kernel stored at
+every node of the tile and of its halo, RN_st(RN_db(fx + ABC(x))). The ABC acceleration is either recomputed here from
+the scalars 56-60 and the global indices in float64 (numpy's sin and cos, rounded once to the arithmetic kind), known
+within one unit of the arithmetic kind of each value plus four units of its scale a0 (|A| + |B| + |C|) (the field of
+revision 2 is within 2 units of that scale of the exact one, as measured), an error carried by the running error
+analysis; or, with --abc-field FIELD, read from FIELD, the raw ABCx, ABCy, ABCz of the whole box in Fortran order in
+the arithmetic kind, as tests/abc_field_check field writes it (the field of revision 2 is the same on every qualified
+host toolchain, and the fingerprint the run prints tells whether it is the field of the file), and then exact. The
+high-order coefficients do not depend on the force; they use the stored, already updated, u' and a2'.
 
 The model (fused_LB_kernel_h of lb_cuda_fused_module.f90; docs/FUSED_KERNELS.md): the second-order part is that
 of tests/fused_step_oracle.py (moment update of FUSED_MOMENTS, Pi = a2' - u' u', the post-collision coefficients
@@ -51,7 +64,9 @@ rounding to the storage kind (mixed precision) is treated as in fused_step_oracl
 --controls repeats the comparison against wrong references and prints how far outside the bound the computed step
 then is (detected when the ratio exceeds 1): the second-order model without the terms of orders three to six; the
 coefficients without their non-equilibrium part; without the factor (1 - omega); without the coefficient xxyyzz;
-the sign of the coefficient xxy changed; omega changed by 1e-4 in relative terms.
+the sign of the coefficient xxy changed; omega changed by 1e-4 in relative terms; in the mode of MULTIHIT also the
+force without the ABC field, the ABC field of the neighbouring node in x, and the moment update applied a second time
+(the model of FUSED_MOMENTS on the moments the moment kernel already updated).
 """
 import argparse
 import itertools
@@ -148,21 +163,24 @@ class EB:
         return EB(self.v, self.e + US * (np.abs(self.v) + self.e))
 
 
-def coefficients(m, omega, F, Fs):
+def coefficients(m, omega, F, Fs, update=True):
     """Second-order post-collision coefficients A (EB) and the nine values u, v, w, B = (1 - omega) Pi (EB) of every
-    node, from the stored moments m[0..9], in the order of the operations of the model."""
+    node, from the stored moments m[0..9], in the order of the operations of the model. F: the force of the moment
+    update, Fs: the force of the collision (floats, arrays or EB). update: False for the moment kernel (MULTIHIT: the
+    stored moments are already updated)."""
     p, u, v, w, pxx, pyy, pzz, pxy, pxz, pyz = [EB(x) for x in m]
-    fx, fy, fz = [EB(x) for x in F]
     half = EB(0.5)
-    um, vm, wm = u + half * fx, v + half * fy, w + half * fz
-    pxx, pyy, pzz = pxx + fx * um, pyy + fy * vm, pzz + fz * wm
-    pxy = pxy + half * (fy * um + fx * vm)
-    pxz = pxz + half * (fz * um + fx * wm)
-    pyz = pyz + half * (fz * vm + fy * wm)
-    u, v, w = um.to_storage(), vm.to_storage(), wm.to_storage()
-    pxx, pyy, pzz = pxx.to_storage(), pyy.to_storage(), pzz.to_storage()
-    pxy, pxz, pyz = pxy.to_storage(), pxz.to_storage(), pyz.to_storage()
-    fx, fy, fz = [EB(x) for x in Fs]
+    if update:
+        fx, fy, fz = [x if isinstance(x, EB) else EB(x) for x in F]
+        um, vm, wm = u + half * fx, v + half * fy, w + half * fz
+        pxx, pyy, pzz = pxx + fx * um, pyy + fy * vm, pzz + fz * wm
+        pxy = pxy + half * (fy * um + fx * vm)
+        pxz = pxz + half * (fz * um + fx * wm)
+        pyz = pyz + half * (fz * vm + fy * wm)
+        u, v, w = um.to_storage(), vm.to_storage(), wm.to_storage()
+        pxx, pyy, pzz = pxx.to_storage(), pyy.to_storage(), pzz.to_storage()
+        pxy, pxz, pyz = pxy.to_storage(), pxz.to_storage(), pyz.to_storage()
+    fx, fy, fz = [x if isinstance(x, EB) else EB(x) for x in Fs]
     pxx, pyy, pzz = pxx - u * u, pyy - v * v, pzz - w * w
     pxy, pxz, pyz = pxy - u * v, pxz - u * w, pyz - v * w
     om = EB(1.0) - omega
@@ -318,11 +336,47 @@ def compare(new, ref, bnd, mant=23):
     return res
 
 
+def abc_numpy(desc, sc, db):
+    """The ABC acceleration of setup_abc_forcing on the global grid from its formula in float64 (numpy's sin and cos),
+    rounded once to the arithmetic kind (float64 arrays): a_x = a0 (A sin(k z) + C cos(k y)), a_y = a0 (B sin(k x) +
+    A cos(k z)), a_z = a0 (C sin(k y) + B cos(k x)), k = 2 pi m, x = (gi-1)/lx."""
+    lx, ly, lz = desc["lx"], desc["ly"], desc["lz"]
+    a0, ca, cb, cc = (float(sc[i]) for i in (56, 57, 58, 59))
+    k = 2.0 * np.pi * float(int(round(sc[60])))
+    X, Y, Z = np.meshgrid(np.arange(lx) / lx, np.arange(ly) / ly, np.arange(lz) / lz, indexing="ij")
+    ax = a0 * (ca * np.sin(k * Z) + cc * np.cos(k * Y))
+    ay = a0 * (cb * np.sin(k * X) + ca * np.cos(k * Z))
+    az = a0 * (cc * np.sin(k * Y) + cb * np.cos(k * X))
+    rd = np.float32 if db == 4 else np.float64
+    return [x.astype(rd).astype(np.float64) for x in (ax, ay, az)], abs(a0) * (abs(ca) + abs(cb) + abs(cc))
+
+
+def abc_file(path, desc, db):
+    """ABCx, ABCy, ABCz of the whole box from the raw file of tests/abc_field_check field (Fortran order, kind db)."""
+    lx, ly, lz = desc["lx"], desc["ly"], desc["lz"]
+    x = np.fromfile(path, dtype=np.float32 if db == 4 else np.float64)
+    if x.size != 3 * lx * ly * lz:
+        sys.exit("ORACLE ERROR: {} holds {} values, not 3 x {} x {} x {}".format(path, x.size, lx, ly, lz))
+    n = lx * ly * lz
+    return [x[i * n:(i + 1) * n].reshape((lx, ly, lz), order="F").astype(np.float64) for i in range(3)]
+
+
+def mh_force(F, abc, db, abc_err):
+    """The force the moment kernel stores, RN_st(RN_db(fx + ABC)) (EB arrays, the error of ABC carried), and the
+    values (float64 arrays)."""
+    rd = np.float32 if db == 4 else np.float64
+    Fn = [(rd(F[a]) + abc[a].astype(rd)).astype(rd).astype(np.float64) for a in range(3)]
+    Fsn = [x.astype(np.float32).astype(np.float64) for x in Fn] if US > 0 else Fn
+    err = [abc_err[a] + (U * np.abs(Fn[a]) if np.any(abc_err[a] > 0) else 0.0) + US * np.abs(Fn[a]) for a in range(3)]
+    return [EB(Fsn[a], err[a]) for a in range(3)], Fsn
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("file")
     ap.add_argument("--controls", action="store_true")
     ap.add_argument("--json")
+    ap.add_argument("--abc-field", help="MULTIHIT: the raw ABC field of tests/abc_field_check field (exact)")
     a = ap.parse_args()
     desc = rv.parse(a.file)
     kinds = (desc.get("rb"), desc.get("db"), desc.get("strdb"))
@@ -343,8 +397,11 @@ def main():
     for b, name in ((0, "TWOCOMPONENT"), (3, "INTERNAL_OBSTACLES")):
         if (bits >> b) & 1:
             sys.exit("ORACLE ERROR: {} is outside the scope of this reference".format(name))
-    if not (bits >> 4) & 1:
-        sys.exit("ORACLE ERROR: the build has no FUSED_MOMENTS")
+    moment_kernel = not (bits >> 4) & 1
+    if moment_kernel and not (bits >> 9) & 1:
+        sys.exit("ORACLE ERROR: without FUSED_MOMENTS only MULTIHIT (one component, the moment kernel) is in the scope")
+    if moment_kernel and any(i not in desc["scalars"] for i in (56, 57, 58, 59, 60)):
+        sys.exit("ORACLE ERROR: a MULTIHIT file without the scalars 56-60 of the ABC forcing")
     if desc["pbc_bits"] != 7 or desc["openbc"] != 0:
         sys.exit("ORACLE ERROR: the box must be fully periodic without open faces")
     arr = rv.arrays(a.file, desc)
@@ -363,7 +420,20 @@ def main():
     omega = EB(float(omega_a), 2 * U * float(omega_a))
     c, w = lattice()
     check_basis(c, w)
-    A, vel, B = coefficients(old, omega, F, Fs)
+    Fsum = [n_ * f for n_, f in zip([desc["lx"] * desc["ly"] * desc["lz"]] * 3, F)]
+    abc_mode_txt = ""
+    if moment_kernel:
+        if a.abc_field:
+            abc = abc_file(a.abc_field, desc, db)
+            abc_err = [np.zeros_like(x) for x in abc]
+            abc_mode_txt = "ABC field read from {} (exact)".format(os.path.basename(a.abc_field))
+        else:
+            abc, scale = abc_numpy(desc, sc, db)
+            abc_err = [U * np.abs(x) + 4.0 * U * scale for x in abc]
+            abc_mode_txt = "ABC field from its formula (numpy), within one unit of each value plus four of its scale"
+        Fs, Fsn = mh_force(F, abc, db, abc_err)
+        Fsum = [float(np.sum(x)) for x in Fsn]
+    A, vel, B = coefficients(old, omega, F, Fs, update=not moment_kernel)
     Hc = high_coefficients(vel, B)
     Av, Ae = [x.v for x in A], [x.e for x in A]
     Hv, He = [x.v for x in Hc], [x.e for x in Hc]
@@ -387,10 +457,12 @@ def main():
     for j, ax in ((1, 0), (2, 1), (3, 2)):
         cons["sum_{}_increase_file".format(NAMES[j])] = float(np.sum(new[j]) - np.sum(old[j]))
         cons["sum_{}_increase_reference".format(NAMES[j])] = float(np.sum(ref[j]) - np.sum(old[j]))
-        cons["sum_{}_increase_expected".format(NAMES[j])] = n * F[ax]
+        cons["sum_{}_increase_expected".format(NAMES[j])] = Fsum[ax]
     ok = all(r["max_ratio_to_bound"] <= 1.0 for r in res)
-    print("HO-ORACLE {}: D3Q27 high order, grid {}x{}x{}, step {} from {}, visc1 {:.9g}, omega {:.9g}, force {}".format(
-        a.file, desc["lx"], desc["ly"], desc["lz"], desc["step"], desc["step"] - 1, float(visc1), float(omega_a), F))
+    print("HO-ORACLE {}: D3Q27 high order, grid {}x{}x{}, step {} from {}, visc1 {:.9g}, omega {:.9g}, force {}{}".format(
+        a.file, desc["lx"], desc["ly"], desc["lz"], desc["step"], desc["step"] - 1, float(visc1), float(omega_a), F,
+        "; moment kernel (MULTIHIT, abc_ampl {:g}, mode {:d}; {})".format(
+            sc[56], int(round(sc[60])), abc_mode_txt) if moment_kernel else ""))
     print("  kinds: arithmetic {} bytes (u = 2^{}), storage {} bytes{}".format(
         db, -24 if db == 4 else -53, strdb, " (rounding u_s = 2^-24)" if US > 0 else ""))
     print("  largest contribution of the terms of orders three to six to an output moment: {:.4e}".format(hsize))
@@ -403,7 +475,8 @@ def main():
             r["max_ratio_to_bound"], r["max_bound_over_scale"]))
     print("  conservation: sum p* before {:.9e}, after (file) {:.9e}, after (reference) {:.9e}".format(
         cons["sum_p_before"], cons["sum_p_after_file"], cons["sum_p_after_reference"]))
-    print("  momentum increase per component (file / reference / n F): " + "; ".join(
+    print("  momentum increase per component (file / reference / {}): ".format(
+        "sum of the force" if moment_kernel else "n F") + "; ".join(
         "{:.6e} / {:.6e} / {:.6e}".format(cons["sum_{}_increase_file".format(nm)], cons["sum_{}_increase_reference".format(nm)],
                                           cons["sum_{}_increase_expected".format(nm)]) for nm in ("u", "v", "w")))
     out = {"file": a.file, "step": desc["step"], "fields": res, "conservation": cons, "ho_part": hsize, "pass": ok}
@@ -418,8 +491,17 @@ def main():
             "drop_xxyyzz": step(Av, Hv, c, w, drop=(kxxyyzz,)),
             "sign_xxy": step(Av, Hv, c, w, sign=[(-1.0 if k == kxxy else 1.0) for k in range(len(HIGH))]),
         }
-        A_om, vel_om, B_om = coefficients(old, EB(float(omega_a) * (1 + 1e-4)), F, Fs)
+        A_om, vel_om, B_om = coefficients(old, EB(float(omega_a) * (1 + 1e-4)), F, Fs, update=not moment_kernel)
         wrong["omega_rel_1e-4"] = step([x.v for x in A_om], [x.v for x in high_coefficients(vel_om, B_om)], c, w)
+        if moment_kernel:
+            # the force without the ABC field; the ABC field of the neighbouring node in x; the update applied again
+            Fx0 = mh_force(F, [np.zeros_like(x) for x in abc], db, [np.zeros_like(x) for x in abc])[0]
+            Fxr = mh_force(F, [np.roll(x, 1, axis=0) for x in abc], db, abc_err)[0]
+            for name, kw in (("no_abc_field", dict(F=F, Fs=Fx0, update=False)),
+                             ("abc_field_shifted_x", dict(F=F, Fs=Fxr, update=False)),
+                             ("update_applied_again", dict(F=Fs, Fs=Fs, update=True))):
+                A_w, vel_w, B_w = coefficients(old, omega, kw["F"], kw["Fs"], update=kw["update"])
+                wrong[name] = step([x.v for x in A_w], [x.v for x in high_coefficients(vel_w, B_w)], c, w)
         for name, oc in wrong.items():
             ctrl[name] = max(r["max_ratio_to_bound"] for r in compare(new, stored(oc), bnd, mant))
         out["controls"] = ctrl
