@@ -2844,12 +2844,12 @@ contains
       ! bit 16 (backend code 1), the C++ CUDA backend: Taylor-Green split runs qualified, 1 and 2 ranks
       ! (no state of its own: the backend reads and writes the moment buffers of the file)
       qmask=ibset(qmask,16)
-      ! bit 9, MULTIHIT (D-M6, 2026-12-19), in the extent qualified only: one component, second order, no internal
-      ! obstacles. CUDA Fortran: split runs and changes of the process grid (O9, 2026-12-07), odd checkpoints. The
-      ! moment kernel of the C++ backends (EXPERIMENTAL): on NVIDIA GPUs (cuda_cpp with both hosts, HIP for NVIDIA; A30,
-      ! D3Q15/19/27, PRC 4, 8, 8/4) split runs, one rank -> 2x2x2, odd checkpoints; on AMD GPUs (lumi_mom, lumi_abc)
-      ! the line of hip_cpp below states its extent. Two components, the high order and obstacles keep the q line.
-#if !defined(TWOCOMPONENT)&&!defined(HIGHORDER)&&!defined(INTERNAL_OBSTACLES)
+      ! bit 9, MULTIHIT (D-M6, 2026-12-19), in the extent qualified only: one component, no internal obstacles.
+      ! CUDA Fortran: second order, split runs, changes of the process grid (O9, 2026-12-07), odd checkpoints; high
+      ! order (HM2, 2027-01-01; A30, one node, PRC 4, 8, 8/4): split runs, odd checkpoints, 1 -> 2x2x2 -> 1x1x8. The
+      ! C++ moment kernel (EXPERIMENTAL), second order: NVIDIA (A30, D3Q15/19/27, PRC 4, 8, 8/4) split runs, 1 ->
+      ! 2x2x2, odd checkpoints; AMD (lumi_mom, lumi_abc): the line of hip_cpp below. The rest keeps the q line.
+#if !defined(TWOCOMPONENT)&&!defined(INTERNAL_OBSTACLES)&&(!defined(HIGHORDER)||(defined(MULTIHIT)&&!defined(LBFAST_CPP_BACKEND)))
       qmask=ibset(qmask,9)
 #endif
       do b=0,16
